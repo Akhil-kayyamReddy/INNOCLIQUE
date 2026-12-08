@@ -1,0 +1,88 @@
+# Local stack: PostgreSQL 16 + pgvector, migrations, web app and worker.
+#   docker compose up --build              # http://localhost:3000
+#   docker compose run --rm migrate node scripts/seed.js   # demo data (dev only)
+# Development defaults below; see README "Production checklist" before deploying.
+
+x-app-env: &app-env
+  NODE_ENV: ${NODE_ENV:-development}
+  PORT: "3000"
+  APP_BASE_URL: ${APP_BASE_URL:-http://localhost:3000}
+  DATABASE_URL: postgres://innoclique_app:${APP_PW:-app_dev_pw}@db:5432/innoclique
+  MIGRATION_DATABASE_URL: postgres://innoclique_owner:${OWNER_PW:-owner_dev_pw}@db:5432/innoclique
+  JWT_SECRET: ${JWT_SECRET:-}
+  APP_ENCRYPTION_KEY: ${APP_ENCRYPTION_KEY:-}
+  WORKER_INLINE: "false"
+  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+  AI_MODEL: ${AI_MODEL:-claude-opus-5-5}
+  VIDEOSDK_API_KEY: ${VIDEOSDK_API_KEY:-}
+  VIDEOSDK_SECRET: ${VIDEOSDK_SECRET:-}
+  AWS_REGION: ${AWS_REGION:-ap-south-1}
+  SES_FROM_EMAIL: ${SES_FROM_EMAIL:-}
+  TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID:-}
+  TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN:-}
+  TWILIO_SMS_FROM: ${TWILIO_SMS_FROM:-}
+  TWILIO_WHATSAPP_FROM: ${TWILIO_WHATSAPP_FROM:-}
+  S3_BUCKET: ${S3_BUCKET:-}
+  S3_KMS_KEY_ID: ${S3_KMS_KEY_ID:-}
+  GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+  GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      OWNER_PW: ${OWNER_PW:-owner_dev_pw}
+      APP_PW: ${APP_PW:-app_dev_pw}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # Creates the innoclique_owner / innoclique_app roles, databases and extensions on first start.
+      - ./scripts/setup-local-db.sh:/docker-entrypoint-initdb.d/10-innoclique.sh:ro
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      # TCP check: only passes once init scripts have finished.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d innoclique"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  migrate:
+    build: .
+    command: ["node", "scripts/migrate.js"]
+    environment: *app-env
+    healthcheck:
+      disable: true
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  app:
+    build: .
+    environment: *app-env
+    ports:
+      - "3000:3000"
+    volumes:
+      - media:/app/storage
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  worker:
+    build: .
+    command: ["node", "src/worker.js"]
+    environment: *app-env
+    healthcheck:
+      disable: true   # no HTTP server in the worker
+    volumes:
+      - media:/app/storage
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  media:

@@ -1,0 +1,676 @@
+// Organization admin, alerts/comms, audit history, interviewer availability,
+// expert onboarding/earnings, platform console and the candidate profile.
+import {
+  api, post, patch, del, esc, $, $$, toast, fail, openModal, closeModal, bindForm, busy, confirmModal, go, refresh,
+  statusBadge, fmtDateTime, inr, plural, session, isAdmin, isHiring
+} from '../core.js';
+import { openSendCommsModal } from './hiring.js';
+
+const ROLE_OPTIONS = [['recruiter', 'Recruiter'], ['org_admin', 'Organization Admin'], ['ai_operator', 'AI Operator'], ['internal_interviewer', 'Internal Interviewer'], ['external_expert', 'External Expert']];
+const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const tabs = (base, items, active) => `<div class="tabs">${items.map(([k, label]) => `<a class="tab ${active === k ? 'active' : ''}" href="${base}?tab=${k}">${esc(label)}</a>`).join('')}</div>`;
+
+/** Shows a secret exactly once with a copy button. */
+function showSecret(title, label, value, note) {
+  const box = openModal(title, `
+    <div class="field"><label>${esc(label)}</label><div class="btn-row"><input class="input" id="secretVal" value="${esc(value)}" readonly style="flex:1;font-family:ui-monospace,monospace"><button type="button" class="btn btn-sm" id="copySecret">Copy</button></div></div>
+    <p class="sub" style="color:#92400E;margin-bottom:12px">${esc(note)}</p>
+    <button type="button" class="btn btn-primary" style="width:100%" data-done>I have copied it</button>`);
+  $('#copySecret', box).addEventListener('click', () => navigator.clipboard?.writeText(value).then(() => toast('Copied')));
+  $('[data-done]', box).addEventListener('click', () => { closeModal(); refresh(); });
+}
+
+/* ================================================================== settings & team */
+export async function settings({ query }) {
+  const tab = query.get('tab') || 'team';
+  const head = `
+    <div class="page-head"><div><h1>Settings & Team</h1><p>Organization administration, ATS integration engine, compliance and billing.</p></div></div>
+    ${tabs('#/settings', [['team', 'Team'], ['ats', 'ATS API Engine'], ['compliance', 'Compliance & Privacy'], ['billing', 'Billing (INR)']], tab)}`;
+  if (tab === 'ats') return atsTab(head);
+  if (tab === 'compliance') return complianceTab(head);
+  if (tab === 'billing') return billingTab(head);
+  return teamTab(head);
+}
+
+async function teamTab(head) {
+  const team = await api('/team');
+  const me = session.me.user.id;
+  return {
+    crumb: 'Settings & Team',
+    html: `${head}
+      <div class="card">
+        <div class="card-head"><div><h2>Workspace Members (${team.length})</h2><p>Each member signs in with an email one-time code. Roles control what they can see and do.</p></div><button type="button" class="btn btn-primary" id="inviteBtn">+ Invite Member</button></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th>Last sign-in</th><th></th></tr></thead>
+          <tbody>${team.map((m) => `<tr>
+            <td><b>${esc(m.name)}</b>${m.userId === me ? ' <span class="badge b-gray">You</span>' : ''}</td>
+            <td>${esc(m.email)}</td>
+            <td><select class="input input-sm" data-role-m="${esc(m.id)}" ${m.userId === me ? 'disabled' : ''}>${ROLE_OPTIONS.map(([v, l]) => `<option value="${v}" ${v === m.roleCode ? 'selected' : ''}>${l}</option>`).join('')}</select></td>
+            <td>${statusBadge(m.status)}</td>
+            <td>${m.lastLoginAt ? esc(fmtDateTime(m.lastLoginAt)) : '<span class="sub">Never</span>'}</td>
+            <td>${m.userId === me ? '' : m.status === 'Suspended'
+              ? `<button type="button" class="btn btn-sm" data-status-m="${esc(m.id)}" data-status="active">Reactivate</button>`
+              : `<button type="button" class="btn btn-sm btn-danger" data-status-m="${esc(m.id)}" data-status="suspended">Suspend</button>`}</td>
+          </tr>`).join('')}</tbody>
+        </table></div>
+      </div>`,
+    mount(root) {
+      $('#inviteBtn', root).addEventListener('click', () => {
+        const box = openModal('Invite Member', `
+          <form id="inviteForm">
+            <div class="field"><label>Full Name</label><input name="name" class="input" required minlength="2"></div>
+            <div class="field"><label>Work Email</label><input name="email" type="email" class="input" required></div>
+            <div class="field"><label>Role</label><select name="role" class="input">${ROLE_OPTIONS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></div>
+            <button type="submit" class="btn btn-primary" style="width:100%">Send Invite</button>
+          </form>`);
+        bindForm($('#inviteForm', box), async (d) => { await post('/team/invite', d); closeModal(); toast(`Invited ${d.name}`); refresh(); });
+      });
+      $$('[data-role-m]', root).forEach((s) => s.addEventListener('change', async () => {
+        try { await patch(`/team/${s.dataset.roleM}`, { role: s.value }); toast('Role updated'); } catch (err) { fail(err); refresh(); }
+      }));
+      $$('[data-status-m]', root).forEach((b) => b.addEventListener('click', async () => {
+        if (b.dataset.status === 'suspended' && !(await confirmModal('Suspend member?', 'They will be signed out of this organization and cannot sign in until reactivated.', { confirmLabel: 'Suspend', danger: true }))) return;
+        busy(b, async () => { await patch(`/team/${b.dataset.statusM}`, { status: b.dataset.status }); toast('Member updated'); refresh(); });
+      }));
+    }
+  };
+}
+
+async function atsTab(head) {
+  const a = await api('/settings/ats');
+  return {
+    crumb: 'Settings / ATS API Engine',
+    html: `${head}
+      <div class="card">
+        <div class="card-head"><div><h2>API Keys</h2><p>ATS/HRIS systems call the REST API with <code>Authorization: Bearer ik_live_…</code>. Keys are stored hashed.</p></div><button type="button" class="btn btn-primary" id="newKey">+ Create API Key</button></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Name</th><th>Prefix</th><th>Scopes</th><th>Last used</th><th>Created</th><th></th></tr></thead>
+          <tbody>${a.keys.map((k) => `<tr>
+            <td><b>${esc(k.name)}</b></td><td><code>${esc(k.prefix)}</code></td>
+            <td>${k.scopes.map((s) => `<span class="badge b-gray" style="margin:0 3px 3px 0">${esc(s)}</span>`).join('')}</td>
+            <td>${k.lastUsedAt ? esc(fmtDateTime(k.lastUsedAt)) : '<span class="sub">Never</span>'}</td>
+            <td>${esc(fmtDateTime(k.createdAt))}<span class="sub">${esc(k.createdBy || '')}</span></td>
+            <td>${k.revoked ? '<span class="badge b-red">Revoked</span>' : `<button type="button" class="btn btn-sm btn-danger" data-revoke="${esc(k.id)}">Revoke</button>`}</td>
+          </tr>`).join('') || '<tr><td colspan="6">No API keys yet.</td></tr>'}</tbody>
+        </table></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><div><h2>Signed Webhooks</h2><p>Events are delivered from a transactional outbox with <code>X-Innoclique-Signature: t=…,v1=HMAC-SHA256</code>, retried with backoff, then dead-lettered.</p></div><button type="button" class="btn btn-primary" id="newHook">+ Add Webhook</button></div>
+        ${a.webhooks.map((w) => `<div class="list-item">
+          <div style="flex:1;min-width:220px"><b style="word-break:break-all">${esc(w.url)}</b><span class="sub">${w.events.map(esc).join(', ')} · updated ${esc(fmtDateTime(w.updatedAt))}</span></div>
+          <div class="btn-row">${w.active ? '<span class="badge b-green">Active</span>' : '<span class="badge b-gray">Paused</span>'}
+            <button type="button" class="btn btn-sm" data-test-hook="${esc(w.id)}">Send Test Event</button>
+            <button type="button" class="btn btn-sm" data-edit-hook="${esc(w.id)}">Edit</button></div>
+        </div>`).join('') || '<p class="sub">No webhooks configured.</p>'}
+      </div>
+      <div class="card">
+        <div class="card-head"><div><h2>Recent Deliveries</h2></div></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Event</th><th>Status</th><th>HTTP</th><th>Attempts</th><th>Response</th><th>When</th></tr></thead>
+          <tbody>${a.deliveries.map((d) => `<tr><td><code>${esc(d.event)}</code></td><td>${statusBadge(d.status)}</td><td>${d.httpStatus ?? '—'}</td><td>${d.attempts}${d.nextRetryAt ? `<span class="sub">retry ${esc(fmtDateTime(d.nextRetryAt))}</span>` : ''}</td><td><span class="sub" style="word-break:break-all">${esc((d.response || '').slice(0, 120))}</span></td><td>${esc(fmtDateTime(d.at))}</td></tr>`).join('') || '<tr><td colspan="6">No deliveries yet.</td></tr>'}</tbody>
+        </table></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><div><h2>Endpoints</h2></div></div>
+        <div class="code-box">${a.endpoints.map(esc).join('\n')}</div>
+      </div>`,
+    mount(root) {
+      $('#newKey', root).addEventListener('click', () => {
+        const scopes = ['candidates:write', 'interviews:write', 'interviews:read', 'reports:read'];
+        const box = openModal('Create API Key', `
+          <form id="keyForm">
+            <div class="field"><label>Name (e.g. the ATS it is for)</label><input name="name" class="input" required minlength="2" maxlength="80"></div>
+            <div class="field"><label>Scopes</label>${scopes.map((s) => `<label class="check-row"><input type="checkbox" name="scope" value="${s}" checked><span>${s}</span></label>`).join('')}</div>
+            <button type="submit" class="btn btn-primary" style="width:100%">Create Key</button>
+          </form>`);
+        bindForm($('#keyForm', box), async (d, form) => {
+          const chosen = $$('[name=scope]:checked', form).map((c) => c.value);
+          const r = await post('/settings/ats/keys', { name: d.name, scopes: chosen });
+          showSecret('API Key Created', 'API key', r.key, r.note);
+        });
+      });
+      $$('[data-revoke]', root).forEach((b) => b.addEventListener('click', async () => {
+        if (!(await confirmModal('Revoke API key?', 'Integrations using this key stop working immediately.', { confirmLabel: 'Revoke', danger: true }))) return;
+        busy(b, async () => { await del(`/settings/ats/keys/${b.dataset.revoke}`); toast('Key revoked'); refresh(); });
+      }));
+      const hookModal = (w) => {
+        const box = openModal(w ? 'Edit Webhook' : 'Add Webhook', `
+          <form id="hookForm">
+            <div class="field"><label>Endpoint URL (HTTPS in production)</label><input name="url" class="input" type="url" required value="${esc(w?.url || '')}"></div>
+            <div class="field"><label>Events</label>${a.events.map((ev) => `<label class="check-row"><input type="checkbox" name="ev" value="${esc(ev)}" ${!w || w.events.includes(ev) ? 'checked' : ''}><span>${esc(ev)}</span></label>`).join('')}</div>
+            ${w ? `<label class="check-row"><input type="checkbox" name="active" ${w.active ? 'checked' : ''}><span>Active</span></label>
+            <label class="check-row"><input type="checkbox" name="rotate"><span>Rotate signing secret</span></label>` : ''}
+            <button type="submit" class="btn btn-primary" style="width:100%">Save Webhook</button>
+          </form>`);
+        bindForm($('#hookForm', box), async (d, form) => {
+          const body = { url: d.url, events: $$('[name=ev]:checked', form).map((c) => c.value) };
+          if (w) { body.id = w.id; body.active = Boolean(form.active.checked); body.rotateSecret = Boolean(form.rotate.checked); }
+          const r = await post('/settings/ats/webhooks', body);
+          if (r.signingSecret) showSecret('Webhook Saved', 'Signing secret', r.signingSecret, r.note);
+          else { closeModal(); toast('Webhook saved'); refresh(); }
+        });
+      };
+      $('#newHook', root).addEventListener('click', () => hookModal(null));
+      $$('[data-edit-hook]', root).forEach((b) => b.addEventListener('click', () => hookModal(a.webhooks.find((w) => w.id === b.dataset.editHook))));
+      $$('[data-test-hook]', root).forEach((b) => b.addEventListener('click', () => busy(b, async () => {
+        b.textContent = 'Sending…';
+        const r = await post(`/settings/ats/webhooks/${b.dataset.testHook}/test`, {});
+        toast(r.ok ? `Delivered (HTTP ${r.httpStatus})` : `Failed: ${r.httpStatus || ''} ${r.response || ''}`, r.ok ? 'info' : 'error');
+        refresh();
+      })));
+    }
+  };
+}
+
+async function complianceTab(head) {
+  const c = await api('/settings/compliance');
+  const admin = isAdmin();
+  const dis = admin ? '' : 'disabled';
+  return {
+    crumb: 'Settings / Compliance',
+    html: `${head}
+      <div class="card">
+        <div class="card-head"><div><h2>Privacy, Consent & Retention</h2><p>India DPDP Act 2023: explicit consent is captured in the room and stored in an append-only ledger. Data region: ${esc(c.region)}.</p></div>${admin ? '' : '<span class="badge b-gray">View only</span>'}</div>
+        <form id="compForm">
+          <div class="field-row">
+            <div class="field"><label>Recording & transcript retention (days)</label><input name="retentionDays" type="number" min="7" max="3650" class="input" value="${c.retentionDays}" ${dis}></div>
+            <div class="field"><label>Default time zone</label><input name="timezone" class="input" value="${esc(c.timezone)}" ${dis}></div>
+          </div>
+          <label class="check-row"><input type="checkbox" name="requireDpdpConsent" ${c.requireDpdpConsent ? 'checked' : ''} ${dis}><span><b>Require DPDP data-processing consent</b> before a candidate can join.</span></label>
+          <label class="check-row"><input type="checkbox" name="requireAntiSpoof" ${c.requireAntiSpoof ? 'checked' : ''} ${dis}><span><b>Require AI face-verification consent</b> (liveness score is simulated until a provider is connected).</span></label>
+          <label class="check-row"><input type="checkbox" name="autoSlotSelection" ${c.autoSlotSelection ? 'checked' : ''} ${dis}><span><b>Auto-assign interviewers</b> from availability when none is chosen.</span></label>
+          <div class="field"><label>AI interviewer voice</label><select name="voiceProfileId" class="input" ${dis}><option value="">Platform default</option>${c.voices.map((v) => `<option value="${esc(v.id)}" ${v.id === c.voiceProfileId ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select></div>
+          ${admin ? '<button type="submit" class="btn btn-primary">Save Settings</button>' : ''}
+        </form>
+      </div>
+      <div class="metrics" style="grid-template-columns:repeat(3,minmax(0,1fr))">
+        <div class="metric static"><span>Consents granted (30 days)</span><strong>${c.consentLast30Days.granted}</strong><small>Ledger entries</small></div>
+        <div class="metric static"><span>Consents declined (30 days)</span><strong>${c.consentLast30Days.declined}</strong><small>Candidates could not join</small></div>
+        <div class="metric static"><span>Media provider</span><strong style="font-size:1.1rem">${esc(c.mediaProvider === 'videosdk' ? 'VideoSDK' : c.mediaProvider)}</strong><small>${session.features.videosdk ? 'Configured' : 'Local dev room (no keys)'}</small></div>
+      </div>
+      <div class="card"><div class="card-head"><div><h2>Audit Trail</h2><p>Every action is recorded with who, when, and from where (web, Copilot, ATS API or automation).</p></div><a class="btn" href="#/history">Open Activity History</a></div></div>`,
+    mount(root) {
+      if (!admin) return;
+      bindForm($('#compForm', root), async (d, form) => {
+        await patch('/settings/compliance', {
+          retentionDays: Number(d.retentionDays), timezone: d.timezone, voiceProfileId: d.voiceProfileId || null,
+          requireDpdpConsent: form.requireDpdpConsent.checked, requireAntiSpoof: form.requireAntiSpoof.checked, autoSlotSelection: form.autoSlotSelection.checked
+        });
+        toast('Settings saved');
+        refresh();
+      });
+    }
+  };
+}
+
+async function billingTab(head) {
+  const b = await api('/billing');
+  return {
+    crumb: 'Settings / Billing',
+    html: `${head}
+      <div class="metrics">
+        <div class="metric static"><span>Active Plan</span><strong>${esc(b.plan?.name || '—')}</strong><small>${b.plan ? `${inr(b.plan.priceInr)}/mo + GST · ${esc(b.plan.status)}` : 'No subscription'}</small></div>
+        <div class="metric static"><span>Credits Remaining</span><strong>${b.credits.balance}</strong><small>of ${b.plan?.includedCredits ?? '—'} this period</small></div>
+        <div class="metric static"><span>Used This Period</span><strong>${b.credits.usedThisPeriod}</strong><small>${Object.entries(b.credits.byType || {}).map(([k, v]) => `${k.replace('_', ' ')} ${v}`).join(' · ') || '—'}</small></div>
+        <div class="metric static"><span>Renews</span><strong style="font-size:1.1rem">${esc(b.plan?.periodEnd ? fmtDateTime(b.plan.periodEnd, { time: false }) : '—')}</strong><small>${b.razorpay ? 'Razorpay checkout enabled' : 'Invoiced (online checkout not configured)'}</small></div>
+      </div>
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-head"><div><h2>Invoices (GST)</h2></div></div>
+          <div class="table-wrap"><table><thead><tr><th>Invoice</th><th>Subtotal</th><th>GST</th><th>Total</th><th>Status</th></tr></thead>
+          <tbody>${b.invoices.map((i) => `<tr><td><b>${esc(i.number)}</b><span class="sub">${esc(fmtDateTime(i.issuedAt, { time: false }))}</span></td><td>${inr(i.subtotal - i.discount)}</td><td>${inr(i.gst)}</td><td><b>${inr(i.total)}</b></td><td>${statusBadge(i.status)}</td></tr>`).join('') || '<tr><td colspan="5">No invoices yet.</td></tr>'}</tbody></table></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><div><h2>Credit Ledger</h2></div></div>
+          ${b.ledger.map((l) => `<div class="list-item"><div><b>${esc(l.reason)}</b><span class="sub">${esc(fmtDateTime(l.at))} · ${esc(l.type.replace('_', ' '))}</span></div><span class="badge ${l.delta < 0 ? 'b-amber' : 'b-green'}">${l.delta > 0 ? '+' : ''}${l.delta}</span></div>`).join('') || '<p class="sub">No ledger entries.</p>'}
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head"><div><h2>Available Plans</h2><p>Plan changes are handled by Innoclique support${b.razorpay ? ' or online checkout' : ''}.</p></div></div>
+        <div class="table-wrap"><table><thead><tr><th>Plan</th><th>Price</th><th>Interview credits</th></tr></thead>
+        <tbody>${b.plans.map((p) => `<tr><td><b>${esc(p.name)}</b>${p.code === b.plan?.code ? ' <span class="badge b-blue">Current</span>' : ''}</td><td>${inr(p.priceInr)}/mo</td><td>${p.credits}</td></tr>`).join('')}</tbody></table></div>
+      </div>`
+  };
+}
+
+/* ================================================================== alerts & comms */
+export async function alerts({ params, query }) {
+  const hiring = isHiring();
+  const tab = hiring ? (query.get('tab') || params[0] || 'inbox') : 'inbox';
+  const head = `
+    <div class="page-head">
+      <div><h1>${hiring ? 'Alerts & Multi-Channel Notifications' : 'Alerts'}</h1><p>${hiring ? 'In-app alerts plus Email (AWS SES), SMS and WhatsApp (Twilio) delivery.' : 'Interview assignments, reminders and feedback requests.'}</p></div>
+      ${hiring ? '<button type="button" class="btn btn-primary" id="sendComms">+ Send Email / SMS / WhatsApp</button>' : ''}
+    </div>
+    ${hiring ? tabs('#/alerts', [['inbox', 'Inbox'], ['rules', 'Email / SMS / WhatsApp Rules'], ['log', 'Delivery Log']], tab) : ''}`;
+  let body = '';
+  if (tab === 'rules') {
+    const rules = await api('/notifications/rules');
+    body = `<div class="card">
+      <div class="card-head"><div><h2>Notification Rules</h2><p>Choose which channels fire for each hiring event.${isAdmin() ? '' : ' Only organization admins can change these.'}</p></div></div>
+      <div class="table-wrap"><table><thead><tr><th>Hiring Trigger</th><th>Email (SES)</th><th>SMS (Twilio)</th><th>WhatsApp (Twilio)</th><th>In-App</th></tr></thead>
+      <tbody>${rules.map((r) => `<tr><td><b>${esc(r.trigger)}</b></td>${['email', 'sms', 'whatsapp', 'inApp'].map((ch) => `<td><button type="button" class="switch-pill ${r[ch] ? 'on' : ''}" data-rule="${esc(r.id)}" data-ch="${ch}" data-on="${r[ch] ? 1 : 0}" ${isAdmin() ? '' : 'disabled'}>${r[ch] ? 'ON' : 'OFF'}</button></td>`).join('')}</tr>`).join('')}</tbody></table></div>
+    </div>`;
+  } else if (tab === 'log') {
+    const log = await api('/notifications/deliveries');
+    body = `<div class="card">
+      <div class="card-head"><div><h2>Delivery Log (${log.length})</h2><p>${session.features.email ? '' : 'Email is not configured: messages go to the dev outbox (logged, not delivered). '}${session.features.sms ? '' : 'SMS/WhatsApp need Twilio credentials.'}</p></div></div>
+      <div class="table-wrap"><table><thead><tr><th>Recipient</th><th>Channel</th><th>Message / Event</th><th>Provider</th><th>Time</th><th>Status</th></tr></thead>
+      <tbody>${log.map((l) => `<tr><td><b>${esc(l.to)}</b></td><td><span class="badge ${l.channelCode === 'email' ? 'b-blue' : l.channelCode === 'whatsapp' ? 'b-green' : 'b-amber'}">${esc(l.channel)}</span></td><td>${esc(l.event)}<span class="sub">${esc(l.trigger)}</span></td><td><span class="sub">${esc(l.provider)}</span></td><td>${esc(l.at)}</td><td>${statusBadge(l.status)}${l.error ? `<span class="sub" style="color:var(--danger)">${esc(l.error)}</span>` : ''}</td></tr>`).join('') || '<tr><td colspan="6">No messages yet.</td></tr>'}</tbody></table></div>
+    </div>`;
+  } else {
+    const a = await api('/alerts');
+    body = `<div class="card">
+      <div class="card-head"><div><h2>Live Alerts (${a.unread} unread)</h2><p>Scheduling conflicts, failed invites, liveness warnings, reports and queue handoffs.</p></div><button type="button" class="btn btn-sm" id="readAll" ${a.unread ? '' : 'disabled'}>Mark All Read</button></div>
+      ${a.alerts.map((x) => `<div class="list-item ${x.read ? 'is-read' : 'is-unread'}">
+        <div style="flex:1;min-width:220px">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <span class="badge ${x.severity === 'Critical' ? 'b-red' : x.severity === 'Warning' ? 'b-amber' : 'b-blue'}">${esc(x.severity)}</span>
+            <b>${esc(x.title)}</b><span class="badge b-gray">${esc(x.channel)}</span>
+          </div>
+          <span class="sub" style="margin-top:3px">${esc(x.detail)} · ${esc(x.atLabel)}</span>
+        </div>
+        <div class="btn-row">${alertLink(x)}${x.read ? '<span class="sub">Read</span>' : `<button type="button" class="btn btn-sm" data-read="${esc(x.id)}">Mark Read</button>`}</div>
+      </div>`).join('') || '<p class="sub">No alerts yet.</p>'}
+    </div>`;
+  }
+  return {
+    crumb: 'Alerts & Comms',
+    html: head + body,
+    mount(root) {
+      $('#sendComms', root)?.addEventListener('click', () => openSendCommsModal());
+      $('#readAll', root)?.addEventListener('click', (e) => busy(e.currentTarget, async () => { await post('/alerts/read', {}); refresh(); }));
+      $$('[data-read]', root).forEach((b) => b.addEventListener('click', () => busy(b, async () => { await post('/alerts/read', { id: b.dataset.read }); refresh(); })));
+      $$('[data-rule]', root).forEach((b) => b.addEventListener('click', () => busy(b, async () => {
+        await patch(`/notifications/rules/${b.dataset.rule}`, { channel: b.dataset.ch, enabled: b.dataset.on !== '1' });
+        refresh();
+      })));
+    }
+  };
+}
+
+function alertLink(x) {
+  const id = esc(x.entityId || '');
+  if (!id) return '';
+  if (x.entityType === 'report') return `<a class="btn btn-sm" href="#/reports/${id}">Open</a>`;
+  if (x.entityType === 'interview') return `<a class="btn btn-sm" href="#/${isHiring() ? 'interviews' : 'room/' + id}">Open</a>`;
+  if (x.entityType === 'work_queue') return '<a class="btn btn-sm" href="#/queue">Open</a>';
+  if (x.entityType === 'candidate' && isHiring()) return `<a class="btn btn-sm" href="#/candidates/${id}">Open</a>`;
+  if (x.entityType === 'job' && isHiring()) return `<a class="btn btn-sm" href="#/jobs/${id}">Open</a>`;
+  return '';
+}
+
+/* ================================================================== activity history */
+export async function history({ query }) {
+  const user = query.get('user') || '';
+  const module = query.get('module') || '';
+  const qs = new URLSearchParams({ ...(user ? { user } : {}), ...(module ? { module } : {}) });
+  const h = await api(`/history?${qs}`);
+  const row = (a) => `<tr>
+    <td style="white-space:nowrap">${esc(a.atLabel)}</td>
+    <td><b>${esc(a.actor)}</b></td>
+    <td><span class="badge b-gray">${esc(a.actorRole || 'Member')}</span></td>
+    <td><span class="badge b-blue">${esc(a.module)}</span>${a.source && !['web', 'ui'].includes(a.source) ? `<span class="sub">${esc(a.source.replace(/_/g, ' '))}</span>` : ''}</td>
+    <td>${esc(a.detail)}</td></tr>`;
+  let rows = h.rows;
+  return {
+    crumb: 'Activity History',
+    html: `
+      <div class="page-head">
+        <div><h1>Activity History · Who Did What</h1><p>Append-only tenant audit log across jobs, candidates, rooms, queue, comms and settings.</p></div>
+        <a class="btn" href="/api/history.csv?${esc(qs.toString())}" download>Export Audit CSV</a>
+      </div>
+      <div class="search-bar">
+        <label class="inline-label">User: <select id="histUser" class="input"><option value="">All</option>${h.users.map((u) => `<option ${u === user ? 'selected' : ''}>${esc(u)}</option>`).join('')}</select></label>
+        <label class="inline-label">Module: <select id="histMod" class="input"><option value="">All</option>${h.modules.map((m) => `<option ${m === module ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select></label>
+      </div>
+      <div class="card">
+        <div class="table-wrap"><table>
+          <thead><tr><th>Timestamp</th><th>User</th><th>Role</th><th>Module</th><th>Action Performed</th></tr></thead>
+          <tbody id="histRows">${rows.map(row).join('') || '<tr><td colspan="5">No matching activity records.</td></tr>'}</tbody>
+        </table></div>
+        ${rows.length >= 200 ? '<div style="text-align:center;margin-top:12px"><button type="button" class="btn btn-sm" id="olderBtn">Load older</button></div>' : ''}
+      </div>`,
+    mount(root) {
+      const apply = () => {
+        const p = new URLSearchParams();
+        if ($('#histUser', root).value) p.set('user', $('#histUser', root).value);
+        if ($('#histMod', root).value) p.set('module', $('#histMod', root).value);
+        go(`#/history${p.toString() ? `?${p}` : ''}`);
+      };
+      $('#histUser', root).addEventListener('change', apply);
+      $('#histMod', root).addEventListener('change', apply);
+      $('#olderBtn', root)?.addEventListener('click', (e) => { const btn = e.currentTarget; busy(btn, async () => {
+        const more = await api(`/history?${new URLSearchParams({ ...Object.fromEntries(qs), before: rows[rows.length - 1].at })}`);
+        rows = rows.concat(more.rows);
+        $('#histRows', root).insertAdjacentHTML('beforeend', more.rows.map(row).join(''));
+        if (more.rows.length < 200) btn.remove();
+      }); });
+    }
+  };
+}
+
+/* ================================================================== availability */
+export async function availability({ query }) {
+  const a = await api('/availability');
+  const calMsg = query.get('calendar') === 'connected' ? 'Google Calendar connected.' : query.get('calendar_error') ? `Calendar connection failed: ${query.get('calendar_error')}` : '';
+  return {
+    crumb: 'Availability',
+    html: `
+      <div class="page-head">
+        <div><h1>Weekly Availability</h1><p>Recurring windows when you can interview. Schedulers see a warning when they book outside them.</p></div>
+        <button type="button" class="btn btn-primary" id="addSlot">+ Add Window</button>
+      </div>
+      ${calMsg ? `<div class="card notice">${esc(calMsg)}</div>` : ''}
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-head"><h2>Active Interview Windows (${a.windows.length})</h2></div>
+          ${a.windows.map((w) => `<div class="list-item"><div><b>${esc(w.day)}</b><span class="sub">${esc(w.start)} – ${esc(w.end)} ${esc(w.tz)}</span></div><button type="button" class="btn btn-sm btn-danger" data-rem="${esc(w.id)}">Remove</button></div>`).join('') || '<p class="sub">No availability windows set.</p>'}
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>Calendar Sync</h2>${a.calendar.connected ? '<span class="badge b-green">Connected</span>' : '<span class="badge b-gray">Not connected</span>'}</div>
+          ${a.calendar.connected
+            ? `<p class="sub" style="margin-bottom:12px">${esc(a.calendar.provider)} · ${esc(a.calendar.account || '')}. Busy times are checked when someone schedules you.</p><button type="button" class="btn" id="disconnectCal">Disconnect Calendar</button>`
+            : a.calendarAvailable
+              ? '<p class="sub" style="margin-bottom:12px">Connect Google Calendar so busy times are checked when interviews are scheduled (read-only free/busy access).</p><a class="btn btn-primary" href="/api/calendar/google/start">Connect Google Calendar</a>'
+              : '<p class="sub">Calendar sync is not configured on this server (it needs GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET). Your weekly windows still apply.</p>'}
+        </div>
+      </div>`,
+    mount(root) {
+      $('#addSlot', root).addEventListener('click', () => {
+        const box = openModal('Add Availability Window', `
+          <form id="slotForm">
+            <div class="field"><label>Day</label><select name="day" class="input">${DAYS.map((d, i) => `<option value="${i}" ${i === 1 ? 'selected' : ''}>${d}</option>`).join('')}</select></div>
+            <div class="field-row">
+              <div class="field"><label>Start</label><input name="start" type="time" class="input" value="10:00" required></div>
+              <div class="field"><label>End</label><input name="end" type="time" class="input" value="13:00" required></div>
+            </div>
+            <button type="submit" class="btn btn-primary" style="width:100%">Add Window</button>
+          </form>`);
+        bindForm($('#slotForm', box), async (d) => { await post('/availability', { day: Number(d.day), start: d.start, end: d.end }); closeModal(); toast('Window added'); refresh(); });
+      });
+      $$('[data-rem]', root).forEach((b) => b.addEventListener('click', () => busy(b, async () => { await del(`/availability/${b.dataset.rem}`); toast('Window removed'); refresh(); })));
+      $('#disconnectCal', root)?.addEventListener('click', (e) => busy(e.currentTarget, async () => { await post('/calendar/disconnect', {}); toast('Calendar disconnected'); refresh(); }));
+    }
+  };
+}
+
+/* ================================================================== expert onboarding & earnings */
+export async function expert() {
+  const o = await api('/expert/onboarding');
+  const cur = o.step; // number of completed steps; index of the next step
+  const form = () => {
+    if (cur === 1) return `<form id="stepForm">
+        <div class="field"><label>Professional headline</label><input name="headline" class="input" required minlength="3" value="${esc(o.profile.headline || '')}" placeholder="e.g. Staff Engineer · Distributed Systems"></div>
+        <div class="field-row">
+          <div class="field"><label>Years of experience</label><input name="years" type="number" min="0" max="60" class="input" value="${esc(o.profile.years ?? '')}"></div>
+          <div class="field"><label>Skills (comma separated)</label><input name="skills" class="input" value="${esc((o.profile.skills || []).join(', '))}"></div>
+        </div>
+        <button type="submit" class="btn btn-primary">Save & Continue</button></form>`;
+    if (cur === 2) return `<form id="stepForm">
+        <div class="field-row">
+          <div class="field"><label>Document type</label><select name="docType" class="input"><option value="pan">PAN card</option><option value="aadhaar_masked">Aadhaar (masked)</option><option value="passport">Passport</option><option value="bank_proof">Bank proof</option></select></div>
+          <div class="field"><label>Upload (PDF, PNG or JPEG, max 5 MB)</label><input type="file" id="kycFile" accept="application/pdf,image/png,image/jpeg" class="input"></div>
+        </div>
+        <div class="field-row">
+          <div class="field"><label>PAN</label><input name="pan" class="input" pattern="[A-Za-z]{5}[0-9]{4}[A-Za-z]" ${o.profile.hasPan ? 'placeholder="Saved — enter to replace"' : 'placeholder="ABCDE1234F" required'}></div>
+          <div class="field"><label>IFSC</label><input name="ifsc" class="input" placeholder="HDFC0001234" value="${esc(o.profile.ifsc || '')}" required></div>
+        </div>
+        <div class="field"><label>Bank account number</label><input name="bankAccount" class="input" inputmode="numeric" ${o.profile.hasBank ? 'placeholder="Saved — enter to replace"' : 'required'}></div>
+        <p class="sub" style="margin-bottom:10px">PAN and bank details are encrypted at rest (AES-256-GCM) and only used for payouts and TDS.</p>
+        <button type="submit" class="btn btn-primary">Submit KYC</button></form>`;
+    if (cur === 3) return `<p class="sub" style="margin-bottom:10px">You have ${plural(o.availabilityWindows, 'weekly window')} set.</p>
+        <div class="btn-row"><a class="btn" href="#/availability">Manage Availability</a><button type="button" class="btn btn-primary" id="stepBtn" ${o.availabilityWindows ? '' : 'disabled'}>Confirm Availability</button></div>`;
+    if (cur === 4) return `<p class="sub" style="margin-bottom:10px">The Innoclique panel team runs a short recorded verification interview, then approves your profile.</p>
+        <button type="button" class="btn btn-primary" id="stepBtn">Request Verification Interview</button>`;
+    return '';
+  };
+  return {
+    crumb: 'Onboarding & KYC',
+    html: `
+      <div class="page-head"><div><h1>External Expert Onboarding & KYC</h1><p>Complete your profile, KYC, weekly availability and a recorded verification to join the interview panel.</p></div>${statusBadge(o.approval)}</div>
+      <div class="card">
+        <div class="card-head"><h2>Progress: ${Math.min(cur, o.steps.length)} of ${o.steps.length} complete</h2></div>
+        ${o.steps.map((s, i) => `<div class="list-item" style="display:block">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px">
+            <div><b>Step ${i + 1}: ${esc(s)}</b><span class="sub">${i < cur ? 'Completed' : i === cur ? 'Ready to complete' : 'Upcoming'}</span></div>
+            ${i < cur ? '<span class="badge b-green">Done</span>' : i === cur ? '<span class="badge b-blue">Current</span>' : '<span class="badge b-gray">Locked</span>'}
+          </div>
+          ${i === cur ? `<div style="margin-top:12px">${form()}</div>` : ''}
+        </div>`).join('')}
+      </div>
+      ${o.kyc.length ? `<div class="card"><div class="card-head"><h2>KYC Documents</h2></div>${o.kyc.map((k) => `<div class="list-item"><div><b>${esc(k.type.replace('_', ' ').toUpperCase())}</b><span class="sub">${esc(fmtDateTime(k.at))}</span></div>${statusBadge(k.status)}</div>`).join('')}</div>` : ''}`,
+    mount(root) {
+      const submit = async (body) => { await post('/expert/onboarding/step', body); toast('Step completed'); refresh(); };
+      const f = $('#stepForm', root);
+      if (f) bindForm(f, async (d) => {
+        if (cur === 1) return submit({ headline: d.headline, years: d.years ? Number(d.years) : undefined, skills: d.skills ? d.skills.split(',').map((s) => s.trim()).filter(Boolean) : undefined });
+        const body = {};
+        if (d.pan) body.pan = d.pan.trim().toUpperCase();
+        if (d.ifsc) body.ifsc = d.ifsc.trim().toUpperCase();
+        if (d.bankAccount) body.bankAccount = d.bankAccount.trim();
+        const file = $('#kycFile', root).files[0];
+        if (file) {
+          if (file.size > 5 * 1024 * 1024) throw new Error('KYC files must be 5 MB or smaller.');
+          body.document = { type: d.docType, dataUrl: await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(file); }) };
+        }
+        return submit(body);
+      });
+      $('#stepBtn', root)?.addEventListener('click', (e) => busy(e.currentTarget, () => submit({})));
+    }
+  };
+}
+
+export async function earnings() {
+  const e = await api('/expert/earnings');
+  return {
+    crumb: 'Earnings',
+    html: `
+      <div class="page-head"><div><h1>Expert Earnings & Payouts (INR)</h1><p>Payouts for completed interviews, net of 10% TDS. Rate: ${inr(e.rateInr)} per interview.</p></div></div>
+      <div class="metrics" style="grid-template-columns:repeat(2,minmax(0,1fr))">
+        <div class="metric static"><span>Paid This Month</span><strong>${inr(e.paidThisMonth.amount)}</strong><small>${plural(e.paidThisMonth.count, 'interview')}</small></div>
+        <div class="metric static"><span>Processing</span><strong>${inr(e.processing.amount)}</strong><small>${plural(e.processing.count, 'interview')} pending payout</small></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Payouts</h2></div>
+        <div class="table-wrap"><table><thead><tr><th>Invoice</th><th>Interview</th><th>Gross</th><th>TDS</th><th>Net</th><th>Status</th></tr></thead>
+        <tbody>${e.payouts.map((p) => `<tr><td><b>${esc(p.invoice)}</b><span class="sub">${esc(fmtDateTime(p.date, { time: false }))}</span></td><td>${esc(p.title)}</td><td>${inr(p.amount)}</td><td>${inr(p.tds)}</td><td><b>${inr(p.net)}</b></td><td>${statusBadge(p.status)}</td></tr>`).join('') || '<tr><td colspan="6">No payouts yet.</td></tr>'}</tbody></table></div>
+      </div>`
+  };
+}
+
+/* ================================================================== platform console */
+export async function platformOrgs({ query }) {
+  const orgs = await api('/platform/orgs');
+  return {
+    crumb: 'Organizations',
+    html: `
+      <div class="page-head"><div><h1>Customer Organizations</h1><p>Provision isolated tenants. Each gets its own admin, settings, notification rules and credit ledger.</p></div><button type="button" class="btn btn-primary" id="addOrg">+ Provision Tenant</button></div>
+      <div class="card"><div class="table-wrap"><table>
+        <thead><tr><th>Organization</th><th>Region</th><th>Plan</th><th>This Month</th><th>Credits Used</th><th>Status</th></tr></thead>
+        <tbody>${orgs.map((o) => `<tr><td><b>${esc(o.name)}</b></td><td>${esc(o.region)}</td><td>${esc(o.plan || '—')}</td><td>${o.monthInterviews}</td><td>${o.interviewsUsed} / ${o.quota ?? '—'}</td>
+          <td><select class="input input-sm" data-org="${esc(o.id)}">${['active', 'suspended', 'offboarding', 'archived'].map((s) => `<option value="${s}" ${s === String(o.status).toLowerCase() ? 'selected' : ''}>${s[0].toUpperCase() + s.slice(1)}</option>`).join('')}</select></td></tr>`).join('')}</tbody>
+      </table></div></div>`,
+    async mount(root) {
+      const open = async () => {
+        const plans = await api('/platform/plans').catch(fail);
+        if (!plans) return;
+        const box = openModal('Provision Tenant', `
+          <form id="orgForm">
+            <div class="field-row">
+              <div class="field"><label>Organization name</label><input name="name" class="input" required minlength="2"></div>
+              <div class="field"><label>Industry</label><input name="industry" class="input"></div>
+            </div>
+            <div class="field-row">
+              <div class="field"><label>Billing email</label><input name="billingEmail" type="email" class="input"></div>
+              <div class="field"><label>GSTIN (optional)</label><input name="gstin" class="input" placeholder="27ABCDE1234F1Z5"></div>
+            </div>
+            <div class="field-row">
+              <div class="field"><label>Plan</label><select name="plan" class="input">${plans.plans.filter((p) => p.active).map((p) => `<option value="${esc(p.code)}">${esc(p.name)} · ${inr(p.priceInr)} · ${p.credits} credits</option>`).join('')}</select></div>
+              <div class="field"><label>Monthly interview quota (optional)</label><input name="monthlyQuota" type="number" min="1" class="input"></div>
+            </div>
+            <div class="field-row">
+              <div class="field"><label>First admin — name</label><input name="adminName" class="input" required minlength="2"></div>
+              <div class="field"><label>First admin — email</label><input name="adminEmail" type="email" class="input" required></div>
+            </div>
+            <button type="submit" class="btn btn-primary" style="width:100%">Provision</button>
+          </form>`, { wide: true });
+        bindForm($('#orgForm', box), async (d) => {
+          const body = Object.fromEntries(Object.entries(d).filter(([, v]) => v !== ''));
+          if (body.monthlyQuota) body.monthlyQuota = Number(body.monthlyQuota);
+          await post('/platform/orgs', body);
+          closeModal();
+          toast(`${d.name} provisioned. ${d.adminEmail} can sign in with an email code.`);
+          go('#/platform/orgs');
+        });
+      };
+      $('#addOrg', root).addEventListener('click', open);
+      if (query.get('new')) open();
+      $$('[data-org]', root).forEach((s) => s.addEventListener('change', async () => {
+        if (s.value !== 'active' && !(await confirmModal('Change tenant status?', `Members of this organization lose access while it is ${s.value}.`, { confirmLabel: 'Change status', danger: true }))) return refresh();
+        try { await post(`/platform/orgs/${s.dataset.org}/status`, { status: s.value }); toast('Status updated'); } catch (err) { fail(err); refresh(); }
+      }));
+    }
+  };
+}
+
+export async function platformPlans() {
+  const p = await api('/platform/plans');
+  return {
+    crumb: 'Plans & Billing',
+    html: `
+      <div class="page-head"><div><h1>Plans & Billing (INR)</h1><p>Subscription plans, credit packs and coupons. Invoices include 18% GST.</p></div></div>
+      <div class="metrics" style="grid-template-columns:repeat(2,minmax(0,1fr))">
+        <div class="metric static"><span>Invoiced This Month</span><strong>${inr(p.revenue.month)}</strong><small>Incl. GST</small></div>
+        <div class="metric static"><span>Pending Collection</span><strong>${inr(p.revenue.pending)}</strong><small>Unpaid invoices</small></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Plans</h2></div>
+        <div class="table-wrap"><table><thead><tr><th>Plan</th><th>Monthly price (₹)</th><th>Included credits</th><th>Tenants</th><th>Active</th><th></th></tr></thead>
+        <tbody>${p.plans.map((x) => `<tr data-plan="${esc(x.id)}">
+          <td><b>${esc(x.name)}</b><span class="sub">${esc(x.code)} · ${Object.entries(x.features || {}).filter(([, v]) => v).map(([k, v]) => (v === true ? k.replace('_', ' ') : `${k.replace('_', ' ')} ${v}`)).join(', ')}</span></td>
+          <td><input class="input input-sm" type="number" min="0" name="priceInr" value="${x.priceInr}" style="width:110px"></td>
+          <td><input class="input input-sm" type="number" min="0" name="credits" value="${x.credits}" style="width:90px"></td>
+          <td>${x.tenants}</td>
+          <td><input type="checkbox" name="active" ${x.active ? 'checked' : ''}></td>
+          <td><button type="button" class="btn btn-sm btn-primary" data-save-plan>Save</button></td></tr>`).join('')}</tbody></table></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Coupons</h2></div>
+        <div class="table-wrap"><table><thead><tr><th>Code</th><th>Discount</th><th>Used</th><th>Valid until</th><th>Status</th></tr></thead>
+        <tbody>${p.coupons.map((c) => `<tr><td><code>${esc(c.code)}</code></td><td>${c.type === 'percent' ? `${c.value}%` : inr(c.value)}</td><td>${c.used}${c.max ? ` / ${c.max}` : ''}</td><td>${c.validUntil ? esc(fmtDateTime(c.validUntil, { time: false })) : '—'}</td><td>${c.active ? '<span class="badge b-green">Active</span>' : '<span class="badge b-gray">Inactive</span>'}</td></tr>`).join('') || '<tr><td colspan="5">No coupons.</td></tr>'}</tbody></table></div>
+      </div>`,
+    mount(root) {
+      $$('[data-save-plan]', root).forEach((b) => b.addEventListener('click', () => busy(b, async () => {
+        const tr = b.closest('[data-plan]');
+        await patch(`/platform/plans/${tr.dataset.plan}`, { priceInr: Number($('[name=priceInr]', tr).value), credits: Number($('[name=credits]', tr).value), active: $('[name=active]', tr).checked });
+        toast('Plan saved');
+      })));
+    }
+  };
+}
+
+export async function platformAi() {
+  const voices = await api('/platform/voices');
+  const u = await api('/platform/usage');
+  const voiceModal = (v) => {
+    const box = openModal(v ? 'Edit Voice Profile' : 'Add Voice Profile', `
+      <form id="voiceForm">
+        <div class="field-row">
+          <div class="field"><label>Display name</label><input name="name" class="input" required value="${esc(v?.name || '')}"></div>
+          <div class="field"><label>Locale</label><input name="locale" class="input" value="${esc(v?.locale || 'en-IN')}"></div>
+        </div>
+        <div class="field-row">
+          <div class="field"><label>Provider</label><input name="provider" class="input" required value="${esc(v?.provider || 'videosdk-tts')}"></div>
+          <div class="field"><label>Provider voice id</label><input name="voiceId" class="input" required value="${esc(v?.voiceId || '')}"></div>
+        </div>
+        <div class="field"><label>Style notes</label><input name="notes" class="input" maxlength="300" value="${esc(v?.notes || '')}"></div>
+        <label class="check-row"><input type="checkbox" name="active" ${!v || v.active ? 'checked' : ''}><span>Active</span></label>
+        <button type="submit" class="btn btn-primary" style="width:100%">Save Voice</button>
+      </form>`);
+    bindForm($('#voiceForm', box), async (d, form) => {
+      await post('/platform/voices', { ...(v ? { id: v.id } : {}), name: d.name, locale: d.locale, provider: d.provider, voiceId: d.voiceId, notes: d.notes || undefined, active: form.active.checked });
+      closeModal(); toast('Voice saved'); refresh();
+    });
+  };
+  return {
+    crumb: 'AI Console',
+    html: `
+      <div class="page-head"><div><h1>Conversational AI Console</h1><p>AI interviewer voices, model status and usage telemetry across tenants.</p></div><button type="button" class="btn btn-primary" id="addVoice">+ Add Voice</button></div>
+      <div class="metrics">
+        <div class="metric static"><span>AI Engine</span><strong style="font-size:1.05rem">${u.ai.enabled ? 'Claude' : 'Rules fallback'}</strong><small>${u.ai.enabled ? esc(u.ai.model) : 'Set ANTHROPIC_API_KEY to enable'}</small></div>
+        <div class="metric static"><span>Media</span><strong style="font-size:1.05rem">${u.videosdk ? 'VideoSDK' : 'Local dev room'}</strong><small>${u.videosdk ? 'Live media relay' : 'Set VIDEOSDK_API_KEY/SECRET'}</small></div>
+        <div class="metric static"><span>AI Minutes</span><strong>${u.totals.aiMinutes}</strong><small>${u.totals.completed} completed interviews</small></div>
+        <div class="metric static"><span>Usage Cost</span><strong>${inr(u.totals.costInr)}</strong><small>Metered this month</small></div>
+      </div>
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-head"><h2>Voice Profiles</h2></div>
+          ${voices.map((v) => `<div class="list-item"><div><b>${esc(v.name)}</b><span class="sub">${esc(v.provider)} · ${esc(v.voiceId)} · ${esc(v.locale)}${v.notes ? ` · ${esc(v.notes)}` : ''} · ${plural(v.tenants, 'tenant')}</span></div><div class="btn-row">${v.active ? '<span class="badge b-green">Active</span>' : '<span class="badge b-gray">Off</span>'}<button type="button" class="btn btn-sm" data-voice="${esc(v.id)}">Edit</button></div></div>`).join('')}
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>Usage by Tenant</h2></div>
+          <div class="table-wrap"><table><thead><tr><th>Organization</th><th>Category</th><th>Quantity</th><th>Cost</th></tr></thead>
+          <tbody>${u.rows.map((r) => `<tr><td>${esc(r.org)}</td><td>${esc(r.category.replace(/_/g, ' '))}</td><td>${r.quantity} ${esc(r.unit.replace(/_/g, ' '))}</td><td>${inr(r.costInr)}</td></tr>`).join('') || '<tr><td colspan="4">No usage recorded.</td></tr>'}</tbody></table></div>
+        </div>
+      </div>`,
+    mount(root) {
+      $('#addVoice', root).addEventListener('click', () => voiceModal(null));
+      $$('[data-voice]', root).forEach((b) => b.addEventListener('click', () => voiceModal(voices.find((v) => v.id === b.dataset.voice))));
+    }
+  };
+}
+
+export async function platformExperts() {
+  const list = await api('/platform/experts');
+  return {
+    crumb: 'Expert Review',
+    html: `
+      <div class="page-head"><div><h1>External Expert Review</h1><p>Approve experts after KYC and the recorded verification interview. Approval verifies pending KYC documents.</p></div></div>
+      <div class="card"><div class="table-wrap"><table>
+        <thead><tr><th>Expert</th><th>Skills</th><th>Onboarding</th><th>KYC</th><th>Status</th><th></th></tr></thead>
+        <tbody>${list.map((x) => `<tr>
+          <td><b>${esc(x.name)}</b><span class="sub">${esc(x.email)}${x.headline ? ` · ${esc(x.headline)}` : ''}${x.years ? ` · ${x.years} yrs` : ''}</span></td>
+          <td>${(x.skills || []).map((s) => `<span class="badge b-gray" style="margin:0 3px 3px 0">${esc(s)}</span>`).join('')}</td>
+          <td>Step ${x.step} of 5</td>
+          <td>${x.kyc.map((k) => `<span class="sub">${esc(k.type)}: ${esc(k.status)}</span>`).join('') || '<span class="sub">None</span>'}</td>
+          <td>${statusBadge(x.approval.replace('_', ' '))}</td>
+          <td><div class="btn-row">
+            <button type="button" class="btn btn-sm btn-primary" data-review="${esc(x.id)}" data-decision="approved" ${x.step < 5 ? 'disabled title="Onboarding not finished"' : ''}>Approve</button>
+            <button type="button" class="btn btn-sm btn-danger" data-review="${esc(x.id)}" data-decision="rejected">Reject</button>
+          </div></td></tr>`).join('') || '<tr><td colspan="6">No experts yet.</td></tr>'}</tbody>
+      </table></div></div>`,
+    mount(root) {
+      $$('[data-review]', root).forEach((b) => b.addEventListener('click', () => busy(b, async () => {
+        await post(`/platform/experts/${b.dataset.review}/review`, { decision: b.dataset.decision });
+        toast(`Expert ${b.dataset.decision}`);
+        refresh();
+      })));
+    }
+  };
+}
+
+/* ================================================================== candidate profile */
+export async function profile() {
+  const p = await api('/me/profile');
+  return {
+    crumb: 'My Profile',
+    html: `
+      <div class="page-head"><div><h1>My Profile</h1><p>Your details as shared with ${esc(p.org)}, and the consents you have given.</p></div></div>
+      <div class="grid-2">
+        <div class="card">
+          <div class="list-item"><div><b>${esc(p.name)}</b><span class="sub">${esc(p.email)}${p.phone ? ` · ${esc(p.phone)}` : ''}${p.location ? ` · ${esc(p.location)}` : ''}</span></div>${p.otpVerified ? '<span class="badge b-green">Email Verified</span>' : '<span class="badge b-gray">Not verified</span>'}</div>
+          <p class="sub" style="margin-top:10px;white-space:pre-wrap">${esc(p.resume || '')}</p>
+          <div style="margin-top:12px">${p.applications.map((a) => `<div class="list-item"><div><b>${esc(a.jobTitle)}</b></div><span class="badge b-blue">${esc(a.stage)}</span></div>`).join('')}</div>
+        </div>
+        <div class="card">
+          <div class="card-head"><div><h2>Consent Records</h2><p>Recorded each time you join an interview. Contact ${esc(p.org)} to withdraw consent or request deletion.</p></div></div>
+          ${p.consents.map((c) => `<div class="list-item"><div><b>${esc(c.type.replace(/_/g, ' '))}</b><span class="sub">${esc(c.policy)} · ${esc(fmtDateTime(c.at))}</span></div>${c.granted ? '<span class="badge b-green">Granted</span>' : '<span class="badge b-red">Declined</span>'}</div>`).join('') || '<p class="sub">No consents recorded yet.</p>'}
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>My Interviews</h2><a class="btn btn-sm" href="#/interviews">Open</a></div>
+        ${p.interviews.map((i) => `<div class="list-item"><div><b>${esc(i.jobTitle)} · ${esc(i.mode)}</b><span class="sub">${esc(i.date)} · ${esc(i.time)} ${esc(i.tz)} · ${esc(i.interviewer)}</span></div>${statusBadge(i.status)}</div>`).join('') || '<p class="sub">No interviews yet.</p>'}
+      </div>`
+  };
+}

@@ -1,0 +1,420 @@
+// Interview room: verified join (candidate email OTP + DPDP consents + device
+// check), live transcript, bookmarks, collaborative whiteboard, AI interviewer
+// turns, end-of-call and candidate experience feedback.
+import { z } from 'zod';
+import { withTx } from '../db.js';
+import { parse, forbidden, conflict, badRequest, otpCode, hashOtp, maskEmail, MODE_LABEL } from '../lib/util.js';
+import { audit, createAlert } from './events.js';
+import { sendOtpNow } from './notify.js';
+import { joinConfig } from './videosdk.js';
+import { putObject } from './storage.js';
+import { publish } from './realtime.js';
+import { interviewerTurn } from './ai.js';
+import { loadInterview, canAccessInterview, interviewDto, completeInterview } from './interviews.js';
+import { ROLES, can, verifyOtp } from '../auth.js';
+
+export const POLICY_VERSION = 'dpdp-2026.1';
+const VERIFIED_WINDOW = "INTERVAL '12 hours'";
+
+function roomRole(ctx, iv) {
+  if (ctx.kind === 'candidate') return 'candidate';
+  if (iv.interviewer_user_id && iv.interviewer_user_id === ctx.userId) return 'host';
+  if (can(ctx, ROLES.HIRING)) return 'observer';
+  return null;
+}
+
+async function access(db, ctx, id) {
+  const iv = await loadInterview(db, id);
+  if (!canAccessInterview(ctx, iv)) throw forbidden('You are not part of this interview.');
+  const role = roomRole(ctx, iv);
+  if (!role) throw forbidden('You are not part of this interview.');
+  return { iv, role };
+}
+
+async function requiredConsents(db, tenantId) {
+  const s = await db.one('SELECT require_dpdp_consent, require_anti_spoof FROM tenant_settings WHERE tenant_id = $1', [tenantId]);
+  return [
+    'recording_transcription',
+    ...(s?.require_dpdp_consent !== false ? ['data_processing_dpdp'] : []),
+    ...(s?.require_anti_spoof !== false ? ['ai_face_anti_spoof'] : [])
+  ];
+}
+
+async function otpVerified(db, iv) {
+  return Boolean(await db.val(
+    `SELECT 1 FROM otp_verifications WHERE interview_id = $1 AND purpose = 'candidate_room_join' AND verified_at > NOW() - ${VERIFIED_WINDOW} LIMIT 1`,
+    [iv.id]
+  ));
+}
+
+async function participantFor(db, ctx, iv, role) {
+  if (role === 'candidate') return db.one(`SELECT * FROM interview_participants WHERE interview_id = $1 AND participant_type = 'candidate'`, [iv.id]);
+  if (role === 'host') return db.one(`SELECT * FROM interview_participants WHERE interview_id = $1 AND user_id = $2 AND room_role = 'host' ORDER BY created_at LIMIT 1`, [iv.id, ctx.userId]);
+  return db.one(`SELECT * FROM interview_participants WHERE interview_id = $1 AND user_id = $2 AND room_role = 'observer'`, [iv.id, ctx.userId]);
+}
+
+const segDto = (s) => ({ id: s.id, seq: s.sequence_no, role: s.speaker_role, name: s.speaker_name, text: s.transcript_text, startMs: s.start_ms, endMs: s.end_ms });
+
+/** Everything the room screen needs, filtered by who is asking. */
+export async function getRoom(db, ctx, id) {
+  const { iv, role } = await access(db, ctx, id);
+  const isStaff = role !== 'candidate';
+  const participant = await participantFor(db, ctx, iv, role);
+  const cand = await db.one(`SELECT c.full_name, c.email, c.resume_summary, a.ai_match_score FROM candidates c JOIN applications a ON a.id = $2 WHERE c.id = $1`, [iv.candidate_id, iv.application_id]);
+  const questions = await (isStaff ? db.many(`SELECT id, question_text, sample_answer, question_type FROM job_round_questions WHERE job_id = $1 AND ($2::uuid IS NULL OR round_id = $2) ORDER BY question_order`, [iv.job_id, iv.round_id]) : []);
+  const transcript = await db.many('SELECT * FROM interview_transcript_segments WHERE interview_id = $1 ORDER BY sequence_no', [id]);
+  const bookmarks = await (isStaff ? db.many(`SELECT b.id, b.note, b.timestamp_ms, u.full_name AS by FROM interview_bookmarks b LEFT JOIN users u ON u.id = b.created_by WHERE b.interview_id = $1 ORDER BY b.created_at`, [id]) : []);
+  const wb = await db.one('SELECT latest_elements_json, latest_text_content, revision_count FROM whiteboard_sessions WHERE interview_id = $1', [id]);
+  const spoof = await db.one('SELECT liveness_score, face_match_score, is_spoof_detected, raw_signal_json FROM anti_spoof_events WHERE interview_id = $1 ORDER BY captured_at DESC LIMIT 1', [id]);
+  const feedback = await (role === 'candidate' ? db.one('SELECT experience_rating FROM candidate_room_feedback WHERE interview_id = $1', [id]) : null);
+  const required = await requiredConsents(db, iv.tenant_id);
+  const org = await db.val('SELECT name FROM organizations WHERE id = $1', [iv.tenant_id]);
+  const verified = role === 'candidate' ? await otpVerified(db, iv) : true;
+  const consents = role === 'candidate'
+    ? (await db.many(`SELECT DISTINCT ON (consent_type) consent_type, granted FROM consent_records WHERE interview_id = $1 AND subject_id = $2 ORDER BY consent_type, recorded_at DESC`, [id, iv.candidate_id]))
+      .filter((c) => c.granted).map((c) => c.consent_type)
+    : [];
+  const joined = Boolean(participant?.joined_at && !participant?.left_at) || (role === 'observer' && iv.status === 'in_progress');
+  const isAi = iv.interview_mode !== 'human_video';
+  return {
+    interview: interviewDto(iv),
+    orgName: org,
+    me: { role, name: ctx.name, participantId: participant?.id || null },
+    lobby: {
+      needsOtp: role === 'candidate' && !verified,
+      otpEmail: role === 'candidate' ? maskEmail(cand.email) : null,
+      requiredConsents: role === 'candidate' ? required : [],
+      grantedConsents: consents,
+      policyVersion: POLICY_VERSION
+    },
+    joined,
+    ended: ['completed', 'cancelled', 'no_show', 'failed'].includes(iv.status),
+    partnerLabel: isAi ? `Innoclique ${MODE_LABEL[iv.interview_mode]}` : role === 'candidate' ? `${iv.interviewer_name || 'Interviewer'} (Interviewer)` : cand.full_name,
+    candidate: { name: cand.full_name, email: isStaff ? cand.email : undefined, resume: isStaff ? cand.resume_summary : undefined, match: isStaff ? cand.ai_match_score : undefined },
+    questions: questions.map((q) => ({ id: q.id, q: q.question_text, sample: q.sample_answer, type: q.question_type })),
+    transcript: transcript.map(segDto),
+    bookmarks: bookmarks.map((b) => ({ id: b.id, note: b.note, atMs: b.timestamp_ms, by: b.by })),
+    whiteboard: { strokes: wb?.latest_elements_json || [], text: wb?.latest_text_content || '', revision: wb?.revision_count || 0 },
+    antiSpoof: spoof ? { score: spoof.liveness_score, faceMatch: spoof.face_match_score, flagged: spoof.is_spoof_detected, simulated: Boolean(spoof.raw_signal_json?.simulated) } : null,
+    aiState: isAi ? iv.ai_agent_state_json : undefined,
+    feedbackSubmitted: Boolean(feedback),
+    media: participant ? joinConfig(iv.provider_room_id, { participantId: participant.id, isHost: role === 'host' }) : { enabled: false },
+    canEnd: role === 'host' || (role === 'candidate' && isAi)
+  };
+}
+
+/** Sends the room-entry OTP to the candidate's email. */
+export async function sendRoomOtp(db, ctx, id) {
+  const { iv, role } = await access(db, ctx, id);
+  if (role !== 'candidate') throw badRequest('Only candidates verify with a code.');
+  if (['completed', 'cancelled'].includes(iv.status)) throw conflict(`This interview is ${iv.status}.`);
+  const recent = await db.val(`SELECT COUNT(*) FROM otp_verifications WHERE interview_id = $1 AND purpose = 'candidate_room_join' AND created_at > NOW() - INTERVAL '10 minutes'`, [id]);
+  if (Number(recent) >= 5) throw badRequest('Too many codes requested. Please wait a few minutes.');
+  const code = otpCode();
+  await db.query(
+    `INSERT INTO otp_verifications (tenant_id, target_email, purpose, interview_id, code_hash, expires_at) VALUES ($1,$2,'candidate_room_join',$3,$4, NOW() + INTERVAL '10 minutes')`,
+    [iv.tenant_id, iv.candidate_email, id, hashOtp(code)]
+  );
+  const r = await sendOtpNow(db, iv.tenant_id, { channel: 'email', to: iv.candidate_email, code, entityType: 'interview', entityId: id });
+  return { sentTo: maskEmail(iv.candidate_email), devCode: r.devCode };
+}
+
+/** Verifies a room OTP. Call in its own transaction so failed attempts are counted. */
+export async function verifyRoomOtp(db, ctx, id, code) {
+  const { iv, role } = await access(db, ctx, id);
+  if (role !== 'candidate') return true;
+  if (!/^\d{6}$/.test(String(code || ''))) throw badRequest('Enter the 6-digit code from your email.');
+  return verifyOtp(db, { email: iv.candidate_email, purpose: 'candidate_room_join', code, interviewId: id });
+}
+
+const JoinInput = z.object({
+  consents: z.object({
+    recording_transcription: z.boolean().optional(), ai_face_anti_spoof: z.boolean().optional(), data_processing_dpdp: z.boolean().optional()
+  }).optional().default({}),
+  device: z.object({
+    camera: z.boolean().default(false), microphone: z.boolean().default(false), speaker: z.boolean().default(true),
+    latencyMs: z.coerce.number().int().min(0).max(60000).optional(), browser: z.string().max(300).optional()
+  }).optional(),
+  userAgent: z.string().max(400).optional()
+});
+
+export async function joinRoom(db, ctx, id, input) {
+  const d = parse(JoinInput, input);
+  const { iv, role } = await access(db, ctx, id);
+  if (['completed', 'cancelled', 'no_show', 'failed'].includes(iv.status)) throw conflict(`This interview is ${statusWord(iv.status)}.`);
+  let participant = await participantFor(db, ctx, iv, role);
+
+  if (role === 'candidate') {
+    if (!(await otpVerified(db, iv))) throw badRequest('Verify the code sent to your email first.');
+    const required = await requiredConsents(db, iv.tenant_id);
+    const missing = required.filter((c) => d.consents[c] !== true);
+    // Record every answer given (granted or declined) — the consent ledger is append-only.
+    for (const [type, granted] of Object.entries(d.consents)) {
+      if (granted === undefined) continue;
+      await db.query(
+        `INSERT INTO consent_records (tenant_id, subject_type, subject_id, interview_id, consent_type, policy_version, granted, ip_address, user_agent)
+         VALUES ($1,'candidate',$2,$3,$4,$5,$6,$7,$8)`,
+        [iv.tenant_id, iv.candidate_id, id, type, POLICY_VERSION, granted, ipOrNull(ctx.ip), d.userAgent || null]
+      );
+    }
+    if (missing.length) throw badRequest(`Please accept the required consent${missing.length > 1 ? 's' : ''} to continue: ${missing.map(consentLabel).join(', ')}.`);
+  }
+  if (role === 'observer' && !participant) {
+    participant = await db.one(
+      `INSERT INTO interview_participants (tenant_id, interview_id, participant_type, user_id, room_role, can_end_for_all) VALUES ($1,$2,'observer',$3,'observer',FALSE) RETURNING *`,
+      [iv.tenant_id, id, ctx.userId]
+    );
+  }
+  if (!participant) throw forbidden('You are not a participant in this interview.');
+  if (d.device) {
+    await db.query(
+      `INSERT INTO interview_device_checks (tenant_id, interview_id, participant_id, camera_ok, microphone_ok, speaker_ok, latency_ms, browser_info) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+      [iv.tenant_id, id, participant.id, d.device.camera, d.device.microphone, d.device.speaker, d.device.latencyMs ?? null, d.device.browser || d.userAgent || null]
+    );
+  }
+  await db.query('UPDATE interview_participants SET joined_at = COALESCE(joined_at, NOW()), left_at = NULL WHERE id = $1', [participant.id]);
+  const startsCall = role === 'candidate' || role === 'host';
+  if (startsCall && ['scheduled', 'invited', 'reschedule_requested'].includes(iv.status)) {
+    await db.query(`UPDATE interviews SET status = 'in_progress', actual_started_at = COALESCE(actual_started_at, NOW()) WHERE id = $1`, [id]);
+  }
+
+  // Liveness / anti-spoof. No liveness provider is wired in, so the score is
+  // simulated and explicitly labelled as such everywhere it is shown.
+  if (role === 'candidate' && d.consents.ai_face_anti_spoof && !(await db.val('SELECT 1 FROM anti_spoof_events WHERE interview_id = $1', [id]))) {
+    const live = d.device?.camera ? 94 + Math.round(Math.random() * 50) / 10 : 0;
+    await db.query(
+      `INSERT INTO anti_spoof_events (tenant_id, interview_id, candidate_id, provider, liveness_score, face_match_score, is_spoof_detected, flag_reason, raw_signal_json)
+       VALUES ($1,$2,$3,'simulated',$4,$5,$6,$7,$8)`,
+      [iv.tenant_id, id, iv.candidate_id, live, d.device?.camera ? 90 + Math.round(Math.random() * 80) / 10 : null, !d.device?.camera,
+        d.device?.camera ? null : 'Camera unavailable — liveness could not be checked', JSON.stringify({ simulated: true, reason: 'No liveness provider configured' })]
+    );
+    if (!d.device?.camera) {
+      await createAlert(db, iv.tenant_id, { severity: 'warning', title: 'Liveness check could not run', detail: `${iv.candidate_name} joined without a camera.`, entityType: 'interview', entityId: id });
+    }
+  }
+  if (role === 'candidate') {
+    await audit(db, ctx, {
+      entityType: 'consent', entityId: id, action: 'room_joined',
+      summary: `${iv.candidate_name} verified email OTP, accepted consent (${POLICY_VERSION}) and joined the ${MODE_LABEL[iv.interview_mode]} room`,
+      refs: { candidate_id: iv.candidate_id, job_id: iv.job_id, interview_id: id }
+    });
+  }
+  db.afterCommit(() => publish(id, 'joined', { role, name: ctx.name }));
+  return getRoom(db, ctx, id);
+}
+
+const statusWord = (s) => ({ no_show: 'marked as a no-show', failed: 'closed' }[s] || s);
+const consentLabel = (c) => ({ recording_transcription: 'recording & transcription', data_processing_dpdp: 'DPDP data processing', ai_face_anti_spoof: 'AI face verification' }[c] || c);
+const ipOrNull = (ip) => (ip && /^[0-9a-f.:]+$/i.test(String(ip).replace(/^::ffff:/, '')) ? String(ip).replace(/^::ffff:/, '') : null);
+
+async function requireLive(db, ctx, id) {
+  const { iv, role } = await access(db, ctx, id);
+  if (iv.status !== 'in_progress') throw conflict(iv.status === 'completed' ? 'This interview has ended.' : 'Join the room first.');
+  return { iv, role };
+}
+
+const elapsedMs = (iv) => Math.max(0, Date.now() - new Date(iv.actual_started_at || iv.scheduled_start_at).getTime());
+
+async function appendSegment(db, iv, { role, name, text, startMs, endMs }) {
+  await db.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`transcript:${iv.id}`]);
+  const seq = Number(await db.val('SELECT COALESCE(MAX(sequence_no), 0) + 1 FROM interview_transcript_segments WHERE interview_id = $1', [iv.id]));
+  const now = elapsedMs(iv);
+  const seg = await db.one(
+    `INSERT INTO interview_transcript_segments (tenant_id, interview_id, sequence_no, speaker_role, speaker_name, start_ms, end_ms, transcript_text)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
+    [iv.tenant_id, iv.id, seq, role, name, Math.min(startMs ?? now, endMs ?? now), endMs ?? now, text]
+  );
+  db.afterCommit(() => publish(iv.id, 'transcript', segDto(seg)));
+  return segDto(seg);
+}
+
+export async function addTranscript(db, ctx, id, input) {
+  const d = parse(z.object({ text: z.string().trim().min(1).max(4000), startMs: z.number().int().min(0).optional(), endMs: z.number().int().min(0).optional() }), input);
+  const { iv, role } = await requireLive(db, ctx, id);
+  if (role === 'observer') throw forbidden('Observers cannot speak in this room.');
+  return appendSegment(db, iv, { role: role === 'candidate' ? 'candidate' : 'interviewer', name: ctx.name, text: d.text, startMs: d.startMs, endMs: d.endMs });
+}
+
+export async function addBookmark(db, ctx, id, input = {}) {
+  const d = parse(z.object({ note: z.string().trim().max(1000).optional() }), input);
+  const { iv, role } = await access(db, ctx, id);
+  if (role === 'candidate') throw forbidden();
+  const lastSeg = await db.one(`SELECT id, transcript_text, speaker_name FROM interview_transcript_segments WHERE interview_id = $1 AND speaker_role = 'candidate' ORDER BY sequence_no DESC LIMIT 1`, [id]);
+  const at = elapsedMs(iv);
+  const mmss = `${String(Math.floor(at / 60000)).padStart(2, '0')}:${String(Math.floor(at / 1000) % 60).padStart(2, '0')}`;
+  const note = d.note || (lastSeg ? `${mmss} — ${lastSeg.speaker_name}: “${lastSeg.transcript_text.slice(0, 180)}”` : `Moment at ${mmss}`);
+  const b = await db.one(
+    `INSERT INTO interview_bookmarks (tenant_id, interview_id, created_by, timestamp_ms, transcript_seg_id, note) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`,
+    [iv.tenant_id, id, ctx.userId, at, lastSeg?.id || null, note]
+  );
+  return { id: b.id, note, atMs: at, by: ctx.name };
+}
+
+/* ------------------------------------------------------------------ whiteboard */
+const Stroke = z.object({
+  color: z.string().regex(/^#[0-9a-fA-F]{6}$/), width: z.number().min(1).max(30).default(3),
+  points: z.array(z.tuple([z.number().min(0).max(4000), z.number().min(0).max(4000)])).min(1).max(3000)
+});
+
+async function ensureBoard(db, iv) {
+  return db.one(
+    `INSERT INTO whiteboard_sessions (tenant_id, interview_id) VALUES ($1,$2)
+     ON CONFLICT (interview_id) DO UPDATE SET interview_id = EXCLUDED.interview_id RETURNING *`,
+    [iv.tenant_id, iv.id]
+  );
+}
+
+export async function addStroke(db, ctx, id, input) {
+  const stroke = parse(Stroke, input?.stroke ?? input);
+  const { iv, role } = await requireLive(db, ctx, id);
+  if (role === 'observer') throw forbidden();
+  if (iv.interview_mode !== 'human_video') throw badRequest('The whiteboard is available in Human 1:1 Video interviews.');
+  const wb = await ensureBoard(db, iv);
+  if ((wb.latest_elements_json?.length || 0) >= 5000) throw badRequest('Whiteboard is full — clear it to keep drawing.');
+  const s = { ...stroke, by: role };
+  await db.query(`UPDATE whiteboard_sessions SET latest_elements_json = latest_elements_json || $2::jsonb WHERE id = $1`, [wb.id, JSON.stringify([s])]);
+  db.afterCommit(() => publish(id, 'wb_stroke', { stroke: s, from: ctx.kind === 'candidate' ? ctx.candidateId : ctx.userId }));
+  return { ok: true };
+}
+
+async function saveRevision(db, ctx, iv, wb, { bookmarked = false, mediaId = null }) {
+  const rev = wb.revision_count + 1;
+  const r = await db.one(
+    `INSERT INTO whiteboard_revisions (tenant_id, whiteboard_id, interview_id, revision_no, text_content, elements_json, snapshot_media_id, is_bookmarked_snap, author_role, author_id)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
+    [iv.tenant_id, wb.id, iv.id, rev, wb.latest_text_content, JSON.stringify(wb.latest_elements_json), mediaId, bookmarked,
+      ctx.kind === 'candidate' ? 'candidate' : 'host', ctx.kind === 'candidate' ? ctx.candidateId : ctx.userId]
+  );
+  await db.query('UPDATE whiteboard_sessions SET revision_count = $2 WHERE id = $1', [wb.id, rev]);
+  return { id: r.id, revision: rev };
+}
+
+export async function clearWhiteboard(db, ctx, id) {
+  const { iv, role } = await requireLive(db, ctx, id);
+  if (role === 'observer') throw forbidden();
+  const wb = await ensureBoard(db, iv);
+  if (wb.latest_elements_json?.length) await saveRevision(db, ctx, iv, wb, {});
+  await db.query(`UPDATE whiteboard_sessions SET latest_elements_json = '[]'::jsonb WHERE id = $1`, [wb.id]);
+  db.afterCommit(() => publish(id, 'wb_clear', {}));
+  return { ok: true };
+}
+
+export async function setWhiteboardText(db, ctx, id, input) {
+  const { text } = parse(z.object({ text: z.string().max(20000) }), input);
+  const { iv, role } = await requireLive(db, ctx, id);
+  if (role === 'observer') throw forbidden();
+  const wb = await ensureBoard(db, iv);
+  await db.query('UPDATE whiteboard_sessions SET latest_text_content = $2 WHERE id = $1', [wb.id, text]);
+  db.afterCommit(() => publish(id, 'wb_text', { text }));
+  return { ok: true };
+}
+
+export async function snapshotWhiteboard(db, ctx, id, input) {
+  const d = parse(z.object({ png: z.string().startsWith('data:image/png;base64,').max(6_000_000), note: z.string().max(500).optional() }), input);
+  const { iv, role } = await access(db, ctx, id);
+  if (role !== 'host' && role !== 'observer') throw forbidden('Only the interviewer can take snapshots.');
+  const wb = await ensureBoard(db, iv);
+  const png = Buffer.from(d.png.slice('data:image/png;base64,'.length), 'base64');
+  const retention = Number(await db.val('SELECT retention_days FROM tenant_settings WHERE tenant_id = $1', [iv.tenant_id])) || 90;
+  const obj = await putObject(`${iv.tenant_id}/interviews/${id}/whiteboard/rev-${wb.revision_count + 1}-${Date.now()}.png`, png, 'image/png');
+  const media = await db.one(
+    `INSERT INTO room_media_assets (tenant_id, interview_id, asset_type, s3_bucket, s3_key, kms_key_id, file_size_bytes, retention_until)
+     VALUES ($1,$2,'whiteboard_png',$3,$4,$5,$6, NOW() + make_interval(days => $7)) RETURNING id`,
+    [iv.tenant_id, id, obj.bucket, obj.key, obj.kmsKeyId, obj.size, retention]
+  );
+  const rev = await saveRevision(db, ctx, iv, wb, { bookmarked: true, mediaId: media.id });
+  const at = elapsedMs(iv);
+  const note = d.note || `Whiteboard snapshot (revision ${rev.revision})`;
+  await db.query(
+    `INSERT INTO interview_bookmarks (tenant_id, interview_id, created_by, timestamp_ms, whiteboard_rev_id, note) VALUES ($1,$2,$3,$4,$5,$6)`,
+    [iv.tenant_id, id, ctx.userId, at, rev.id, note]
+  );
+  return { revision: rev.revision, mediaId: media.id, note };
+}
+
+/* ------------------------------------------------------------------ AI interviewer */
+/**
+ * One AI interviewer turn: stores the candidate's answer, asks the model (or the
+ * rules engine) for the next utterance, stores it and advances the cursor. The
+ * model call runs outside any transaction; an optimistic check on the cursor
+ * stops double-submits from skipping questions.
+ */
+export async function aiTurn(ctx, id, input = {}) {
+  const { answer } = parse(z.object({ answer: z.string().trim().max(4000).optional() }), input);
+  const prep = await withTx(ctx, async (db) => {
+    const { iv, role } = await requireLive(db, ctx, id);
+    if (role !== 'candidate') throw forbidden('Only the candidate talks to the AI interviewer.');
+    if (iv.interview_mode === 'human_video') throw badRequest('This is a human-led interview.');
+    if (answer) await appendSegment(db, iv, { role: 'candidate', name: iv.candidate_name, text: answer });
+    const questions = await db.many(`SELECT question_text, sample_answer FROM job_round_questions WHERE job_id = $1 AND ($2::uuid IS NULL OR round_id = $2) ORDER BY question_order`, [iv.job_id, iv.round_id]);
+    const transcript = await db.many('SELECT speaker_role, speaker_name, transcript_text FROM interview_transcript_segments WHERE interview_id = $1 ORDER BY sequence_no', [id]);
+    return { iv, questions, transcript, state: iv.ai_agent_state_json || {} };
+  });
+  if (prep.state.done) return { say: null, done: true };
+  const turn = await interviewerTurn({
+    jobTitle: prep.iv.job_title, candidateName: prep.iv.candidate_name, questions: prep.questions, transcript: prep.transcript,
+    state: prep.state, tenantId: prep.iv.tenant_id, interviewId: id
+  });
+  return withTx(ctx, async (db) => {
+    const next = { questionIndex: turn.questionIndex, followUps: turn.followUps || 0, done: Boolean(turn.done), engine: turn.engine };
+    const moved = await db.one(
+      `UPDATE interviews SET ai_agent_state_json = $2 WHERE id = $1 AND ai_agent_state_json = $3::jsonb AND status = 'in_progress' RETURNING id`,
+      [id, JSON.stringify(next), JSON.stringify(prep.state)]
+    );
+    if (!moved) throw conflict('The interviewer is already responding — please wait a moment.');
+    const iv = await loadInterview(db, id);
+    const seg = await appendSegment(db, iv, { role: 'ai_agent', name: `Innoclique ${MODE_LABEL[iv.interview_mode]}`, text: turn.say });
+    if (turn.done) {
+      await completeInterview(db, ctx, id, 'ai_agent');
+      db.afterCommit(() => publish(id, 'ended', { by: 'ai_agent' }));
+    }
+    return {
+      say: turn.say, done: next.done, engine: turn.engine, segment: seg,
+      progress: { current: Math.min(next.questionIndex + 1, prep.questions.length), total: prep.questions.length }
+    };
+  });
+}
+
+/* ------------------------------------------------------------------ end & feedback */
+export async function endRoom(db, ctx, id) {
+  const { iv, role } = await access(db, ctx, id);
+  if (role === 'host') {
+    await completeInterview(db, ctx, id, 'host');
+  } else if (role === 'candidate' && iv.interview_mode !== 'human_video') {
+    await completeInterview(db, ctx, id, 'candidate_early_submit');
+  } else {
+    // Candidates and observers in a human-led call can only leave; the host ends it for everyone.
+    const p = await participantFor(db, ctx, iv, role);
+    if (p) await db.query('UPDATE interview_participants SET left_at = NOW() WHERE id = $1', [p.id]);
+    db.afterCommit(() => publish(id, 'left', { role, name: ctx.name }));
+    return { ended: false, left: true };
+  }
+  await audit(db, ctx, {
+    entityType: 'interview', entityId: id, action: 'completed',
+    summary: `${role === 'host' ? ctx.name : iv.candidate_name} ended the ${MODE_LABEL[iv.interview_mode]} call with ${iv.candidate_name}`,
+    refs: { candidate_id: iv.candidate_id, job_id: iv.job_id, interview_id: id }
+  });
+  db.afterCommit(() => publish(id, 'ended', { by: role }));
+  return { ended: true };
+}
+
+export async function submitRoomFeedback(db, ctx, id, input) {
+  const d = parse(z.object({
+    experienceRating: z.coerce.number().int().min(1).max(5), audioVideoRating: z.coerce.number().int().min(1).max(5).optional(),
+    comments: z.string().max(2000).optional()
+  }), input);
+  const { iv, role } = await access(db, ctx, id);
+  if (role !== 'candidate') throw forbidden();
+  await db.query(
+    `INSERT INTO candidate_room_feedback (tenant_id, interview_id, candidate_id, experience_rating, audio_video_rating, comments) VALUES ($1,$2,$3,$4,$5,$6)
+     ON CONFLICT (interview_id) DO UPDATE SET experience_rating = EXCLUDED.experience_rating, audio_video_rating = EXCLUDED.audio_video_rating, comments = EXCLUDED.comments, submitted_at = NOW()`,
+    [iv.tenant_id, id, iv.candidate_id, d.experienceRating, d.audioVideoRating ?? null, d.comments || null]
+  );
+  return { ok: true };
+}
+
+export async function roomParticipantCheck(db, ctx, id) {
+  await access(db, ctx, id);
+  return true;
+}
+

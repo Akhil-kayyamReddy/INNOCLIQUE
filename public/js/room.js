@@ -1,0 +1,838 @@
+// Interview room: Meet-style lobby (camera preview, email OTP, DPDP consents),
+// live stage (SSE transcript/whiteboard/presence, browser speech captions, AI
+// interviewer turns with speech synthesis, bookmarks, whiteboard) and the
+// post-call feedback screens. With VideoSDK keys on the server the call media
+// goes through VideoSDK; otherwise it is a local dev room (no media relay).
+import {
+  api, post, put, esc, $, $$, toast, fail, busy, bindForm, go, refresh, confirmModal, initials, fmtMs,
+  modeBadge, statusBadge, session, isCandidate, isHiring, CONSENT_LABEL
+} from './core.js';
+
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const local = { id: null, stream: null, failed: null, micOn: true, camOn: true };
+let S = null; // live-stage state for the room on screen
+
+/* ------------------------------------------------------------------ media helpers */
+async function ensureLocalMedia(id) {
+  if (local.id !== id) { stopLocalMedia(); local.id = id; local.failed = null; }
+  if (local.stream || local.failed) return local.stream;
+  if (!navigator.mediaDevices?.getUserMedia) { local.failed = 'unsupported'; return null; }
+  for (const c of [{ video: { width: 640, height: 360 }, audio: true }, { audio: true }]) {
+    try {
+      local.stream = await navigator.mediaDevices.getUserMedia(c);
+      applyTrackState();
+      return local.stream;
+    } catch (err) { local.failed = err.name || 'error'; }
+  }
+  return null;
+}
+function stopLocalMedia() {
+  local.stream?.getTracks().forEach((t) => t.stop());
+  local.stream = null;
+}
+function applyTrackState() {
+  local.stream?.getAudioTracks().forEach((t) => { t.enabled = local.micOn; });
+  local.stream?.getVideoTracks().forEach((t) => { t.enabled = local.camOn; });
+}
+const hasVideo = () => Boolean(local.stream?.getVideoTracks().length);
+const hasAudio = () => Boolean(local.stream?.getAudioTracks().length);
+
+function attachVideos(root) {
+  $$('video[data-local]', root).forEach((v) => {
+    const stream = S?.localVideo || local.stream;
+    if (stream && hasVideoStream(stream) && local.camOn) { v.srcObject = stream; v.hidden = false; v.play?.().catch(() => {}); } else { v.hidden = true; }
+  });
+  $$('video[data-remote]', root).forEach((v) => {
+    if (S?.remoteVideo) { v.srcObject = S.remoteVideo; v.hidden = false; v.play?.().catch(() => {}); } else v.hidden = true;
+  });
+}
+const hasVideoStream = (s) => s.getVideoTracks?.().length > 0;
+
+function makeRecognizer({ onFinal, onInterim }) {
+  if (!SR) return null;
+  const r = new SR();
+  r.lang = 'en-IN';
+  r.continuous = true;
+  r.interimResults = true;
+  let active = false;
+  r.onresult = (e) => {
+    let interim = '';
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const res = e.results[i];
+      if (res.isFinal) { const t = res[0].transcript.trim(); if (t) onFinal(t); } else interim += res[0].transcript;
+    }
+    onInterim?.(interim.trim());
+  };
+  // 'no-speech' and 'aborted' are routine (Chrome stops after silence); anything else means
+  // recognition cannot run here, so stop instead of restarting in a loop.
+  r.onerror = (e) => {
+    if (e.error === 'no-speech' || e.error === 'aborted') return;
+    if (active) toast(`Speech recognition stopped (${e.error}). You can type instead.`, 'error');
+    active = false;
+  };
+  r.onend = () => { if (active) setTimeout(() => { try { r.start(); } catch { /* already started */ } }, 250); };
+  return {
+    start() { if (active) return; active = true; try { r.start(); } catch { /* already started */ } },
+    stop() { active = false; try { r.stop(); } catch { /* not started */ } },
+    get active() { return active; }
+  };
+}
+
+function speak(text) {
+  return new Promise((resolve) => {
+    if (!text || !('speechSynthesis' in window)) return resolve();
+    const u = new SpeechSynthesisUtterance(text);
+    const voices = speechSynthesis.getVoices();
+    const v = voices.find((x) => /en[-_]IN/i.test(x.lang)) || voices.find((x) => /^en/i.test(x.lang));
+    if (v) u.voice = v;
+    let done = false;
+    const finish = () => { if (!done) { done = true; resolve(); } };
+    u.onend = finish;
+    u.onerror = finish;
+    speechSynthesis.cancel();
+    speechSynthesis.speak(u);
+    setTimeout(finish, Math.min(45000, 1500 + text.length * 75)); // some browsers never fire onend
+  });
+}
+
+function loadScript(src) {
+  return new Promise((resolve, reject) => {
+    if ([...document.scripts].some((s) => s.src === src)) return resolve();
+    const s = document.createElement('script');
+    s.src = src; s.async = true; s.onload = resolve; s.onerror = () => reject(new Error('Could not load the video SDK.'));
+    document.head.appendChild(s);
+  });
+}
+
+/** Joins the VideoSDK meeting (only when the server returned a join config). Untested without real keys. */
+async function joinVideoSdk(cfg, name) {
+  await loadScript(cfg.jsUrl);
+  const VS = window.VideoSDK;
+  if (!VS) throw new Error('Video SDK did not initialise.');
+  VS.config(cfg.token);
+  stopLocalMedia(); // VideoSDK captures the devices itself
+  const meeting = VS.initMeeting({ meetingId: cfg.roomId, name, micEnabled: local.micOn, webcamEnabled: local.camOn });
+  const toStream = (stream) => new MediaStream([stream.track]);
+  meeting.localParticipant.on('stream-enabled', (stream) => {
+    if (stream.kind === 'video' && S) { S.localVideo = toStream(stream); attachVideos(document.getElementById('content')); }
+  });
+  meeting.on('participant-joined', (p) => {
+    p.on('stream-enabled', (stream) => {
+      if (!S) return;
+      if (stream.kind === 'video') { S.remoteVideo = toStream(stream); attachVideos(document.getElementById('content')); }
+      if (stream.kind === 'audio') {
+        const a = document.getElementById('remoteAudio') || Object.assign(document.body.appendChild(document.createElement('audio')), { id: 'remoteAudio', autoplay: true });
+        a.srcObject = toStream(stream);
+        a.play?.().catch(() => {});
+      }
+    });
+    p.on('stream-disabled', (stream) => { if (stream.kind === 'video' && S) { S.remoteVideo = null; attachVideos(document.getElementById('content')); } });
+  });
+  meeting.on('participant-left', () => { if (S) { S.remoteVideo = null; attachVideos(document.getElementById('content')); } });
+  meeting.join();
+  return meeting;
+}
+
+/* ------------------------------------------------------------------ entry */
+export async function room({ params }) {
+  if (!params[0]) return roomPicker();
+  const id = params[0];
+  let view;
+  if (params[1] === 'feedback' && !isCandidate()) view = await staffFeedback(id);
+  else {
+    const data = await api(`/interviews/${id}/room`);
+    if (data.ended) view = isCandidate() ? candidateDone(data) : staffEnded(id, data);
+    else if (!data.joined) view = lobby(id, data);
+    else view = stage(id, data);
+  }
+  view.unmount = leaveRoom;
+  return view;
+}
+
+/** Router hook: tear down live connections; keep the camera only while staying in this room. */
+export function leaveRoom(nextHash = '') {
+  if (S) {
+    S.es?.close();
+    S.rec?.stop();
+    clearInterval(S.timer);
+    if (S.meeting && !nextHash.startsWith(`#/room/${S.id}`)) { try { S.meeting.leave(); } catch { /* ignore */ } }
+    if ('speechSynthesis' in window) speechSynthesis.cancel();
+    S = null;
+  }
+  if (local.id && !nextHash.startsWith(`#/room/${local.id}`)) { stopLocalMedia(); local.id = null; }
+  document.getElementById('remoteAudio')?.remove();
+}
+
+async function roomPicker() {
+  const list = await api('/interviews?status=Scheduled');
+  return {
+    crumb: 'Interview Room',
+    html: `
+      <div class="page-head"><div><h1>Interview Room</h1><p>Choose an interview to join. ${isCandidate() ? 'You will verify your email and give consent first.' : ''}</p></div></div>
+      <div class="card">
+        ${list.map((i) => `<div class="list-item">
+          <div><b>${isCandidate() ? esc(i.jobTitle) : esc(i.candidateName)} · ${esc(i.roundTitle || i.mode)}</b><span class="sub">${esc(i.date)} · ${esc(i.time)} ${esc(i.tz)} · ${esc(i.interviewer)}</span></div>
+          <div class="btn-row">${modeBadge(i.mode)} ${statusBadge(i.status)}<a class="btn btn-sm btn-primary" href="#/room/${esc(i.id)}">${isCandidate() ? 'Join' : 'Launch Room'}</a></div>
+        </div>`).join('') || '<p class="sub">No upcoming interviews.</p>'}
+      </div>`
+  };
+}
+
+/* ================================================================== lobby */
+function lobby(id, data) {
+  const iv = data.interview;
+  const cand = data.me.role === 'candidate';
+  const L = data.lobby;
+  const consentTypes = cand ? ['recording_transcription', 'data_processing_dpdp', 'ai_face_anti_spoof'] : [];
+  const who = cand ? data.me.name : data.me.name;
+  const joinLabel = cand ? 'Join Now' : data.me.role === 'host' ? 'Join as Interviewer' : 'Join as Observer';
+  return {
+    crumb: 'Interview Room',
+    html: `
+      <div class="page-head">
+        <div><h1>Ready to join?</h1><p>${esc(data.orgName)} · ${esc(iv.jobTitle)} · ${esc(iv.roundTitle || iv.mode)} · ${esc(iv.date)} ${esc(iv.time)} ${esc(iv.tz)}</p></div>
+        <div class="btn-row">${modeBadge(iv.mode)} ${statusBadge(iv.status)}</div>
+      </div>
+      <div class="meet-lobby">
+        <div class="lobby-preview">
+          <div class="lobby-top">
+            <span class="meet-pill-dark" id="latencyPill">● Checking connection…</span>
+            <span class="meet-shield" id="deviceShield">Checking camera & mic…</span>
+          </div>
+          <video data-local autoplay muted playsinline class="lobby-video" hidden></video>
+          <div class="lobby-avatar" id="lobbyAvatar">${esc(initials(who))}</div>
+          <p style="margin-top:14px;font-weight:600;position:relative" id="lobbyName">${esc(who)}</p>
+          <div class="lobby-controls">
+            <button type="button" class="lobby-circle" id="lobbyMic" title="Toggle microphone">Mic</button>
+            <button type="button" class="lobby-circle" id="lobbyCam" title="Toggle camera">Cam</button>
+          </div>
+        </div>
+        <div class="lobby-panel">
+          <div style="margin-bottom:14px">
+            <span class="badge b-blue" style="margin-bottom:6px">${esc(iv.mode)}</span>
+            <h2>${esc(iv.jobTitle)}</h2>
+            <p class="sub">${cand ? (L.needsOtp ? 'Verify the code sent to your email and accept the consents to enter.' : 'Email verified. Accept the consents to enter.') : data.me.role === 'host' ? `You are the interviewer for ${esc(iv.candidateName)}.` : `You will observe ${esc(iv.candidateName)}'s interview without speaking.`}</p>
+          </div>
+          ${cand && L.needsOtp ? `
+            <div class="field">
+              <label for="otpInput">Email code (${esc(L.otpEmail)})</label>
+              <div class="btn-row"><input id="otpInput" class="input" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="6-digit code" style="flex:1"><button type="button" class="btn btn-sm" id="sendOtp">Send code</button></div>
+              <span class="sub" id="otpNote"></span>
+            </div>` : ''}
+          ${consentTypes.map((t) => {
+            const required = L.requiredConsents.includes(t);
+            return `<label class="check-row"><input type="checkbox" data-consent="${t}"><span><b>${esc(CONSENT_LABEL[t][0])}${required ? '' : ' (optional)'}:</b> ${esc(CONSENT_LABEL[t][1])}</span></label>`;
+          }).join('')}
+          ${cand ? `<p class="sub" style="margin-bottom:10px">Policy ${esc(L.policyVersion)}. Your answers are recorded in an audit log. ${iv.modeCode !== 'human_video' ? 'An AI interviewer will ask the questions; a person reviews the results.' : ''}</p>` : ''}
+          <button type="button" class="btn btn-primary" id="joinBtn" style="width:100%;border-radius:99px;padding:11px 16px;margin-top:4px">${esc(joinLabel)}</button>
+          ${!SR && iv.modeCode !== 'human_video' && cand ? '<p class="sub" style="margin-top:8px">Tip: this browser has no speech recognition — you can type your answers instead.</p>' : ''}
+        </div>
+      </div>`,
+    async mount(root) {
+      let latencyMs = null;
+      const t0 = performance.now();
+      fetch('/healthz', { cache: 'no-store' }).then(() => {
+        latencyMs = Math.round(performance.now() - t0);
+        $('#latencyPill', root).textContent = `● ${session.features.videosdk ? 'VideoSDK' : 'Local dev room'} · ${latencyMs} ms`;
+      }).catch(() => { $('#latencyPill', root).textContent = '● Connection problem'; });
+      const paint = () => {
+        $('#lobbyMic', root).classList.toggle('off', !local.micOn || !hasAudio());
+        $('#lobbyMic', root).textContent = local.micOn && hasAudio() ? 'Mic' : 'Off';
+        $('#lobbyCam', root).classList.toggle('off', !local.camOn || !hasVideo());
+        $('#lobbyCam', root).textContent = local.camOn && hasVideo() ? 'Cam' : 'Off';
+        $('#lobbyAvatar', root).hidden = Boolean(local.camOn && hasVideo());
+        $('#lobbyName', root).hidden = Boolean(local.camOn && hasVideo());
+        const shield = $('#deviceShield', root);
+        if (hasVideo() && hasAudio()) shield.textContent = '✓ Camera & mic ready';
+        else if (hasAudio()) shield.textContent = '✓ Mic ready · no camera';
+        else { shield.textContent = local.failed === 'NotAllowedError' ? 'Camera & mic blocked' : 'No camera or mic found'; shield.classList.add('warn'); }
+        attachVideos(root);
+      };
+      await ensureLocalMedia(id);
+      if (!root.isConnected) { leaveRoom(location.hash); return; }
+      paint();
+      $('#lobbyMic', root).addEventListener('click', () => { local.micOn = !local.micOn; applyTrackState(); paint(); });
+      $('#lobbyCam', root).addEventListener('click', () => { local.camOn = !local.camOn; applyTrackState(); paint(); });
+      $('#sendOtp', root)?.addEventListener('click', async (e) => {
+        const btn = e.currentTarget;
+        const sent = await busy(btn, async () => {
+          const r = await post(`/interviews/${id}/room/otp`, {});
+          $('#otpNote', root).innerHTML = `Code sent to ${esc(r.sentTo)}.${r.devCode ? ` <b class="dev-code">Dev code: ${esc(r.devCode)}</b>` : ''}`;
+          return true;
+        });
+        if (sent && btn.isConnected) { btn.textContent = 'Resend'; $('#otpInput', root).focus(); }
+      });
+      $('#joinBtn', root).addEventListener('click', (e) => busy(e.currentTarget, async () => {
+        const body = { device: { camera: Boolean(local.camOn && hasVideo()), microphone: Boolean(local.micOn && hasAudio()), speaker: true, latencyMs: latencyMs ?? undefined, browser: navigator.userAgent.slice(0, 280) } };
+        if (cand) {
+          body.consents = Object.fromEntries($$('[data-consent]', root).map((c) => [c.dataset.consent, c.checked]));
+          const missing = L.requiredConsents.filter((t) => !body.consents[t]);
+          if (missing.length) throw new Error(`Please accept: ${missing.map((t) => CONSENT_LABEL[t][0]).join(', ')}.`);
+          if (L.needsOtp) {
+            body.code = ($('#otpInput', root).value || '').trim();
+            if (!/^\d{6}$/.test(body.code)) throw new Error('Enter the 6-digit code from your email (use “Send code” first).');
+          }
+        }
+        e.currentTarget.textContent = 'Joining…';
+        await post(`/interviews/${id}/room/join`, body);
+        refresh();
+      }));
+    }
+  };
+}
+
+/* ================================================================== stage */
+function stage(id, data) {
+  const iv = data.interview;
+  const role = data.me.role;
+  const isAi = iv.modeCode !== 'human_video';
+  // Assigned in mount(): the router tears down the previous view (and the old S) after building this one.
+  const st = {
+    id, data, role, isAi, myId: session.me.user.id,
+    transcript: data.transcript.slice(), bookmarks: data.bookmarks.slice(), strokes: data.whiteboard.strokes.slice(),
+    drawerOpen: role !== 'candidate', tab: role === 'candidate' ? 'Transcript' : 'Questions', wbOpen: false,
+    captionsOn: true, caption: '', presence: 1, color: '#0B6EFD', aiBusy: false, aiStatus: '', progress: null, remoteVideo: null, localVideo: null
+  };
+  const tabs = role === 'candidate' ? ['Transcript'] : ['Questions', 'Resume', 'Transcript'];
+  return {
+    crumb: 'Interview Room',
+    html: `
+      <div class="meet-shell" id="meetShell">
+        <div class="meet-top">
+          <div class="btn-row">
+            <span class="meet-pill-dark"><span style="color:#EF4444">●</span> <span id="recTimer">REC · 00:00</span></span>
+            <span class="meet-pill-dark">${esc(iv.jobTitle)} · ${esc(iv.mode)}</span>
+            <span class="meet-pill-dark" id="presencePill">1 in room</span>
+          </div>
+          <div class="btn-row">${spoofShield(data.antiSpoof)}</div>
+        </div>
+        <div class="meet-body">
+          <div class="meet-stage" id="meetStage"></div>
+          <aside class="meet-drawer" id="meetDrawer" aria-label="Interview tools" ${st.drawerOpen ? '' : 'hidden'}>
+            <div class="drawer-head"><b id="drawerTitle"></b><button type="button" class="btn btn-sm" id="closeDrawer" aria-label="Close panel">×</button></div>
+            <div class="drawer-body" id="drawerBody"></div>
+          </aside>
+        </div>
+        <div class="meet-dock">
+          <div class="dock-left"><span>${data.media.enabled ? 'VideoSDK' : 'Local dev room · no media relay'}</span></div>
+          <div class="dock-center">
+            <button type="button" class="dock-btn" id="dMic">Mic</button>
+            <button type="button" class="dock-btn" id="dCam">Cam</button>
+            ${role !== 'observer' && !isAi ? `<button type="button" class="dock-btn" id="dCC" title="${SR ? 'Live captions (browser speech recognition)' : 'Speech recognition is not available in this browser'}">CC</button>` : ''}
+            ${!isAi ? '<button type="button" class="dock-btn" id="dWb">Whiteboard</button>' : ''}
+            ${role !== 'candidate' ? `<button type="button" class="dock-btn accent" id="dBookmark">★ Bookmark (<span id="bmCount">${st.bookmarks.length}</span>)</button>` : ''}
+            <button type="button" class="dock-btn end" id="dEnd">${data.canEnd ? (role === 'candidate' ? 'Finish & Submit' : 'End Call') : 'Leave'}</button>
+          </div>
+          <div class="dock-right">${tabs.map((t) => `<button type="button" class="dock-btn" data-drawer-tab="${t}">${t}</button>`).join('')}</div>
+        </div>
+      </div>`,
+    async mount(root) {
+      S = st;
+      renderStage(root);
+      renderDrawer(root);
+      paintDock(root);
+      bindDock(root);
+      startTimer(root);
+      openEvents(root);
+      if (!data.media.enabled) await ensureLocalMedia(id);
+      else {
+        try { S.meeting = await joinVideoSdk(data.media, data.me.name); } catch (err) { fail(err); await ensureLocalMedia(id); }
+      }
+      if (S !== st) return;
+      attachVideos(root);
+      paintDock(root);
+      if (!isAi && role !== 'observer') startCaptions(root);
+      if (isAi && role === 'candidate') startAiInterview(root);
+    }
+  };
+}
+
+function spoofShield(a) {
+  if (!a) return '<span class="meet-shield muted">Liveness: not run</span>';
+  if (a.flagged) return `<span class="meet-shield warn" title="${a.simulated ? 'Simulated signal — no liveness provider configured' : ''}">⚠ Liveness check flagged${a.simulated ? ' (simulated)' : ''}</span>`;
+  return `<span class="meet-shield" title="${a.simulated ? 'Simulated signal — no liveness provider configured' : ''}">✓ Liveness ${Math.round(a.score)}%${a.simulated ? ' (simulated)' : ''}</span>`;
+}
+
+function lastLine(roleFilter) {
+  for (let i = S.transcript.length - 1; i >= 0; i--) if (!roleFilter || roleFilter(S.transcript[i])) return S.transcript[i];
+  return null;
+}
+
+function renderStage(root) {
+  const { data, role, isAi } = S;
+  const iv = data.interview;
+  const partner = isAi ? data.partnerLabel : role === 'candidate' ? data.partnerLabel : iv.candidateName;
+  const selfLabel = role === 'candidate' ? `${data.me.name} (You)` : `You · ${role === 'host' ? 'Interviewer' : 'Observer'}`;
+  const stageEl = $('#meetStage', root);
+  if (!isAi && S.wbOpen) {
+    stageEl.innerHTML = `
+      <div class="meet-split">
+        <div class="wb-stage">
+          <div class="wb-bar">
+            <strong style="font-size:.84rem">Collaborative Whiteboard · Live</strong>
+            <div class="btn-row">
+              ${['#0B6EFD', '#0F172A', '#F59E0B', '#DC2626'].map((c) => `<button type="button" class="swatch ${S.color === c ? 'active' : ''}" data-wb-color="${c}" style="background:${c}" aria-label="Colour ${c}"></button>`).join('')}
+              ${role !== 'candidate' ? '<button type="button" class="btn btn-sm" id="wbSnap">★ Snapshot</button>' : ''}
+              ${role !== 'observer' ? '<button type="button" class="btn btn-sm" id="wbClear">Clear</button>' : ''}
+            </div>
+          </div>
+          <canvas id="wbCanvas" class="wb-canvas" width="1360" height="640" ${role === 'observer' ? 'style="cursor:default"' : ''}></canvas>
+          <textarea id="wbText" class="input" rows="2" placeholder="Shared notes / code (visible to everyone in the room)" style="margin-top:8px" ${role === 'observer' ? 'readonly' : ''}>${esc(data.whiteboard.text || '')}</textarea>
+        </div>
+        <div class="filmstrip">
+          <div class="film-tile"><video data-remote autoplay playsinline hidden></video><div class="hero-avatar" style="width:68px;height:68px;font-size:1.3rem">${esc(initials(partner))}</div><span class="hero-name" style="left:10px;bottom:10px;font-size:.74rem">${esc(partner)}</span></div>
+          <div class="film-tile"><video data-local autoplay muted playsinline hidden></video><div class="pip-av" style="width:56px;height:56px;font-size:1.1rem">${esc(initials(data.me.name))}</div><span class="hero-name" style="left:10px;bottom:10px;font-size:.74rem">${esc(selfLabel)}</span></div>
+        </div>
+      </div>`;
+    initWhiteboard(root);
+  } else {
+    stageEl.innerHTML = `
+      <div class="meet-hero speaking" id="hero">
+        <video data-remote autoplay playsinline hidden class="hero-video"></video>
+        <div class="hero-avatar ${isAi ? 'ai-orb' : ''}" id="heroAvatar">${isAi ? 'AI' : esc(initials(partner))}</div>
+        <p style="margin-top:16px;font-size:.95rem;font-weight:600;color:#E2E8F0;position:relative">${esc(partner)}</p>
+        <p style="font-size:.78rem;color:#94A3B8;margin-top:2px;position:relative" id="heroStatus">${isAi ? (role === 'candidate' ? 'Connecting…' : 'Observing the AI interview') : (data.media.enabled ? 'Connected' : 'Waiting for media (local dev room)')}</p>
+        <span class="hero-name">${esc(partner)}${isAi ? '' : role === 'candidate' ? '' : ' · Candidate'}</span>
+        <div class="hero-captions" id="captions" hidden></div>
+        <div class="pip-tile"><video data-local autoplay muted playsinline hidden class="pip-video"></video><div class="pip-av">${esc(initials(data.me.name))}</div><span class="pip-tag">${esc(selfLabel)}</span></div>
+      </div>
+      ${isAi && role === 'candidate' ? `
+        <div class="ai-answer" id="aiAnswer">
+          <div class="ai-answer-head"><b id="aiProgress">Starting…</b><span class="sub" id="aiHint">${SR ? 'Speak your answer — it is transcribed as you talk. Edit if needed, then send.' : 'Type your answer, then send.'}</span></div>
+          <textarea id="aiText" class="input" rows="3" placeholder="Your answer…" disabled></textarea>
+          <div class="btn-row" style="justify-content:flex-end;margin-top:8px">
+            ${SR ? '<button type="button" class="btn btn-sm" id="aiMic">🎙 Pause mic</button>' : ''}
+            <button type="button" class="btn btn-sm btn-primary" id="aiSend" disabled>Send answer</button>
+          </div>
+        </div>` : ''}`;
+  }
+  attachVideos(root);
+  showCaption(root);
+}
+
+function showCaption(root, interim) {
+  const el = $('#captions', root);
+  if (!el) return;
+  const line = interim ? { name: S.data.me.name, text: interim } : lastLine();
+  if (!S.captionsOn || !line) { el.hidden = true; return; }
+  el.hidden = false;
+  el.textContent = `${line.name}: “${line.text.length > 220 ? `${line.text.slice(0, 220)}…` : line.text}”`;
+}
+
+function renderDrawer(root) {
+  const d = $('#meetDrawer', root);
+  d.hidden = !S.drawerOpen;
+  $$('[data-drawer-tab]', root).forEach((b) => b.classList.toggle('active', S.drawerOpen && b.dataset.drawerTab === S.tab));
+  if (!S.drawerOpen) return;
+  $('#drawerTitle', root).textContent = S.tab;
+  const body = $('#drawerBody', root);
+  const { data } = S;
+  if (S.tab === 'Questions') {
+    body.innerHTML = data.questions.map((q, i) => `<div class="list-item" style="display:block"><div style="font-weight:650;font-size:.84rem">Q${i + 1}. ${esc(q.q)}</div><div class="sub" style="margin-top:3px"><b>Rubric:</b> ${esc(q.sample)}</div></div>`).join('') || '<p class="sub">No questions in this round\'s kit.</p>';
+  } else if (S.tab === 'Resume') {
+    const c = data.candidate;
+    body.innerHTML = `<p style="font-weight:650;margin-bottom:4px">${esc(c.name)}</p><p class="sub" style="margin-bottom:10px">${esc(c.email || '')}</p><p style="font-size:.84rem;margin-bottom:12px;white-space:pre-wrap">${esc(c.resume || 'No resume summary.')}</p>${c.match != null ? `<span class="badge b-blue">AI profile match: ${c.match}%</span>` : ''}`;
+  } else {
+    body.innerHTML = `${S.transcript.map((t) => `<div class="list-item" style="display:block"><b>${esc(t.name)}</b> <span class="sub" style="display:inline">${fmtMs(t.startMs)}</span><div class="sub" style="color:#334155">${esc(t.text)}</div></div>`).join('') || `<p class="sub">${S.isAi ? 'The conversation appears here.' : SR ? 'Live captions appear here as people speak (turn on CC).' : 'Speech recognition is not available in this browser, so no live captions.'}</p>`}
+      ${S.bookmarks.length ? `<div style="margin-top:12px"><b style="font-size:.78rem;color:var(--brand-dark)">★ Bookmarked Evidence (${S.bookmarks.length})</b>${S.bookmarks.map((b) => `<div class="sub bm-note">${esc(b.note)}</div>`).join('')}</div>` : ''}`;
+    body.scrollTop = body.scrollHeight;
+  }
+}
+
+function paintDock(root) {
+  const mic = $('#dMic', root);
+  const cam = $('#dCam', root);
+  if (mic) { mic.textContent = local.micOn ? 'Mic On' : 'Mic Off'; mic.classList.toggle('muted', !local.micOn); }
+  if (cam) { cam.textContent = local.camOn ? 'Cam On' : 'Cam Off'; cam.classList.toggle('muted', !local.camOn); }
+  $('#dCC', root)?.classList.toggle('active', S.captionsOn);
+  $('#dWb', root)?.classList.toggle('active', S.wbOpen);
+}
+
+function bindDock(root) {
+  $('#dMic', root).addEventListener('click', () => {
+    local.micOn = !local.micOn;
+    applyTrackState();
+    if (S.meeting) { try { local.micOn ? S.meeting.unmuteMic() : S.meeting.muteMic(); } catch { /* sdk */ } }
+    if (!local.micOn) S.rec?.stop(); else if (S.captionsOn && !S.isAi) S.rec?.start();
+    paintDock(root);
+  });
+  $('#dCam', root).addEventListener('click', () => {
+    local.camOn = !local.camOn;
+    applyTrackState();
+    if (S.meeting) { try { local.camOn ? S.meeting.enableWebcam() : S.meeting.disableWebcam(); } catch { /* sdk */ } }
+    attachVideos(root);
+    paintDock(root);
+  });
+  $('#dCC', root)?.addEventListener('click', () => {
+    if (!SR) return toast('Live captions need a browser with speech recognition (e.g. Chrome or Edge).', 'error');
+    S.captionsOn = !S.captionsOn;
+    if (S.captionsOn && local.micOn) S.rec?.start(); else S.rec?.stop();
+    showCaption(root);
+    paintDock(root);
+  });
+  $('#dWb', root)?.addEventListener('click', () => { S.wbOpen = !S.wbOpen; renderStage(root); paintDock(root); });
+  $('#dBookmark', root)?.addEventListener('click', (e) => busy(e.currentTarget, async () => {
+    const b = await post(`/interviews/${S.id}/room/bookmarks`, {});
+    S.bookmarks.push(b);
+    $('#bmCount', root).textContent = S.bookmarks.length;
+    if (S.tab === 'Transcript') renderDrawer(root);
+    toast(`Bookmarked ${fmtMs(b.atMs)}`);
+  }));
+  $('#dEnd', root).addEventListener('click', async () => {
+    const { role, isAi, data } = S;
+    const msg = data.canEnd
+      ? (role === 'candidate' ? 'Submit your interview now? You cannot rejoin after finishing.' : 'End the call for everyone? The interview is marked complete.')
+      : 'Leave the call? You can rejoin while it is still running.';
+    if (!(await confirmModal(data.canEnd ? (role === 'candidate' ? 'Finish interview?' : 'End call?') : 'Leave call?', msg, { confirmLabel: data.canEnd ? (role === 'candidate' ? 'Finish' : 'End Call') : 'Leave', danger: true }))) return;
+    try {
+      const r = await post(`/interviews/${S.id}/room/end`, {});
+      if (r.ended) { toast('Interview ended'); refresh(); } else go(isAi || role !== 'candidate' ? '#/interviews' : '#/interviews');
+    } catch (err) { fail(err); }
+  });
+  $('#closeDrawer', root).addEventListener('click', () => { S.drawerOpen = false; renderDrawer(root); });
+  $$('[data-drawer-tab]', root).forEach((b) => b.addEventListener('click', () => {
+    if (S.drawerOpen && S.tab === b.dataset.drawerTab) S.drawerOpen = false; else { S.drawerOpen = true; S.tab = b.dataset.drawerTab; }
+    renderDrawer(root);
+  }));
+}
+
+function startTimer(root) {
+  const started = S.data.interview.startedAt ? new Date(S.data.interview.startedAt).getTime() : Date.now();
+  const tick = () => { const el = $('#recTimer', root); if (el) el.textContent = `REC · ${fmtMs(Date.now() - started)}`; };
+  tick();
+  S.timer = setInterval(tick, 1000);
+}
+
+function openEvents(root) {
+  const es = new EventSource(`/api/interviews/${S.id}/room/events`);
+  S.es = es;
+  const on = (name, fn) => es.addEventListener(name, (e) => { if (!S || S.es !== es) return; try { fn(JSON.parse(e.data)); } catch (err) { console.error(err); } });
+  on('transcript', (seg) => {
+    if (S.transcript.some((t) => t.id === seg.id)) return;
+    S.transcript.push(seg);
+    showCaption(root);
+    if (S.drawerOpen && S.tab === 'Transcript') renderDrawer(root);
+  });
+  on('presence', (p) => { S.presence = p.count; const el = $('#presencePill', root); if (el) el.textContent = `${p.count} in room`; });
+  on('joined', (p) => { if (p.name !== S.data.me.name) toast(`${p.name} joined`); });
+  on('left', (p) => { if (p.name !== S.data.me.name) toast(`${p.name} left the call`); });
+  on('wb_stroke', ({ stroke, from }) => { if (from === S.myId) return; S.strokes.push(stroke); drawStroke($('#wbCanvas', root), stroke); });
+  on('wb_clear', () => { S.strokes = []; const c = $('#wbCanvas', root); c?.getContext('2d').clearRect(0, 0, c.width, c.height); });
+  on('wb_text', ({ text }) => { const t = $('#wbText', root); S.data.whiteboard.text = text; if (t && document.activeElement !== t) t.value = text; });
+  on('ended', (p) => {
+    if (S.role === 'candidate' && S.isAi && p.by === 'ai_agent') return; // handled by the AI flow
+    toast('The interview has ended.');
+    setTimeout(refresh, 600);
+  });
+}
+
+/* ------------------------------------------------------------------ captions (human calls) */
+function startCaptions(root) {
+  if (!SR || !hasAudio()) return;
+  S.rec = makeRecognizer({
+    onInterim: (t) => { if (t) showCaption(root, t); },
+    onFinal: async (text) => {
+      try { await post(`/interviews/${S.id}/room/transcript`, { text }); } catch (err) { console.warn('caption not saved', err); }
+    }
+  });
+  if (S.captionsOn && local.micOn) S.rec.start();
+}
+
+/* ------------------------------------------------------------------ AI interviewer (candidate side) */
+async function startAiInterview(root) {
+  const text = $('#aiText', root);
+  const send = $('#aiSend', root);
+  const micBtn = $('#aiMic', root);
+  let finalBuf = '';
+  const setStatus = (s) => { const el = $('#heroStatus', root); if (el) el.textContent = s; };
+  const setOrb = (speaking) => $('#heroAvatar', root)?.classList.toggle('talking', speaking);
+  const progress = () => { if (S.progress) $('#aiProgress', root).textContent = `Question ${S.progress.current} of ${S.progress.total}`; };
+
+  if (SR) {
+    S.rec = makeRecognizer({
+      onInterim: (t) => { text.value = `${finalBuf}${finalBuf && t ? ' ' : ''}${t}`; },
+      onFinal: (t) => { finalBuf = `${finalBuf}${finalBuf ? ' ' : ''}${t}`; text.value = finalBuf; send.disabled = false; }
+    });
+    micBtn?.addEventListener('click', () => {
+      if (S.rec.active) { S.rec.stop(); micBtn.textContent = '🎙 Resume mic'; } else { S.rec.start(); micBtn.textContent = '🎙 Pause mic'; }
+    });
+  }
+  text.addEventListener('input', () => { finalBuf = text.value; send.disabled = !text.value.trim(); });
+
+  const listen = () => {
+    if (!S) return;
+    text.disabled = false;
+    send.disabled = !text.value.trim();
+    setStatus(SR && local.micOn && hasAudio() ? 'Listening…' : 'Waiting for your answer');
+    if (SR && local.micOn && hasAudio()) S.rec?.start();
+    text.focus();
+  };
+
+  const turn = async (answer) => {
+    if (S.aiBusy) return;
+    S.aiBusy = true;
+    S.rec?.stop();
+    text.disabled = true;
+    send.disabled = true;
+    setStatus('Thinking…');
+    try {
+      const r = await post(`/interviews/${S.id}/room/ai-turn`, answer ? { answer } : {});
+      if (!S) return;
+      finalBuf = '';
+      text.value = '';
+      if (r.progress) { S.progress = r.progress; progress(); }
+      if (r.say) {
+        if (r.segment && !S.transcript.some((t) => t.id === r.segment.id)) S.transcript.push(r.segment);
+        showCaption(root);
+        if (S.drawerOpen && S.tab === 'Transcript') renderDrawer(root);
+        setStatus('Speaking…');
+        setOrb(true);
+        await speak(r.say);
+        setOrb(false);
+      }
+      if (!S) return;
+      if (r.done) {
+        setStatus('Interview complete');
+        $('#aiAnswer', root).innerHTML = '<b>That completes your interview — thank you!</b><span class="sub">Taking you to a short feedback form…</span>';
+        setTimeout(refresh, 1500);
+        return;
+      }
+      listen();
+    } catch (err) {
+      fail(err);
+      if (S) listen();
+    } finally {
+      if (S) S.aiBusy = false;
+    }
+  };
+
+  send.addEventListener('click', () => { const a = text.value.trim(); if (a) turn(a); });
+  text.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); send.click(); } });
+
+  const st = S.data.aiState || {};
+  const total = S.data.questions.length;
+  const lastAi = lastLine((t) => t.role === 'ai_agent');
+  if (st.questionIndex == null || !lastAi) {
+    await turn(null); // greeting + first question
+  } else {
+    S.progress = { current: Math.min(st.questionIndex + 1, total || st.questionIndex + 1), total: total || st.questionIndex + 1 };
+    progress();
+    const lastIsAi = S.transcript[S.transcript.length - 1]?.role === 'ai_agent';
+    if (lastIsAi) { setStatus('Speaking…'); setOrb(true); await speak(lastAi.text); setOrb(false); listen(); } else await turn(null);
+  }
+}
+
+/* ------------------------------------------------------------------ whiteboard */
+function drawStroke(canvas, s) {
+  if (!canvas || !s?.points?.length) return;
+  const ctx = canvas.getContext('2d');
+  ctx.strokeStyle = s.color;
+  ctx.lineWidth = s.width || 3;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.moveTo(s.points[0][0], s.points[0][1]);
+  for (const [x, y] of s.points.slice(1)) ctx.lineTo(x, y);
+  if (s.points.length === 1) ctx.lineTo(s.points[0][0] + 0.1, s.points[0][1]);
+  ctx.stroke();
+}
+
+function initWhiteboard(root) {
+  const canvas = $('#wbCanvas', root);
+  S.strokes.forEach((s) => drawStroke(canvas, s));
+  $$('[data-wb-color]', root).forEach((sw) => sw.addEventListener('click', () => {
+    S.color = sw.dataset.wbColor;
+    $$('[data-wb-color]', root).forEach((x) => x.classList.toggle('active', x === sw));
+  }));
+  $('#wbSnap', root)?.addEventListener('click', (e) => busy(e.currentTarget, async () => {
+    const snap = document.createElement('canvas');
+    snap.width = canvas.width; snap.height = canvas.height;
+    const sctx = snap.getContext('2d');
+    sctx.fillStyle = '#FFFFFF';
+    sctx.fillRect(0, 0, snap.width, snap.height);
+    sctx.drawImage(canvas, 0, 0);
+    const r = await post(`/interviews/${S.id}/room/whiteboard/snapshot`, { png: snap.toDataURL('image/png') });
+    S.bookmarks.push({ note: r.note, atMs: 0 });
+    const c = $('#bmCount', root); if (c) c.textContent = S.bookmarks.length;
+    toast(`Snapshot saved as evidence (revision ${r.revision})`);
+  }));
+  $('#wbClear', root)?.addEventListener('click', (e) => busy(e.currentTarget, async () => {
+    await post(`/interviews/${S.id}/room/whiteboard/clear`, {});
+    S.strokes = [];
+    canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
+  }));
+  const notes = $('#wbText', root);
+  let tm = null;
+  notes?.addEventListener('input', () => {
+    clearTimeout(tm);
+    tm = setTimeout(() => put(`/interviews/${S.id}/room/whiteboard/text`, { text: notes.value }).catch(fail), 600);
+  });
+  if (S.role === 'observer') return;
+
+  let cur = null;
+  const pos = (e) => {
+    const r = canvas.getBoundingClientRect();
+    return [Math.round(((e.clientX - r.left) * canvas.width) / r.width), Math.round(((e.clientY - r.top) * canvas.height) / r.height)];
+  };
+  canvas.addEventListener('pointerdown', (e) => {
+    canvas.setPointerCapture(e.pointerId);
+    cur = { color: S.color, width: 4, points: [pos(e)] };
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!cur) return;
+    const p = pos(e);
+    const last = cur.points[cur.points.length - 1];
+    if (Math.abs(p[0] - last[0]) + Math.abs(p[1] - last[1]) < 3) return;
+    cur.points.push(p);
+    drawStroke(canvas, { ...cur, points: [last, p] });
+  });
+  const finish = async () => {
+    if (!cur) return;
+    const s = cur;
+    cur = null;
+    if (s.points.length > 3000) s.points = s.points.filter((_, i) => i % Math.ceil(s.points.length / 3000) === 0);
+    if (s.points.length === 1) drawStroke(canvas, s);
+    S.strokes.push(s);
+    try { await post(`/interviews/${S.id}/room/whiteboard/stroke`, { stroke: s }); } catch (err) { fail(err); }
+  };
+  canvas.addEventListener('pointerup', finish);
+  canvas.addEventListener('pointercancel', finish);
+}
+
+/* ================================================================== after the call */
+function candidateDone(data) {
+  const iv = data.interview;
+  if (data.feedbackSubmitted || iv.statusCode === 'cancelled') {
+    return {
+      crumb: 'Interview Room',
+      html: `<div class="fb-shell"><div class="card done-card">
+        <h1>${iv.statusCode === 'cancelled' ? 'This interview was cancelled' : 'Thank you — you are all set'}</h1>
+        <p class="sub" style="margin:8px 0 16px">${iv.statusCode === 'cancelled' ? `${esc(data.orgName)} will contact you about next steps.` : `${esc(data.orgName)} will review your interview for ${esc(iv.jobTitle)} and get back to you.`}</p>
+        <a class="btn btn-primary" href="#/interviews">Back to My Interviews</a></div></div>`
+    };
+  }
+  const stars = (name) => `<div class="rating" data-rating="${name}">${[1, 2, 3, 4, 5].map((n) => `<button type="button" class="rate-btn" data-v="${n}" aria-label="${n} of 5">★</button>`).join('')}</div>`;
+  return {
+    crumb: 'Interview Room',
+    html: `
+      <div class="fb-shell">
+        <div class="page-head"><div><h1>How was your interview?</h1><p>${esc(iv.jobTitle)} · ${esc(iv.mode)} · completed. Your answers help ${esc(data.orgName)} improve the experience; they do not affect your evaluation.</p></div><span class="badge b-green">✓ Interview submitted</span></div>
+        <div class="card">
+          <form id="candFb">
+            <div class="field"><label>Overall experience</label>${stars('experienceRating')}</div>
+            <div class="field"><label>Audio & video quality (optional)</label>${stars('audioVideoRating')}</div>
+            <div class="field"><label for="fbComments">Anything we should know? (optional)</label><textarea id="fbComments" name="comments" class="input" rows="3" maxlength="2000"></textarea></div>
+            <div class="btn-row" style="justify-content:space-between"><a class="btn" href="#/interviews">Skip</a><button type="submit" class="btn btn-primary">Send Feedback</button></div>
+          </form>
+        </div>
+      </div>`,
+    mount(root) {
+      const values = {};
+      $$('[data-rating]', root).forEach((g) => $$('.rate-btn', g).forEach((b) => b.addEventListener('click', () => {
+        values[g.dataset.rating] = Number(b.dataset.v);
+        $$('.rate-btn', g).forEach((x) => x.classList.toggle('on', Number(x.dataset.v) <= values[g.dataset.rating]));
+      })));
+      bindForm($('#candFb', root), async (d) => {
+        if (!values.experienceRating) throw new Error('Choose a rating for your overall experience.');
+        await post(`/interviews/${data.interview.id}/room/feedback`, { experienceRating: values.experienceRating, audioVideoRating: values.audioVideoRating, comments: d.comments || undefined });
+        toast('Thanks for your feedback!');
+        refresh();
+      });
+    }
+  };
+}
+
+function staffEnded(id, data) {
+  const iv = data.interview;
+  if (iv.modeCode === 'human_video' && iv.statusCode === 'completed') return staffFeedback(id);
+  return {
+    crumb: 'Interview Room',
+    html: `<div class="fb-shell"><div class="card done-card">
+      <h1>${iv.statusCode === 'completed' ? `${esc(iv.mode)} interview complete` : `This interview is ${esc(iv.status.toLowerCase())}`}</h1>
+      <p class="sub" style="margin:8px 0 16px">${esc(iv.candidateName)} · ${esc(iv.jobTitle)}${iv.statusCode === 'completed' ? '. The AI report is generated in the background and appears on the evidence report.' : ''}</p>
+      <div class="btn-row" style="justify-content:center">
+        ${iv.statusCode === 'completed' ? `<a class="btn btn-primary" href="#/reports/${esc(id)}">View Evidence Report</a><a class="btn" href="#/room/${esc(id)}/feedback">Add Human Scorecard</a>` : ''}
+        <a class="btn" href="#/interviews">Back to Interviews</a>
+      </div></div></div>`
+  };
+}
+
+async function staffFeedback(id) {
+  const iv = await api(`/interviews/${id}`);
+  const F = { verdict: 'Advance', score: 80, assisted: false, prompt: '' };
+  return {
+    crumb: 'Interview Feedback',
+    html: `
+      <div class="fb-shell">
+        <div class="page-head">
+          <div><h1>Post-Interview Feedback</h1><p>${esc(iv.candidateName)} · ${esc(iv.jobTitle)} · ${esc(iv.roundTitle || iv.mode)} · ${esc(iv.status)}</p></div>
+          ${iv.hasScorecard ? '<span class="badge b-blue">A scorecard exists — submitting updates yours</span>' : '<span class="badge b-green">✓ Call completed</span>'}
+        </div>
+        <div class="fb-ai-banner">
+          <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px">
+            <div><b style="font-size:.9rem;color:var(--brand-dark)">✦ AI Feedback Assistant</b><span class="sub">Drafts from the transcript, bookmarks and your note. You review and edit before submitting.</span></div>
+            <button type="button" class="btn btn-sm btn-primary" id="aiDraft">✧ Auto-Draft from Interview</button>
+          </div>
+          <form id="fbPromptForm" class="cp-input-row">
+            <button type="button" class="mic-btn" id="fbVoice" title="Speak a quick note" ${SR ? '' : 'disabled'}>🎙</button>
+            <input type="text" id="fbPrompt" class="input" placeholder="e.g. Strong system design, great whiteboard, score 88, advance">
+            <button type="submit" class="btn btn-sm btn-primary">Fill with AI</button>
+          </form>
+        </div>
+        <div class="card">
+          <form id="fbForm">
+            <div class="field"><label>1. Final Recommendation</label>
+              <div class="verdict-row">
+                <button type="button" class="verdict-pill v-adv active" data-verdict="Advance">✓ Advance</button>
+                <button type="button" class="verdict-pill v-hold" data-verdict="Hold">⏸ Hold</button>
+                <button type="button" class="verdict-pill v-dec" data-verdict="Decline">✕ Decline</button>
+              </div></div>
+            <div class="field"><label for="fbScore">2. Overall Score</label>
+              <div class="score-row"><input type="range" id="fbScore" min="0" max="100" value="80"><span class="score-num" id="fbScoreVal">80 / 100</span></div></div>
+            <div class="field"><label for="fbStrengths">3. Key Strengths & Evidence</label><textarea id="fbStrengths" name="strengths" class="input" rows="4" required minlength="3" placeholder="Auto-draft above, or add 1–2 bullets with evidence…"></textarea></div>
+            <div class="field"><label for="fbGaps">4. Areas to Watch (optional)</label><textarea id="fbGaps" name="gaps" class="input" rows="2" placeholder="Follow-ups for the next round…"></textarea></div>
+            <div class="btn-row" style="justify-content:space-between;margin-top:14px">
+              <a class="btn" href="#/interviews">Do Later</a>
+              <button type="submit" class="btn btn-primary" style="padding:10px 22px">Submit Feedback</button>
+            </div>
+          </form>
+        </div>
+      </div>`,
+    mount(root) {
+      const setVerdict = (v) => { F.verdict = v; $$('[data-verdict]', root).forEach((b) => b.classList.toggle('active', b.dataset.verdict === v)); };
+      const setScore = (n) => { F.score = n; $('#fbScore', root).value = n; $('#fbScoreVal', root).textContent = `${n} / 100`; };
+      $$('[data-verdict]', root).forEach((b) => b.addEventListener('click', () => setVerdict(b.dataset.verdict)));
+      $('#fbScore', root).addEventListener('input', (e) => setScore(Number(e.target.value)));
+      const draft = async (btn) => busy(btn, async () => {
+        btn.textContent = 'Drafting…';
+        const note = $('#fbPrompt', root).value.trim();
+        const d = await post(`/interviews/${id}/draft-feedback`, note ? { note } : {});
+        setVerdict(d.verdict); setScore(d.score);
+        $('#fbStrengths', root).value = d.strengths || '';
+        $('#fbGaps', root).value = d.gaps || '';
+        F.assisted = true; F.prompt = note;
+        toast('Draft ready — review and edit before submitting.');
+      });
+      $('#aiDraft', root).addEventListener('click', (e) => draft(e.currentTarget));
+      $('#fbPromptForm', root).addEventListener('submit', (e) => { e.preventDefault(); draft(e.currentTarget.querySelector('[type=submit]')); });
+      $('#fbVoice', root).addEventListener('click', (e) => {
+        if (!SR) return;
+        const btn = e.currentTarget;
+        const r = new SR();
+        r.lang = 'en-IN';
+        r.interimResults = true;
+        btn.classList.add('recording');
+        r.onresult = (ev) => { $('#fbPrompt', root).value = Array.from(ev.results).map((x) => x[0].transcript).join(' '); };
+        r.onend = () => btn.classList.remove('recording');
+        r.onerror = () => btn.classList.remove('recording');
+        r.start();
+      });
+      bindForm($('#fbForm', root), async (d) => {
+        await post(`/interviews/${id}/scorecard`, { score: F.score, verdict: F.verdict, strengths: d.strengths, gaps: d.gaps || '', copilotAssisted: F.assisted, copilotPrompt: F.prompt || undefined });
+        toast('Feedback submitted');
+        go(isHiring() ? `#/reports/${id}` : '#/interviews');
+      });
+    }
+  };
+}
+

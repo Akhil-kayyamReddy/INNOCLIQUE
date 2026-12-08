@@ -1,0 +1,205 @@
+// REST API for the web app. Every handler runs in one tenant-scoped
+// transaction (withTx) so RLS applies and partial writes roll back.
+import express from 'express';
+import { withTx } from './db.js';
+import { HttpError, forbidden, notFound } from './lib/util.js';
+import { ROLES, allow, requireAuth } from './auth.js';
+import * as jobs from './services/jobs.js';
+import * as candidates from './services/candidates.js';
+import * as interviews from './services/interviews.js';
+import * as room from './services/room.js';
+import * as queue from './services/queue.js';
+import * as reports from './services/reports.js';
+import * as settings from './services/settings.js';
+import * as experts from './services/experts.js';
+import * as platform from './services/platform.js';
+import { runCopilot } from './services/copilot.js';
+import { subscribe } from './services/realtime.js';
+import { getObject } from './services/storage.js';
+import { runInlineJobs } from './worker.js';
+
+export const api = express.Router();
+
+/** Wraps a service call in a tenant transaction and sends its result as JSON. */
+const tx = (fn) => async (req, res) => {
+  const out = await withTx(req.ctx, (db) => fn(db, req.ctx, req, res));
+  if (!res.headersSent) res.json(out ?? { ok: true });
+  runInlineJobs();
+};
+
+const STAFF = allow(ROLES.STAFF);
+const HIRING = allow(ROLES.HIRING);
+const ADMIN = allow(ROLES.ADMIN);
+const PLATFORM = allow(ROLES.PLATFORM);
+const TENANT_STAFF = allow(ROLES.STAFF); // tenant members only (platform admins use /platform)
+
+api.use(requireAuth);
+
+/* ------------------------------------------------------------------ overview */
+api.get('/overview', allow([...ROLES.STAFF, ...ROLES.PLATFORM]), tx((db, ctx) => reports.overview(db, ctx)));
+
+/* ------------------------------------------------------------------ jobs */
+api.get('/jobs', HIRING, tx((db, ctx, req) => jobs.listJobs(db, ctx, { search: req.query.q || '' })));
+api.post('/jobs', HIRING, tx((db, ctx, req) => jobs.createJob(db, ctx, req.body)));
+api.post('/jobs/preview-questions', HIRING, tx((db, ctx, req) => jobs.previewQuestions(db, ctx, req.body)));
+api.get('/jobs/:id', HIRING, tx((db, ctx, req) => jobs.getJob(db, ctx, req.params.id)));
+api.patch('/jobs/:id', HIRING, tx((db, ctx, req) => jobs.updateJob(db, ctx, req.params.id, req.body)));
+api.post('/jobs/:id/questions', HIRING, tx((db, ctx, req) => jobs.addQuestion(db, ctx, req.params.id, req.body)));
+api.post('/jobs/:id/questions/generate', HIRING, tx((db, ctx, req) => jobs.generateJobQuestions(db, ctx, req.params.id, req.body)));
+api.delete('/jobs/:id/questions/:qid', HIRING, tx((db, ctx, req) => jobs.deleteQuestion(db, ctx, req.params.id, req.params.qid)));
+
+/* ------------------------------------------------------------------ candidates */
+api.get('/candidates', HIRING, tx((db, ctx, req) => candidates.listCandidates(db, ctx, { search: req.query.q || '' })));
+api.post('/candidates', HIRING, tx((db, ctx, req) => candidates.addCandidate(db, ctx, req.body).then((r) => ({
+  id: r.candidate.id, name: r.candidate.full_name, applicationId: r.applicationId, match: r.match, reused: r.reused, jobTitle: r.jobTitle
+}))));
+api.post('/candidates/import', HIRING, tx((db, ctx, req) => candidates.importCandidates(db, ctx, req.body)));
+api.get('/candidates/:id', HIRING, tx((db, ctx, req) => candidates.getCandidate(db, ctx, req.params.id)));
+api.post('/applications/:id/stage', HIRING, tx((db, ctx, req) => candidates.setStage(db, ctx, req.params.id, req.body)));
+
+/* ------------------------------------------------------------------ candidate self-service */
+api.get('/me/profile', allow('candidate'), tx(async (db, ctx) => {
+  const c = await candidates.getCandidate(db, ctx, ctx.candidateId);
+  const consents = await db.many(
+    `SELECT DISTINCT ON (consent_type) consent_type, granted, policy_version, recorded_at FROM consent_records
+     WHERE subject_type = 'candidate' AND subject_id = $1 ORDER BY consent_type, recorded_at DESC`, [ctx.candidateId]);
+  return {
+    name: c.name, email: c.email, phone: c.phone, location: c.location, resume: c.resume, otpVerified: c.otpVerified || consents.length > 0,
+    applications: c.applications.map((a) => ({ jobTitle: a.jobTitle, stage: a.stage })), interviews: c.interviews.map(({ hasScorecard, ...i }) => i),
+    consents: consents.map((x) => ({ type: x.consent_type, granted: x.granted, policy: x.policy_version, at: x.recorded_at })), org: ctx.tenantName
+  };
+}));
+
+/* ------------------------------------------------------------------ interviews */
+api.get('/interviews', allow([...ROLES.STAFF, 'candidate']), tx((db, ctx, req) => interviews.listInterviews(db, ctx, { status: req.query.status || 'All' })));
+api.post('/interviews', HIRING, tx((db, ctx, req) => interviews.scheduleInterview(db, ctx, req.body)));
+api.get('/interviews/:id', allow([...ROLES.STAFF, 'candidate']), tx(async (db, ctx, req) => {
+  const iv = await interviews.loadInterview(db, req.params.id);
+  if (!interviews.canAccessInterview(ctx, iv)) throw forbidden();
+  return interviews.interviewDto(iv);
+}));
+api.post('/interviews/:id/reschedule', HIRING, tx((db, ctx, req) => interviews.rescheduleInterview(db, ctx, req.params.id, req.body)));
+api.post('/interviews/:id/request-reschedule', allow([...ROLES.STAFF, 'candidate']), tx((db, ctx, req) => interviews.requestReschedule(db, ctx, req.params.id, req.body)));
+api.post('/interviews/:id/cancel', HIRING, tx((db, ctx, req) => interviews.cancelInterview(db, ctx, req.params.id, req.body)));
+api.post('/interviews/:id/resend-invite', HIRING, tx((db, ctx, req) => interviews.resendInvite(db, ctx, req.params.id, req.body)));
+api.post('/interviews/:id/scorecard', STAFF, tx((db, ctx, req) => interviews.submitScorecard(db, ctx, req.params.id, req.body)));
+api.post('/interviews/:id/draft-feedback', STAFF, tx((db, ctx, req) => interviews.draftFeedback(db, ctx, req.params.id, req.body)));
+
+/* ------------------------------------------------------------------ interview room */
+const ROOM = allow([...ROLES.STAFF, 'candidate']);
+api.get('/interviews/:id/room', ROOM, tx((db, ctx, req) => room.getRoom(db, ctx, req.params.id)));
+api.post('/interviews/:id/room/otp', ROOM, tx((db, ctx, req) => room.sendRoomOtp(db, ctx, req.params.id)));
+api.post('/interviews/:id/room/join', ROOM, async (req, res) => {
+  // The OTP check commits on its own so failed attempts count toward the limit.
+  if (req.ctx.kind === 'candidate' && req.body?.code) await withTx(req.ctx, (db) => room.verifyRoomOtp(db, req.ctx, req.params.id, req.body.code));
+  res.json(await withTx(req.ctx, (db) => room.joinRoom(db, req.ctx, req.params.id, { ...req.body, userAgent: req.get('user-agent') })));
+});
+api.get('/interviews/:id/room/events', ROOM, async (req, res) => {
+  await withTx(req.ctx, (db) => room.roomParticipantCheck(db, req.ctx, req.params.id));
+  subscribe(req.params.id, res, { role: req.ctx.role, name: req.ctx.name });
+});
+api.post('/interviews/:id/room/transcript', ROOM, tx((db, ctx, req) => room.addTranscript(db, ctx, req.params.id, req.body)));
+api.post('/interviews/:id/room/bookmarks', STAFF, tx((db, ctx, req) => room.addBookmark(db, ctx, req.params.id, req.body)));
+api.post('/interviews/:id/room/whiteboard/stroke', ROOM, tx((db, ctx, req) => room.addStroke(db, ctx, req.params.id, req.body)));
+api.post('/interviews/:id/room/whiteboard/clear', ROOM, tx((db, ctx, req) => room.clearWhiteboard(db, ctx, req.params.id)));
+api.put('/interviews/:id/room/whiteboard/text', ROOM, tx((db, ctx, req) => room.setWhiteboardText(db, ctx, req.params.id, req.body)));
+api.post('/interviews/:id/room/whiteboard/snapshot', STAFF, tx((db, ctx, req) => room.snapshotWhiteboard(db, ctx, req.params.id, req.body)));
+api.post('/interviews/:id/room/ai-turn', allow('candidate'), async (req, res) => {
+  res.json(await room.aiTurn(req.ctx, req.params.id, req.body));
+  runInlineJobs();
+});
+api.post('/interviews/:id/room/end', ROOM, tx((db, ctx, req) => room.endRoom(db, ctx, req.params.id)));
+api.post('/interviews/:id/room/feedback', allow('candidate'), tx((db, ctx, req) => room.submitRoomFeedback(db, ctx, req.params.id, req.body)));
+
+/* ------------------------------------------------------------------ work queue */
+api.get('/queue', TENANT_STAFF, tx((db, ctx, req) => queue.listTasks(db, ctx, { filter: req.query.filter || 'Open' })));
+api.post('/queue/:id/claim', TENANT_STAFF, tx((db, ctx, req) => queue.claimTask(db, ctx, req.params.id)));
+api.post('/queue/:id/release', TENANT_STAFF, tx((db, ctx, req) => queue.releaseTask(db, ctx, req.params.id)));
+api.post('/queue/:id/complete', TENANT_STAFF, tx((db, ctx, req) => queue.completeTask(db, ctx, req.params.id, req.body)));
+api.post('/queue/:id/handoff', TENANT_STAFF, tx((db, ctx, req) => queue.handoffTask(db, ctx, req.params.id, req.body)));
+
+/* ------------------------------------------------------------------ reports */
+api.get('/reports', STAFF, tx((db, ctx, req) => reports.listReports(db, ctx, { jobId: req.query.jobId || null })));
+api.get('/reports/:id', STAFF, tx((db, ctx, req) => reports.getReport(db, ctx, req.params.id)));
+api.get('/reports/:id/export.txt', STAFF, tx(async (db, ctx, req, res) => {
+  const r = await reports.getReport(db, ctx, req.params.id);
+  const { audit } = await import('./services/events.js');
+  await audit(db, ctx, { entityType: 'report', entityId: req.params.id, action: 'exported', summary: `Exported evidence report for ${r.candidateName}`, refs: { candidate_id: r.candidateId, interview_id: req.params.id } });
+  res.type('text/plain; charset=utf-8').attachment(`innoclique-report-${r.candidateName.replace(/\W+/g, '-').toLowerCase()}.txt`).send(reports.reportToText(r, ctx.tenantName));
+}));
+api.get('/media/:id', STAFF, tx(async (db, ctx, req, res) => {
+  const m = await db.one('SELECT m.*, i.interviewer_user_id FROM room_media_assets m JOIN interviews i ON i.id = m.interview_id WHERE m.id = $1 AND m.deleted_at IS NULL', [req.params.id]);
+  if (!m) throw notFound('File');
+  if (!ROLES.HIRING.includes(ctx.role) && m.interviewer_user_id !== ctx.userId) throw forbidden();
+  const body = await getObject(m.s3_bucket, m.s3_key);
+  res.type(m.asset_type === 'whiteboard_png' ? 'image/png' : 'application/octet-stream').set('Cache-Control', 'private, max-age=300').send(body);
+}));
+
+/* ------------------------------------------------------------------ availability & calendar */
+api.get('/availability', TENANT_STAFF, tx((db, ctx, req) => experts.getAvailability(db, ctx, req.query.userId || null)));
+api.post('/availability', TENANT_STAFF, tx((db, ctx, req) => experts.addWindow(db, ctx, req.body)));
+api.delete('/availability/:id', TENANT_STAFF, tx((db, ctx, req) => experts.removeWindow(db, ctx, req.params.id)));
+api.get('/calendar/google/start', TENANT_STAFF, (req, res) => res.redirect(experts.googleAuthUrl(req.ctx)));
+api.get('/calendar/google/callback', TENANT_STAFF, async (req, res) => {
+  try {
+    await withTx(req.ctx, (db) => experts.googleCallback(db, req.ctx, req.query));
+    res.redirect('/#/availability?calendar=connected');
+  } catch (err) {
+    res.redirect(`/#/availability?calendar_error=${encodeURIComponent(err.message)}`);
+  }
+});
+api.post('/calendar/disconnect', TENANT_STAFF, tx((db, ctx) => experts.disconnectCalendar(db, ctx)));
+
+/* ------------------------------------------------------------------ team, settings, billing */
+api.get('/team', TENANT_STAFF, tx((db, ctx) => settings.listTeam(db, ctx)));
+api.post('/team/invite', ADMIN, tx((db, ctx, req) => settings.inviteMember(db, ctx, req.body)));
+api.patch('/team/:id', ADMIN, tx((db, ctx, req) => settings.updateMember(db, ctx, req.params.id, req.body)));
+api.get('/settings/ats', ADMIN, tx((db, ctx) => settings.listAts(db, ctx)));
+api.post('/settings/ats/keys', ADMIN, tx((db, ctx, req) => settings.createApiKey(db, ctx, req.body)));
+api.delete('/settings/ats/keys/:id', ADMIN, tx((db, ctx, req) => settings.revokeApiKey(db, ctx, req.params.id)));
+api.post('/settings/ats/webhooks', ADMIN, tx((db, ctx, req) => settings.saveWebhook(db, ctx, req.body)));
+api.post('/settings/ats/webhooks/:id/test', ADMIN, tx((db, ctx, req) => settings.testWebhook(db, ctx, req.params.id)));
+api.get('/settings/compliance', HIRING, tx((db, ctx) => settings.getCompliance(db, ctx)));
+api.patch('/settings/compliance', ADMIN, tx((db, ctx, req) => settings.updateCompliance(db, ctx, req.body)));
+api.get('/billing', HIRING, tx((db, ctx) => settings.billing(db, ctx)));
+
+/* ------------------------------------------------------------------ alerts & comms */
+api.get('/alerts', TENANT_STAFF, tx((db, ctx) => settings.listAlerts(db, ctx)));
+api.post('/alerts/read', TENANT_STAFF, tx((db, ctx, req) => settings.markAlertsRead(db, ctx, req.body || {})));
+api.get('/notifications/rules', HIRING, tx((db, ctx) => settings.listRules(db, ctx)));
+api.patch('/notifications/rules/:id', ADMIN, tx((db, ctx, req) => settings.updateRule(db, ctx, req.params.id, req.body)));
+api.get('/notifications/deliveries', HIRING, tx((db, ctx) => settings.listDeliveries(db, ctx)));
+api.post('/notifications/send', HIRING, tx((db, ctx, req) => settings.sendManual(db, ctx, req.body)));
+
+/* ------------------------------------------------------------------ audit history */
+api.get('/history', HIRING, tx((db, ctx, req) => settings.history(db, ctx, { user: req.query.user || '', module: req.query.module || '', before: req.query.before || null })));
+api.get('/history.csv', HIRING, tx(async (db, ctx, req, res) => {
+  const csv = await settings.historyCsv(db, ctx, { user: req.query.user || '', module: req.query.module || '' });
+  res.type('text/csv; charset=utf-8').attachment(`innoclique-audit-${new Date().toISOString().slice(0, 10)}.csv`).send(csv);
+}));
+
+/* ------------------------------------------------------------------ external experts */
+api.get('/expert/onboarding', allow('external_expert'), tx((db, ctx) => experts.getOnboarding(db, ctx)));
+api.post('/expert/onboarding/step', allow('external_expert'), tx((db, ctx, req) => experts.completeStep(db, ctx, req.body)));
+api.get('/expert/earnings', allow('external_expert'), tx((db, ctx) => experts.earnings(db, ctx)));
+
+/* ------------------------------------------------------------------ platform superadmin */
+api.get('/platform/orgs', PLATFORM, tx((db, ctx) => platform.listOrgs(db, ctx)));
+api.post('/platform/orgs', PLATFORM, tx((db, ctx, req) => platform.provisionOrg(db, ctx, req.body)));
+api.post('/platform/orgs/:id/status', PLATFORM, tx((db, ctx, req) => platform.setOrgStatus(db, ctx, req.params.id, req.body)));
+api.get('/platform/plans', PLATFORM, tx((db, ctx) => platform.listPlans(db, ctx)));
+api.patch('/platform/plans/:id', PLATFORM, tx((db, ctx, req) => platform.updatePlan(db, ctx, req.params.id, req.body)));
+api.get('/platform/voices', allow([...ROLES.STAFF, ...ROLES.PLATFORM]), tx((db, ctx) => platform.voiceProfiles(db, ctx)));
+api.post('/platform/voices', PLATFORM, tx((db, ctx, req) => platform.saveVoiceProfile(db, ctx, req.body)));
+api.get('/platform/usage', PLATFORM, tx((db, ctx) => platform.usage(db, ctx)));
+api.get('/platform/experts', PLATFORM, tx((db, ctx) => platform.listExperts(db, ctx)));
+api.post('/platform/experts/:id/review', PLATFORM, tx((db, ctx, req) => platform.reviewExpert(db, ctx, req.params.id, req.body)));
+
+/* ------------------------------------------------------------------ copilot */
+api.post('/copilot', TENANT_STAFF, async (req, res) => {
+  res.json(await runCopilot(req.ctx, { text: req.body?.text, channel: req.body?.channel, sessionId: req.body?.sessionId }));
+  runInlineJobs();
+});
+
+api.use((req, _res, next) => next(new HttpError(404, `No API route for ${req.method} ${req.path}`)));
+

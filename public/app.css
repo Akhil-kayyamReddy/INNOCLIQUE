@@ -1,0 +1,95 @@
+/* Additions on top of the prototype stylesheet (styles.css) for the
+   API-backed app: sign-in, loading/error states, links styled as buttons,
+   live video tiles, AI answer panel, ratings and small utilities. */
+
+[hidden]{display:none !important}
+a{color:var(--brand-dark);text-decoration:none}
+a:hover{text-decoration:underline}
+a.btn,a.tab,a.metric,a.nav-btn{text-decoration:none}
+a.metric{display:block;color:inherit}
+.metric.static{cursor:default}
+.metric.static:hover{border-color:var(--line);transform:none}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#F1F5F9;padding:1px 5px;border-radius:5px}
+.code-box{white-space:pre}
+.btn:disabled,.dock-btn:disabled,.switch-pill:disabled{opacity:.55;cursor:not-allowed}
+.btn:focus-visible,.nav-btn:focus-visible,.tab:focus-visible,.dock-btn:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
+.input-sm{padding:4px 8px;font-size:.8rem}
+.inline-label{display:flex;align-items:center;gap:6px;font-size:.82rem;font-weight:600;color:var(--muted)}
+.check-row input{flex:none;margin-top:3px}
+.modal.wide{width:min(760px,100%)}
+.field-row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+@media(max-width:620px){.field-row{grid-template-columns:1fr}}
+
+/* sidebar extras */
+.nav-section{font-size:.68rem;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:16px 11px 6px}
+.ws-name{font-weight:650;font-size:.86rem;padding:6px 2px}
+.sidebar-foot .foot-meta{flex:1;min-width:0}
+.sidebar-foot .foot-meta b,.sidebar-foot .foot-meta small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.alert-dot[hidden]{display:none !important}
+
+/* loading / error / notices */
+.loading{display:flex;align-items:center;gap:10px;color:var(--muted);padding:40px 4px;font-weight:600}
+.spinner{width:18px;height:18px;border:2.5px solid #CBD5E1;border-top-color:var(--brand);border-radius:50%;animation:spin .8s linear infinite;display:inline-block}
+@keyframes spin{to{transform:rotate(360deg)}}
+.error-card{max-width:560px}
+.notice{background:var(--brand-soft);border-color:#BFDBFE;color:var(--brand-dark);font-weight:600}
+.toast[data-kind=error]{background:#991B1B}
+.dev-code{display:inline-block;margin-left:4px;padding:1px 7px;border-radius:6px;background:var(--amber-soft);color:#92400E;font-weight:700}
+.list-item.is-unread{background:#F8FAFC;padding:12px;border-radius:10px;margin-bottom:8px;border:1px solid var(--line)}
+.list-item.is-read{opacity:.72}
+.evidence-img{display:block;max-width:100%;margin-top:6px;border:1px solid var(--line);border-radius:8px}
+.bm-note{margin-top:4px;padding:6px 8px;background:var(--brand-soft);border-radius:6px}
+
+/* sign-in */
+.auth-wrap{min-height:100vh;display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:center;gap:20px;padding:56px 16px;background:radial-gradient(circle at 20% 0%,#EBF3FF,#F8FAFC 55%)}
+.auth-card{background:#fff;border:1px solid var(--line);border-radius:16px;box-shadow:0 16px 36px rgba(15,23,42,.08);padding:28px;width:min(420px,100%)}
+.auth-logo{display:block;max-width:180px;margin-bottom:18px}
+.auth-note{background:var(--amber-soft);color:#92400E;padding:8px 10px;border-radius:8px;font-size:.84rem;margin-bottom:12px}
+.dev-card{width:min(460px,100%)}
+.dev-card h2{margin-bottom:2px}
+.dev-group{margin-top:12px}
+.dev-group>b{display:block;font-size:.72rem;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin-bottom:6px}
+.dev-user{display:flex;align-items:center;gap:10px;width:100%;text-align:left;border:1px solid var(--line);background:#fff;border-radius:10px;padding:7px 10px;margin-bottom:6px;cursor:pointer;font-weight:600;font-size:.86rem}
+.dev-user:hover{border-color:var(--brand);background:var(--brand-soft)}
+.dev-user small{display:block;font-weight:500;color:var(--muted);font-size:.74rem}
+.avatar.sm{width:28px;height:28px;font-size:.7rem}
+
+/* room: live video */
+.lobby-video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1)}
+.lobby-top,.lobby-controls{z-index:2}
+.meet-shield.warn{background:rgba(220,38,38,.18);color:#FCA5A5;border-color:rgba(220,38,38,.4)}
+.meet-shield.muted{background:rgba(255,255,255,.08);color:#CBD5E1;border-color:rgba(255,255,255,.12)}
+.hero-video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.meet-hero>*:not(.hero-video){position:relative}
+.meet-hero>.hero-name,.meet-hero>.hero-captions,.meet-hero>.pip-tile{position:absolute}
+.pip-tile{overflow:hidden}
+.pip-video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1)}
+.pip-tile .pip-tag{z-index:1}
+.film-tile{overflow:hidden}
+.film-tile video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.film-tile video[data-local]{transform:scaleX(-1)}
+.film-tile .hero-name{z-index:1}
+.hero-avatar.talking{animation:pulseOrb .9s ease-in-out infinite}
+.wb-canvas{aspect-ratio:1360/640;height:auto;min-height:0}
+
+/* room: AI answer panel */
+.ai-answer{background:#fff;color:var(--ink);border-radius:14px;padding:14px}
+.ai-answer-head{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:8px}
+.ai-answer textarea{width:100%;resize:vertical}
+
+/* post-call */
+.done-card{text-align:center;padding:36px 24px;max-width:640px;margin:30px auto}
+.rating{display:flex;gap:6px}
+.rate-btn{width:38px;height:38px;border-radius:10px;border:1px solid var(--line);background:#fff;font-size:1.15rem;color:#CBD5E1;cursor:pointer}
+.rate-btn.on{color:var(--amber);border-color:var(--amber);background:var(--amber-soft)}
+
+/* copilot extras */
+.cp-label{font-size:.72rem;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin-bottom:6px}
+.cp-engine{font-size:.68rem;color:var(--muted);margin-top:4px}
+.cp-msg.failed{background:var(--danger-soft);color:#991B1B}
+.cp-msg .cp-action-card{margin-top:8px}
+.typing{display:flex;gap:4px;padding:2px 0}
+.typing span{width:6px;height:6px;border-radius:50%;background:#94A3B8;animation:blink 1.2s infinite}
+.typing span:nth-child(2){animation-delay:.2s}
+.typing span:nth-child(3){animation-delay:.4s}
+@keyframes blink{0%,80%,100%{opacity:.3}40%{opacity:1}}

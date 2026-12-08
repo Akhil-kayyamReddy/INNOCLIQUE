@@ -1,0 +1,488 @@
+import { z } from 'zod';
+import { config } from '../config.js';
+import {
+  parse, notFound, forbidden, conflict, badRequest, cap, MODE_LABEL, toMode, zonedToUtc, localParts, tzShort, randomToken, sha256, VERDICT, DAYS, encrypt, decrypt
+} from '../lib/util.js';
+import { audit, createAlert, emitEvent, enqueueJob } from './events.js';
+import { notifyEvent } from './notify.js';
+import { createRoom } from './videosdk.js';
+import { draftFeedback as aiDraftFeedback } from './ai.js';
+import { createTask, completeTasksFor } from './queue.js';
+import { googleBusy } from './experts.js';
+import { ROLES, can } from '../auth.js';
+
+const ACTIVE = ['scheduled', 'in_progress'];
+
+export const IV_SELECT = `
+  SELECT i.*, c.full_name AS candidate_name, c.email AS candidate_email, c.phone_e164 AS candidate_phone,
+    j.title AS job_title, r.title AS round_title, u.full_name AS interviewer_name, u.email AS interviewer_email,
+    EXISTS (SELECT 1 FROM scorecards s WHERE s.interview_id = i.id) AS has_scorecard
+  FROM interviews i
+  JOIN candidates c ON c.id = i.candidate_id
+  JOIN jobs j ON j.id = i.job_id
+  LEFT JOIN job_rounds r ON r.id = i.round_id
+  LEFT JOIN users u ON u.id = i.interviewer_user_id`;
+
+export function interviewDto(i) {
+  const { date, time } = localParts(i.scheduled_start_at, i.timezone);
+  return {
+    id: i.id, candidateId: i.candidate_id, candidateName: i.candidate_name, jobId: i.job_id, jobTitle: i.job_title,
+    applicationId: i.application_id, roundId: i.round_id, roundTitle: i.round_title,
+    mode: MODE_LABEL[i.interview_mode], modeCode: i.interview_mode, date, time, tz: tzShort(i.timezone), timezone: i.timezone,
+    startAt: i.scheduled_start_at, endAt: i.scheduled_end_at, deadline: i.completion_deadline_at,
+    interviewer: i.interviewer_name || `${MODE_LABEL[i.interview_mode]} Agent`, interviewerUserId: i.interviewer_user_id,
+    status: statusLabel(i.status), statusCode: i.status,
+    provider: String(i.provider_room_id || '').startsWith('local-') ? 'Local dev room' : i.media_provider === 'videosdk' ? 'VideoSDK' : cap(i.media_provider),
+    hasScorecard: Boolean(i.has_scorecard), startedAt: i.actual_started_at, endedAt: i.actual_ended_at, durationSeconds: i.duration_seconds
+  };
+}
+const statusLabel = (s) => ({ reschedule_requested: 'Reschedule requested', in_progress: 'In progress', no_show: 'No show' }[s] || cap(s));
+export const fmtStart = (d, tz) => `${new Intl.DateTimeFormat('en-IN', { timeZone: tz, weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }).format(d)} ${tzShort(tz)}`;
+
+export async function loadInterview(db, id) {
+  const iv = await db.one(`${IV_SELECT} WHERE i.id = $1`, [id]);
+  if (!iv) throw notFound('Interview');
+  return iv;
+}
+
+/** Who may see / act on an interview. */
+export function canAccessInterview(ctx, iv) {
+  if (ctx.kind === 'candidate') return iv.candidate_id === ctx.candidateId;
+  if (can(ctx, ROLES.HIRING)) return true;
+  return iv.interviewer_user_id === ctx.userId;
+}
+
+export async function listInterviews(db, ctx, { status = 'All' } = {}) {
+  const where = [];
+  const params = [];
+  if (ctx.kind === 'candidate') { params.push(ctx.candidateId); where.push(`i.candidate_id = $${params.length}`); }
+  else if (!can(ctx, ROLES.HIRING)) { params.push(ctx.userId); where.push(`i.interviewer_user_id = $${params.length}`); }
+  if (status === 'Scheduled') where.push(`i.status IN ('invited','scheduled','in_progress','reschedule_requested')`);
+  else if (status === 'Completed') where.push(`i.status = 'completed'`);
+  else if (status === 'Cancelled') where.push(`i.status IN ('cancelled','no_show','failed')`);
+  const rows = await db.many(
+    `${IV_SELECT} ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+     ORDER BY (i.status IN ('scheduled','in_progress','reschedule_requested')) DESC, i.scheduled_start_at ASC`,
+    params
+  );
+  return rows.map(interviewDto);
+}
+
+const ScheduleInput = z.object({
+  candidateId: z.string().uuid(),
+  jobId: z.string().uuid().optional(),
+  applicationId: z.string().uuid().optional(),
+  roundId: z.string().uuid().optional(),
+  mode: z.string().optional(),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD'),
+  time: z.string().regex(/^\d{2}:\d{2}$/, 'Use HH:MM (24h)'),
+  durationMinutes: z.coerce.number().int().min(10).max(90).optional(),
+  interviewerUserId: z.string().uuid().optional().nullable(),
+  interviewerName: z.string().optional(),
+  timezone: z.string().optional(),
+  idempotencyKey: z.string().max(120).optional()
+});
+
+async function findOverlap(db, { start, end, candidateId, interviewerUserId, excludeId = null }) {
+  return db.one(
+    `SELECT i.id, c.full_name, u.full_name AS interviewer, i.scheduled_start_at, i.timezone,
+       (i.candidate_id = $3) AS is_candidate
+     FROM interviews i JOIN candidates c ON c.id = i.candidate_id LEFT JOIN users u ON u.id = i.interviewer_user_id
+     WHERE i.status IN ('scheduled','in_progress') AND i.scheduled_start_at IS NOT NULL
+       AND tstzrange(i.scheduled_start_at, i.scheduled_end_at, '[)') && tstzrange($1, $2, '[)')
+       AND (i.candidate_id = $3 OR ($4::uuid IS NOT NULL AND i.interviewer_user_id = $4))
+       AND ($5::uuid IS NULL OR i.id <> $5)
+     LIMIT 1`,
+    [start, end, candidateId, interviewerUserId || null, excludeId]
+  );
+}
+
+function overlapMessage(o) {
+  const when = localParts(o.scheduled_start_at, o.timezone);
+  return o.is_candidate
+    ? `${o.full_name} already has an interview at ${when.time} ${tzShort(o.timezone)} on ${when.date} that overlaps this slot.`
+    : `${o.interviewer} is already interviewing ${o.full_name} at ${when.time} ${tzShort(o.timezone)} on ${when.date}.`;
+}
+
+async function availabilityWarning(db, userId, start, end) {
+  if (!userId) return null;
+  const windows = await db.many('SELECT day_of_week, start_time, end_time, timezone FROM availability_windows WHERE user_id = $1 AND is_active', [userId]);
+  if (windows.length) {
+    const tz = windows[0].timezone;
+    const s = localParts(start, tz);
+    const e = localParts(end, tz);
+    const dow = new Date(`${s.date}T00:00:00Z`).getUTCDay();
+    const ok = windows.some((w) => w.day_of_week === dow && w.start_time.slice(0, 5) <= s.time && w.end_time.slice(0, 5) >= e.time && s.date === e.date);
+    if (!ok) return `Outside the interviewer's weekly availability (${DAYS[dow]} ${s.time}–${e.time} ${tzShort(tz)}).`;
+  }
+  // Connected Google Calendar: warn (do not block) when the slot overlaps a busy block.
+  const busy = await googleBusy(db, userId, start, end).catch(() => null);
+  if (busy?.length) return "The interviewer's Google Calendar shows them busy during this slot.";
+  return null;
+}
+
+async function resolveInterviewer(db, ctx, d, mode) {
+  if (mode !== 'human_video') return null;
+  if (d.interviewerUserId) {
+    const m = await db.one(`SELECT u.id, u.full_name, u.email FROM users u JOIN organization_memberships m ON m.user_id = u.id
+      WHERE u.id = $1 AND m.status = 'active'`, [d.interviewerUserId]);
+    if (!m) throw badRequest('Interviewer is not an active member of this organization.');
+    return m;
+  }
+  const byName = d.interviewerName?.trim();
+  const rows = await db.many(
+    `SELECT u.id, u.full_name, u.email, m.role FROM users u JOIN organization_memberships m ON m.user_id = u.id
+     WHERE m.status = 'active' ORDER BY CASE m.role WHEN 'internal_interviewer' THEN 1 WHEN 'external_expert' THEN 2 ELSE 3 END, u.full_name`
+  );
+  const hit = byName
+    ? rows.find((r) => r.full_name.toLowerCase() === byName.toLowerCase()) || rows.find((r) => r.full_name.toLowerCase().includes(byName.toLowerCase().split(' ')[0]))
+    : rows.find((r) => r.role === 'internal_interviewer') || rows[0];
+  if (!hit) throw badRequest(byName ? `No team member named "${byName}".` : 'Add an interviewer to your team first.');
+  return hit;
+}
+
+/** Returns the candidate's join link, creating (or, with rotate, replacing) the invite token. */
+export async function inviteLink(db, tenantId, interviewId, candidateId, { rotate = false } = {}) {
+  const existing = await db.one(`SELECT id, invite_token_enc FROM interview_participants WHERE interview_id = $1 AND participant_type = 'candidate'`, [interviewId]);
+  if (existing?.invite_token_enc && !rotate) return `${config.baseUrl}/join/${decrypt(existing.invite_token_enc)}`;
+  const token = randomToken(24);
+  if (existing) {
+    await db.query('UPDATE interview_participants SET invite_token_hash = $2, invite_token_enc = $3 WHERE id = $1', [existing.id, sha256(token), encrypt(token)]);
+  } else {
+    await db.query(
+      `INSERT INTO interview_participants (tenant_id, interview_id, participant_type, candidate_id, room_role, can_end_for_all, invite_token_hash, invite_token_enc)
+       VALUES ($1,$2,'candidate',$3,'candidate',FALSE,$4,$5)`,
+      [tenantId, interviewId, candidateId, sha256(token), encrypt(token)]
+    );
+  }
+  return `${config.baseUrl}/join/${token}`;
+}
+
+export async function sendInvite(db, ctx, iv, joinUrl, trigger = 'candidate_invite') {
+  const org = await db.val('SELECT name FROM organizations WHERE id = $1', [ctx.tenantId]);
+  return notifyEvent(db, ctx.tenantId, trigger, {
+    candidate: { email: iv.candidate_email, phone_e164: iv.candidate_phone },
+    vars: {
+      candidate_name: iv.candidate_name, job_title: iv.job_title, org_name: org, interview_mode: MODE_LABEL[iv.interview_mode],
+      start_local: fmtStart(iv.scheduled_start_at, iv.timezone), join_url: joinUrl
+    },
+    entityType: 'interview', entityId: iv.id
+  });
+}
+
+async function scheduleReminder(db, iv) {
+  const at = new Date(new Date(iv.scheduled_start_at).getTime() - 3600_000);
+  if (at.getTime() < Date.now()) return;
+  await enqueueJob(db, {
+    tenantId: iv.tenant_id, jobType: 'interview_reminder_1h', runAfter: at, priority: 3,
+    payload: { interviewId: iv.id, startAt: new Date(iv.scheduled_start_at).toISOString() },
+    idempotencyKey: `reminder:${iv.id}:${new Date(iv.scheduled_start_at).toISOString()}`
+  });
+}
+
+export async function scheduleInterview(db, ctx, input) {
+  if (!can(ctx, ROLES.HIRING) && ctx.kind !== 'ats') throw forbidden();
+  const d = parse(ScheduleInput, input);
+  if (d.idempotencyKey) {
+    const prev = await db.one('SELECT id FROM interviews WHERE idempotency_key = $1', [d.idempotencyKey]);
+    if (prev) return { interview: interviewDto(await loadInterview(db, prev.id)), idempotent: true, warnings: [] };
+  }
+  const cand = await db.one('SELECT id, full_name FROM candidates WHERE id = $1 AND deleted_at IS NULL', [d.candidateId]);
+  if (!cand) throw notFound('Candidate');
+  const app = await db.one(
+    `SELECT a.* FROM applications a WHERE a.candidate_id = $1
+       AND ($2::uuid IS NULL OR a.id = $2) AND ($3::uuid IS NULL OR a.job_id = $3)
+     ORDER BY a.updated_at DESC LIMIT 1`,
+    [cand.id, d.applicationId || null, d.jobId || null]
+  );
+  if (!app) throw badRequest(`${cand.full_name} has no application${d.jobId ? ' for that job' : ''}. Add them to a job first.`);
+
+  let mode = d.mode ? toMode(d.mode) : null;
+  if (d.mode && !mode) throw badRequest('mode must be one of: Human 1:1 Video, AI Voice, AI Avatar.');
+  const round = d.roundId
+    ? await db.one('SELECT * FROM job_rounds WHERE id = $1 AND job_id = $2', [d.roundId, app.job_id])
+    : await db.one(
+      `SELECT * FROM job_rounds WHERE job_id = $1 ORDER BY ($2::text IS NOT NULL AND interview_mode = $2) DESC,
+         (id = $3) DESC, round_order LIMIT 1`, [app.job_id, mode, app.current_round_id]);
+  mode = mode || round?.interview_mode || 'human_video';
+  const tz = d.timezone || (await db.val('SELECT default_timezone FROM tenant_settings WHERE tenant_id = $1', [ctx.tenantId])) || 'Asia/Kolkata';
+  const start = zonedToUtc(d.date, d.time, tz);
+  if (start.getTime() < Date.now() - 5 * 60_000) throw badRequest('Choose a time in the future.');
+  const duration = d.durationMinutes || round?.duration_minutes || (mode === 'human_video' ? 60 : 30);
+  const end = new Date(start.getTime() + duration * 60_000);
+  const interviewer = await resolveInterviewer(db, ctx, d, mode);
+
+  const overlap = await findOverlap(db, { start, end, candidateId: cand.id, interviewerUserId: interviewer?.id });
+  if (overlap) throw conflict(overlapMessage(overlap), { candidateId: cand.id, jobId: app.job_id, startAt: start.toISOString() });
+  const warnings = [];
+  const avail = await availabilityWarning(db, interviewer?.id, start, end);
+  if (avail) warnings.push(avail);
+
+  const media = (await db.val('SELECT default_media_provider FROM tenant_settings WHERE tenant_id = $1', [ctx.tenantId])) || 'videosdk';
+  const created = await db.one(
+    `INSERT INTO interviews (tenant_id, application_id, job_id, round_id, candidate_id, interviewer_user_id, interview_mode, media_provider,
+       scheduled_start_at, scheduled_end_at, completion_deadline_at, timezone, status, idempotency_key, created_by)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'scheduled',$13,$14) RETURNING id`,
+    [ctx.tenantId, app.id, app.job_id, round?.id || null, cand.id, interviewer?.id || null, mode, media, start, end,
+      mode === 'human_video' ? null : new Date(end.getTime() + 2 * 86400_000), tz, d.idempotencyKey || null, ctx.kind === 'staff' ? ctx.userId : null]
+  );
+  const roomId = await createRoom(created.id);
+  await db.query('UPDATE interviews SET provider_room_id = $2 WHERE id = $1', [created.id, roomId]);
+
+  const joinUrl = await inviteLink(db, ctx.tenantId, created.id, cand.id);
+  if (interviewer) {
+    await db.query(
+      `INSERT INTO interview_participants (tenant_id, interview_id, participant_type, user_id, room_role, can_end_for_all) VALUES ($1,$2,'interviewer',$3,'host',TRUE)`,
+      [ctx.tenantId, created.id, interviewer.id]
+    );
+    await db.query(`INSERT INTO interview_assignments (tenant_id, interview_id, interviewer_user_id) VALUES ($1,$2,$3)`, [ctx.tenantId, created.id, interviewer.id]);
+  } else {
+    await db.query(
+      `INSERT INTO interview_participants (tenant_id, interview_id, participant_type, room_role, can_end_for_all) VALUES ($1,$2,'ai_agent','ai_agent',TRUE)`,
+      [ctx.tenantId, created.id]
+    );
+  }
+  await db.query(
+    `UPDATE applications SET stage = CASE WHEN stage IN ('applied','shortlisted','screening') THEN 'interview' ELSE stage END,
+       current_round_id = COALESCE($2, current_round_id) WHERE id = $1`,
+    [app.id, round?.id || null]
+  );
+
+  const iv = await loadInterview(db, created.id);
+  await sendInvite(db, ctx, iv, joinUrl);
+  await scheduleReminder(db, iv);
+  if (interviewer && interviewer.id !== ctx.userId) {
+    await createAlert(db, ctx.tenantId, {
+      recipientUserId: interviewer.id, title: 'New interview assigned',
+      detail: `${cand.full_name} · ${iv.job_title} · ${fmtStart(start, tz)}`, entityType: 'interview', entityId: iv.id
+    });
+  }
+  await emitEvent(db, ctx.tenantId, {
+    aggregateType: 'interview', aggregateId: iv.id, eventName: 'interview.scheduled',
+    payload: { interview_id: iv.id, candidate_id: cand.id, job_id: app.job_id, mode, start_at: start.toISOString(), end_at: end.toISOString(), interviewer: interviewer?.full_name || null }
+  });
+  await audit(db, ctx, {
+    entityType: 'interview', entityId: iv.id, action: 'scheduled',
+    summary: `Scheduled ${MODE_LABEL[mode]} for ${cand.full_name} (${iv.job_title}) on ${fmtStart(start, tz)}${interviewer ? ` with ${interviewer.full_name}` : ''}`,
+    refs: { candidate_id: cand.id, job_id: app.job_id, interview_id: iv.id }
+  });
+  return { interview: interviewDto(iv), joinUrl, warnings };
+}
+
+export async function rescheduleInterview(db, ctx, id, input) {
+  if (!can(ctx, ROLES.HIRING)) throw forbidden();
+  const d = parse(z.object({
+    date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), time: z.string().regex(/^\d{2}:\d{2}$/),
+    interviewerUserId: z.string().uuid().optional(), reason: z.string().max(500).optional()
+  }), input);
+  const iv = await loadInterview(db, id);
+  if (['completed', 'cancelled'].includes(iv.status)) throw conflict(`This interview is already ${iv.status}.`);
+  const start = zonedToUtc(d.date, d.time, iv.timezone);
+  if (start.getTime() < Date.now() - 5 * 60_000) throw badRequest('Choose a time in the future.');
+  const end = new Date(start.getTime() + (new Date(iv.scheduled_end_at) - new Date(iv.scheduled_start_at)));
+  const interviewerId = d.interviewerUserId || iv.interviewer_user_id;
+  const overlap = await findOverlap(db, { start, end, candidateId: iv.candidate_id, interviewerUserId: interviewerId, excludeId: id });
+  if (overlap) throw conflict(overlapMessage(overlap));
+  await db.query(
+    `UPDATE interviews SET scheduled_start_at=$2, scheduled_end_at=$3, interviewer_user_id=$4, status='scheduled', version=version+1,
+       completion_deadline_at = CASE WHEN interview_mode = 'human_video' THEN NULL ELSE $3::timestamptz + INTERVAL '2 days' END WHERE id=$1`,
+    [id, start, end, interviewerId]
+  );
+  if (d.interviewerUserId && d.interviewerUserId !== iv.interviewer_user_id) {
+    await db.query(`UPDATE interview_participants SET user_id = $2 WHERE interview_id = $1 AND room_role = 'host'`, [id, d.interviewerUserId]);
+    await db.query(`UPDATE interview_assignments SET status = 'reassigned' WHERE interview_id = $1 AND status IN ('pending','accepted')`, [id]);
+    await db.query(`INSERT INTO interview_assignments (tenant_id, interview_id, interviewer_user_id) VALUES ($1,$2,$3)`, [ctx.tenantId, id, d.interviewerUserId]);
+  }
+  await db.query(
+    `INSERT INTO interview_reschedule_logs (tenant_id, interview_id, requested_by_role, requested_by_id, old_start_at, new_start_at, reason)
+     VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+    [ctx.tenantId, id, ctx.role === 'org_admin' ? 'org_admin' : 'recruiter', ctx.userId, iv.scheduled_start_at, start, d.reason || null]
+  );
+  const updated = await loadInterview(db, id);
+  const joinUrl = await inviteLink(db, ctx.tenantId, id, iv.candidate_id);
+  await sendInvite(db, ctx, updated, joinUrl);
+  await scheduleReminder(db, updated);
+  await completeTasksFor(db, ctx, { interviewId: id, categories: ['scheduling_conflict'], note: 'Resolved by rescheduling' });
+  await emitEvent(db, ctx.tenantId, { aggregateType: 'interview', aggregateId: id, eventName: 'interview.rescheduled', payload: { interview_id: id, start_at: start.toISOString() } });
+  await audit(db, ctx, {
+    entityType: 'interview', entityId: id, action: 'rescheduled',
+    summary: `Rescheduled ${iv.candidate_name}'s ${MODE_LABEL[iv.interview_mode]} to ${fmtStart(start, iv.timezone)}`,
+    refs: { candidate_id: iv.candidate_id, job_id: iv.job_id, interview_id: id }
+  });
+  return { interview: interviewDto(updated), joinUrl };
+}
+
+export async function requestReschedule(db, ctx, id, input = {}) {
+  const d = parse(z.object({ reason: z.string().max(500).optional(), preferred: z.string().max(200).optional() }), input);
+  const iv = await loadInterview(db, id);
+  if (!canAccessInterview(ctx, iv)) throw forbidden();
+  if (!['scheduled', 'invited'].includes(iv.status)) throw conflict('Only scheduled interviews can be rescheduled.');
+  await db.query(`UPDATE interviews SET status = 'reschedule_requested' WHERE id = $1`, [id]);
+  await db.query(
+    `INSERT INTO interview_reschedule_logs (tenant_id, interview_id, requested_by_role, requested_by_id, old_start_at, reason) VALUES ($1,$2,$3,$4,$5,$6)`,
+    [ctx.tenantId, id, ctx.kind === 'candidate' ? 'candidate' : 'interviewer', ctx.candidateId || ctx.userId, iv.scheduled_start_at,
+      [d.reason, d.preferred && `Preferred: ${d.preferred}`].filter(Boolean).join(' · ') || null]
+  );
+  const when = localParts(iv.scheduled_start_at, iv.timezone);
+  await createTask(db, ctx.tenantId, {
+    category: 'scheduling_conflict', title: 'Candidate requested new time',
+    detail: `${iv.candidate_name} · ${iv.job_title} (was ${when.date} ${when.time} ${tzShort(iv.timezone)})${d.preferred ? ` · prefers ${d.preferred}` : ''}`,
+    jobId: iv.job_id, candidateId: iv.candidate_id, interviewId: id, dueAt: new Date(Date.now() + 86400_000),
+    createdNote: `Requested by ${ctx.name}${d.reason ? `: ${d.reason}` : ''}`
+  });
+  await createAlert(db, ctx.tenantId, {
+    severity: 'warning', title: 'Reschedule requested', detail: `${iv.candidate_name} asked for a new time for ${iv.job_title}.`, entityType: 'interview', entityId: id
+  });
+  await audit(db, ctx, {
+    entityType: 'interview', entityId: id, action: 'reschedule_requested', summary: `${ctx.name} requested a new interview time${d.reason ? `: ${d.reason}` : ''}`,
+    refs: { candidate_id: iv.candidate_id, job_id: iv.job_id, interview_id: id }
+  });
+  return { ok: true };
+}
+
+export async function cancelInterview(db, ctx, id, input = {}) {
+  if (!can(ctx, ROLES.HIRING)) throw forbidden();
+  const { reason } = parse(z.object({ reason: z.string().max(500).optional() }), input);
+  const iv = await loadInterview(db, id);
+  if (['completed', 'cancelled'].includes(iv.status)) throw conflict(`This interview is already ${iv.status}.`);
+  await db.query(`UPDATE interviews SET status = 'cancelled' WHERE id = $1`, [id]);
+  await emitEvent(db, ctx.tenantId, { aggregateType: 'interview', aggregateId: id, eventName: 'interview.cancelled', payload: { interview_id: id, reason: reason || null } });
+  await audit(db, ctx, {
+    entityType: 'interview', entityId: id, action: 'cancelled', summary: `Cancelled ${iv.candidate_name}'s ${MODE_LABEL[iv.interview_mode]}${reason ? `: ${reason}` : ''}`,
+    refs: { candidate_id: iv.candidate_id, job_id: iv.job_id, interview_id: id }
+  });
+  return { ok: true };
+}
+
+export async function resendInvite(db, ctx, id, input = {}) {
+  if (!can(ctx, ROLES.HIRING)) throw forbidden();
+  const { rotate } = parse(z.object({ rotate: z.boolean().optional() }), input);
+  const iv = await loadInterview(db, id);
+  if (['completed', 'cancelled'].includes(iv.status)) throw conflict(`This interview is already ${iv.status}.`);
+  const joinUrl = await inviteLink(db, ctx.tenantId, id, iv.candidate_id, { rotate });
+  const deliveries = await sendInvite(db, ctx, iv, joinUrl);
+  await completeTasksFor(db, ctx, { interviewId: id, categories: ['failed_invitation'], note: 'Invitation re-sent' });
+  await audit(db, ctx, {
+    entityType: 'comms', entityId: iv.candidate_id, action: 'sent', summary: `Re-sent ${MODE_LABEL[iv.interview_mode]} invitation to ${iv.candidate_name} (${deliveries.length} channel(s))`,
+    refs: { candidate_id: iv.candidate_id, interview_id: id }
+  });
+  return { joinUrl, channels: deliveries.map((x) => x.channel) };
+}
+
+/**
+ * Marks an interview completed (idempotent): records duration, debits one credit,
+ * publishes interview.completed and queues the AI report + scoreboard refresh.
+ */
+export async function completeInterview(db, ctx, id, endedByRole = 'host') {
+  const done = await db.one(
+    `UPDATE interviews SET status = 'completed', actual_started_at = COALESCE(actual_started_at, scheduled_start_at),
+       actual_ended_at = NOW(), ended_by_role = $2,
+       duration_seconds = GREATEST(0, EXTRACT(EPOCH FROM NOW() - COALESCE(actual_started_at, scheduled_start_at)))::int
+     WHERE id = $1 AND status NOT IN ('completed','cancelled') RETURNING *`,
+    [id, endedByRole]
+  );
+  if (!done) return false;
+  await db.query(`UPDATE interview_participants SET left_at = COALESCE(left_at, NOW()) WHERE interview_id = $1 AND joined_at IS NOT NULL`, [id]);
+  const charged = await db.val(`SELECT 1 FROM credit_ledger WHERE reference_type = 'interview' AND reference_id = $1`, [id]);
+  if (!charged) {
+    await db.query(
+      `INSERT INTO credit_ledger (tenant_id, credit_type, delta_credits, reason, reference_type, reference_id) VALUES ($1,$2,-1,$3,'interview',$4)`,
+      [done.tenant_id, done.interview_mode, `${MODE_LABEL[done.interview_mode]} interview completed`, id]
+    );
+  }
+  await emitEvent(db, done.tenant_id, {
+    aggregateType: 'interview', aggregateId: id, eventName: 'interview.completed',
+    payload: { interview_id: id, candidate_id: done.candidate_id, job_id: done.job_id, mode: done.interview_mode, duration_seconds: done.duration_seconds, report_url: `${config.baseUrl}/#/reports/${id}` }
+  });
+  await enqueueJob(db, { tenantId: done.tenant_id, jobType: 'generate_ai_report', payload: { interviewId: id }, priority: 4, idempotencyKey: `report:${id}` });
+  await enqueueJob(db, { tenantId: done.tenant_id, jobType: 'refresh_job_scoreboard', payload: { jobId: done.job_id }, priority: 6 });
+  return true;
+}
+
+const ScorecardInput = z.object({
+  score: z.coerce.number().int().min(0).max(100),
+  verdict: z.enum(['Advance', 'Hold', 'Decline']),
+  strengths: z.string().trim().min(3, 'Add at least one strength or piece of evidence').max(5000),
+  gaps: z.string().trim().max(5000).optional().default(''),
+  criteria: z.array(z.object({
+    name: z.string().min(1), category: z.enum(['technical', 'communication', 'problem_solving', 'behavioral', 'role_fit']), score: z.coerce.number().min(0).max(100), evidence: z.string().optional()
+  })).optional(),
+  copilotAssisted: z.boolean().optional().default(false),
+  copilotPrompt: z.string().max(2000).optional()
+});
+
+export async function submitScorecard(db, ctx, interviewId, input) {
+  if (ctx.kind !== 'staff') throw forbidden('Only interviewers and the hiring team can submit scorecards.');
+  const d = parse(ScorecardInput, input);
+  const iv = await loadInterview(db, interviewId);
+  if (!canAccessInterview(ctx, iv)) throw forbidden('Only the assigned interviewer or the hiring team can score this interview.');
+  if (iv.status === 'cancelled') throw conflict('This interview was cancelled.');
+  if (iv.status !== 'completed') await completeInterview(db, ctx, interviewId, 'host');
+
+  const sc = await db.one(
+    `INSERT INTO scorecards (tenant_id, interview_id, application_id, job_id, candidate_id, reviewer_user_id, overall_score, recommendation,
+       strengths, areas_to_develop, copilot_assisted, copilot_prompt_text, human_reviewed_by, human_reviewed_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$6,NOW())
+     ON CONFLICT (interview_id, reviewer_user_id) DO UPDATE SET overall_score = EXCLUDED.overall_score, recommendation = EXCLUDED.recommendation,
+       strengths = EXCLUDED.strengths, areas_to_develop = EXCLUDED.areas_to_develop, copilot_assisted = EXCLUDED.copilot_assisted,
+       copilot_prompt_text = EXCLUDED.copilot_prompt_text, submitted_at = NOW()
+     RETURNING id, (xmax = 0) AS inserted`,
+    [ctx.tenantId, interviewId, iv.application_id, iv.job_id, iv.candidate_id, ctx.userId, d.score, VERDICT[d.verdict],
+      d.strengths, d.gaps || null, d.copilotAssisted, d.copilotPrompt || null]
+  );
+  if (d.criteria?.length) {
+    await db.query('DELETE FROM scorecard_criteria_ratings WHERE scorecard_id = $1', [sc.id]);
+    for (const c of d.criteria) {
+      await db.query(
+        `INSERT INTO scorecard_criteria_ratings (tenant_id, scorecard_id, criterion_name, category, rating_score, evidence_note) VALUES ($1,$2,$3,$4,$5,$6)`,
+        [ctx.tenantId, sc.id, c.name, c.category, c.score, c.evidence || null]
+      );
+    }
+  }
+  await db.query(`UPDATE applications SET stage = 'reviewed' WHERE id = $1 AND stage IN ('applied','shortlisted','screening','interview')`, [iv.application_id]);
+  await completeTasksFor(db, ctx, { interviewId, categories: ['overdue_feedback'], note: 'Scorecard submitted' });
+
+  // External experts are paid per completed, scored interview.
+  if (ctx.role === 'external_expert' && sc.inserted) {
+    const exp = await db.one('SELECT id, payout_rate_inr FROM expert_profiles WHERE user_id = $1', [ctx.userId]);
+    if (exp) {
+      const tds = Math.round(exp.payout_rate_inr * 0.1 * 100) / 100;
+      const n = Number(await db.val('SELECT COUNT(*) FROM expert_payouts')) + 2049;
+      await db.query(
+        `INSERT INTO expert_payouts (expert_id, interview_id, invoice_number, amount_inr, tds_inr, net_payable_inr) VALUES ($1,$2,$3,$4,$5,$6)
+         ON CONFLICT (invoice_number) DO NOTHING`,
+        [exp.id, interviewId, `INV-${n}`, exp.payout_rate_inr, tds, exp.payout_rate_inr - tds]
+      );
+    }
+  }
+  await enqueueJob(db, { tenantId: ctx.tenantId, jobType: 'refresh_job_scoreboard', payload: { jobId: iv.job_id }, priority: 6 });
+  await emitEvent(db, ctx.tenantId, {
+    aggregateType: 'scorecard', aggregateId: sc.id, eventName: 'scorecard.submitted',
+    payload: { scorecard_id: sc.id, interview_id: interviewId, candidate_id: iv.candidate_id, job_id: iv.job_id, overall_score: d.score, recommendation: VERDICT[d.verdict], report_url: `${config.baseUrl}/#/reports/${interviewId}` }
+  });
+  const recruiter = await db.one('SELECT u.id, u.email FROM jobs j JOIN users u ON u.id = j.created_by WHERE j.id = $1', [iv.job_id]);
+  await notifyEvent(db, ctx.tenantId, 'scorecard_ready', {
+    users: [recruiter && recruiter.id !== ctx.userId ? recruiter : { id: null }],
+    vars: { subject: `Scorecard ready: ${iv.candidate_name} · ${iv.job_title}`, detail: `${ctx.name} scored ${iv.candidate_name} ${d.score}/100 (${d.verdict}).`, candidate_name: iv.candidate_name, job_title: iv.job_title },
+    entityType: 'report', entityId: interviewId
+  });
+  await audit(db, ctx, {
+    entityType: 'report', entityId: interviewId, action: 'scorecard_submitted',
+    summary: `Submitted post-interview feedback for ${iv.candidate_name} (${d.score}/100 · ${d.verdict})${d.copilotAssisted ? ' with Copilot assist' : ''}`,
+    refs: { candidate_id: iv.candidate_id, job_id: iv.job_id, interview_id: interviewId }
+  });
+  return { scorecardId: sc.id };
+}
+
+export async function draftFeedback(db, ctx, interviewId, input = {}) {
+  const { note } = parse(z.object({ note: z.string().max(2000).optional() }), input);
+  const iv = await loadInterview(db, interviewId);
+  if (ctx.kind !== 'staff' || !canAccessInterview(ctx, iv)) throw forbidden();
+  const questions = await db.many(`SELECT question_text, sample_answer FROM job_round_questions WHERE job_id = $1 AND ($2::uuid IS NULL OR round_id = $2) ORDER BY question_order`, [iv.job_id, iv.round_id]);
+  const transcript = await db.many('SELECT speaker_role, speaker_name, transcript_text FROM interview_transcript_segments WHERE interview_id = $1 ORDER BY sequence_no', [interviewId]);
+  const bookmarks = await db.many('SELECT note FROM interview_bookmarks WHERE interview_id = $1 ORDER BY created_at', [interviewId]);
+  return aiDraftFeedback({
+    candidateName: iv.candidate_name, jobTitle: iv.job_title, mode: MODE_LABEL[iv.interview_mode], questions, transcript, bookmarks, note,
+    db, tenantId: ctx.tenantId, interviewId
+  });
+}

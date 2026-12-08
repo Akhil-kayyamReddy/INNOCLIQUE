@@ -1,0 +1,203 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { startTestServer, stopTestServer, signIn, Client, BASE, runWorker, db, ALL_CONSENTS, DEVICE } from './helpers.js';
+
+before(startTestServer);
+after(stopTestServer);
+
+// 1×1 transparent PNG
+const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+
+/** Opens the room's SSE stream for a client; collects events until closed. */
+function listen(client, interviewId) {
+  const ctrl = new AbortController();
+  const events = [];
+  const waiters = [];
+  const ready = (async () => {
+    const res = await fetch(`${BASE}/api/interviews/${interviewId}/room/events`, {
+      headers: { cookie: [...client.cookies].map(([k, v]) => `${k}=${v}`).join('; ') }, signal: ctrl.signal
+    });
+    assert.equal(res.status, 200);
+    return res.body.getReader();
+  })();
+  (async () => {
+    const reader = await ready;
+    const dec = new TextDecoder();
+    let buf = '';
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let i;
+        while ((i = buf.indexOf('\n\n')) >= 0) {
+          const chunk = buf.slice(0, i);
+          buf = buf.slice(i + 2);
+          const ev = /^event: (.+)$/m.exec(chunk)?.[1];
+          const data = /^data: (.+)$/m.exec(chunk)?.[1];
+          if (ev) {
+            events.push({ event: ev, data: data ? JSON.parse(data) : null });
+            waiters.splice(0).forEach((w) => w());
+          }
+        }
+      }
+    } catch { /* aborted */ }
+  })();
+  return {
+    events,
+    ready,
+    async waitFor(pred, ms = 3000) {
+      const deadline = Date.now() + ms;
+      for (;;) {
+        const hit = events.find(pred);
+        if (hit) return hit;
+        if (Date.now() > deadline) throw new Error(`event not received; got ${JSON.stringify(events.map((e) => e.event))}`);
+        await new Promise((r) => { waiters.push(r); setTimeout(r, 100); });
+      }
+    },
+    close: () => ctrl.abort()
+  };
+}
+
+async function candidateFromInvite(token) {
+  const c = new Client();
+  const hop = await c.get(`/join/${token}`);
+  const id = hop.headers.get('location').split('/').pop();
+  return { c, id };
+}
+
+test('human interview room: OTP, consent, live events, whiteboard, scorecard and report', async () => {
+  const { c: maya, id } = await candidateFromInvite('dev-invite-maya-chen');
+
+  // Lobby
+  const lobby = (await maya.get(`/api/interviews/${id}/room`)).body;
+  assert.equal(lobby.joined, false);
+  assert.equal(lobby.lobby.needsOtp, true);
+  assert.ok(lobby.lobby.requiredConsents.includes('data_processing_dpdp'));
+
+  const noCode = await maya.post(`/api/interviews/${id}/room/join`, { consents: ALL_CONSENTS, device: DEVICE });
+  assert.equal(noCode.status, 400);
+  assert.match(noCode.body.error, /code/i);
+
+  const otp = await maya.post(`/api/interviews/${id}/room/otp`);
+  assert.equal(otp.status, 200);
+  assert.match(otp.body.devCode, /^\d{6}$/);
+  const wrong = otp.body.devCode === '000000' ? '111111' : '000000';
+  assert.equal((await maya.post(`/api/interviews/${id}/room/join`, { code: wrong, consents: ALL_CONSENTS, device: DEVICE })).status, 400);
+
+  const noConsent = await maya.post(`/api/interviews/${id}/room/join`, {
+    code: otp.body.devCode, consents: { ...ALL_CONSENTS, data_processing_dpdp: false }, device: DEVICE
+  });
+  assert.equal(noConsent.status, 400);
+  assert.match(noConsent.body.error, /consent/i);
+
+  const joined = await maya.post(`/api/interviews/${id}/room/join`, { consents: ALL_CONSENTS, device: DEVICE });
+  assert.equal(joined.status, 200, JSON.stringify(joined.body));
+  assert.equal(joined.body.joined, true);
+  assert.equal(joined.body.antiSpoof?.simulated, true, 'anti-spoof is clearly labelled as simulated');
+
+  // Host joins
+  const hostId = joined.body.interview.interviewerUserId;
+  const { body: dir } = await new Client().get('/api/auth/me');
+  const hostName = dir.dev.users.find((u) => u.id === hostId).name;
+  const host = await signIn(hostName);
+  const hostRoom = (await host.post(`/api/interviews/${id}/room/join`, { device: DEVICE })).body;
+  assert.equal(hostRoom.me.role, 'host');
+  assert.equal(hostRoom.candidate.name, 'Maya Chen');
+
+  // Live events reach the other side
+  const stream = listen(host, id);
+  await stream.ready;
+  await stream.waitFor((e) => e.event === 'presence');
+  const line = 'I would shard the table by tenant and use a GSI for lookups.';
+  assert.equal((await maya.post(`/api/interviews/${id}/room/transcript`, { text: line })).status, 200);
+  const t = await stream.waitFor((e) => e.event === 'transcript');
+  assert.equal(t.data.text ?? t.data.segment?.text, line);
+
+  const stroke = { color: '#2563eb', width: 3, points: [[10, 10], [40, 60], [90, 80]] };
+  assert.equal((await maya.post(`/api/interviews/${id}/room/whiteboard/stroke`, { stroke })).status, 200);
+  await stream.waitFor((e) => e.event === 'wb_stroke');
+  assert.equal((await host.get(`/api/interviews/${id}/room`)).body.whiteboard.strokes.length, 1);
+
+  // Staff-only tools
+  assert.equal((await maya.post(`/api/interviews/${id}/room/bookmarks`, { note: 'x' })).status, 403);
+  const bm = await host.post(`/api/interviews/${id}/room/bookmarks`, { note: 'Strong partitioning answer' });
+  assert.equal(bm.status, 200);
+  const snap = await host.post(`/api/interviews/${id}/room/whiteboard/snapshot`, { png: PNG });
+  assert.equal(snap.status, 200, JSON.stringify(snap.body));
+  const img = await host.get(`/api/media/${snap.body.mediaId}`);
+  assert.equal(img.status, 200);
+  assert.match(img.headers.get('content-type'), /image\/png/);
+  assert.equal((await maya.get(`/api/media/${snap.body.mediaId}`)).status, 403, 'candidates cannot fetch evidence');
+
+  // End and feedback
+  const end = await host.post(`/api/interviews/${id}/room/end`);
+  assert.equal(end.body.ended, true);
+  await stream.waitFor((e) => e.event === 'ended');
+  stream.close();
+  assert.ok((await maya.post(`/api/interviews/${id}/room/transcript`, { text: 'late' })).status >= 400);
+
+  assert.equal((await maya.post(`/api/interviews/${id}/room/feedback`, { experienceRating: 5, audioVideoRating: 4, comments: 'Smooth' })).status, 200);
+
+  const draft = await host.post(`/api/interviews/${id}/draft-feedback`, { note: 'good on partitioning, weak on cost' });
+  assert.equal(draft.status, 200);
+  assert.ok(draft.body.score >= 0 && draft.body.score <= 100);
+  assert.ok(['Advance', 'Hold', 'Decline'].includes(draft.body.verdict));
+
+  const sc = await host.post(`/api/interviews/${id}/scorecard`, {
+    score: 84, verdict: 'Advance', strengths: 'Clear partitioning strategy; good trade-off reasoning', gaps: 'Cost modelling', copilotAssisted: true
+  });
+  assert.equal(sc.status, 200, JSON.stringify(sc.body));
+  await runWorker();
+
+  const recruiter = await signIn('Jordan Lee');
+  const rep = (await recruiter.get(`/api/reports/${id}`)).body;
+  assert.equal(rep.scorecards.length, 1);
+  assert.equal(rep.scorecards[0].score, 84);
+  assert.ok(rep.transcript.some((s) => s.text === line));
+  assert.ok(rep.bookmarks.some((b) => b.note === 'Strong partitioning answer'));
+  assert.deepEqual(rep.consents.map((x) => x.type).sort(), ['ai_face_anti_spoof', 'data_processing_dpdp', 'recording_transcription']);
+  assert.ok(rep.consents.every((x) => x.policy === 'dpdp-2026.1' && x.granted));
+  assert.equal(rep.candidateFeedback.experience, 5);
+  assert.ok(rep.media.some((m) => m.id === snap.body.mediaId));
+
+  const txt = await recruiter.get(`/api/reports/${id}/export.txt`);
+  assert.equal(txt.status, 200);
+  assert.match(txt.body, /Maya Chen/);
+
+  // The consent ledger cannot be rewritten after the fact.
+  const tenantId = (await recruiter.get('/api/auth/me')).body.tenant.id;
+  await assert.rejects(
+    db().withTx({ tenantId }, (tx) => tx.query('UPDATE consent_records SET granted = false WHERE interview_id = $1', [id])),
+    (err) => ['P0001', '42501'].includes(err.code)
+  );
+});
+
+test('AI interviewer runs the round and produces an AI report', async () => {
+  const { c: rohan, id } = await candidateFromInvite('dev-invite-rohan');
+  const otp = (await rohan.post(`/api/interviews/${id}/room/otp`)).body;
+  const joined = await rohan.post(`/api/interviews/${id}/room/join`, { code: otp.devCode, consents: ALL_CONSENTS, device: DEVICE });
+  assert.equal(joined.status, 200, JSON.stringify(joined.body));
+  assert.notEqual(joined.body.interview.modeCode, 'human_video');
+
+  let turn = (await rohan.post(`/api/interviews/${id}/room/ai-turn`, {})).body;
+  assert.ok(turn.say, 'the AI opens the interview');
+  assert.equal(turn.engine, 'rules', 'no API key in tests, so the rules engine runs');
+  let guard = 0;
+  while (!turn.done && guard++ < 30) {
+    const r = await rohan.post(`/api/interviews/${id}/room/ai-turn`, {
+      answer: 'I would design it with idempotent consumers, a dead-letter queue and per-tenant partitions, and measure p99 latency.'
+    });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    turn = r.body;
+  }
+  assert.equal(turn.done, true, 'the interview finishes');
+  assert.equal((await rohan.get(`/api/interviews/${id}/room`)).body.ended, true);
+
+  await runWorker();
+  const rep = (await (await signIn('Jordan Lee')).get(`/api/reports/${id}`)).body;
+  assert.ok(rep.aiReport, 'AI report generated by the worker');
+  assert.ok(rep.aiReport.score >= 0 && rep.aiReport.score <= 100);
+  assert.ok(rep.aiReport.summary.length > 10);
+  assert.ok(rep.transcript.filter((s) => s.role === 'ai_agent').length >= 2);
+});

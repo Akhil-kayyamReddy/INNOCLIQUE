@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Innoclique · AI Interview Platform</title>
+<meta name="description" content="Innoclique AI-enabled interview platform: jobs, AI voice and human interviews, evidence reports.">
+<link rel="icon" href="/logo.png">
+<link rel="stylesheet" href="/styles.css">
+<link rel="stylesheet" href="/app.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<div id="authScreen" hidden></div>
+
+<div class="app" id="appShell" hidden>
+  <aside class="sidebar" id="sidebar"></aside>
+  <div class="main">
+    <header class="topbar">
+      <div class="topbar-left">
+        <button type="button" class="menu-btn" id="menuToggle" aria-label="Toggle menu">☰</button>
+        <div class="crumb">Innoclique <span>/</span> <b id="crumb">Overview</b></div>
+      </div>
+      <div class="topbar-right">
+        <button type="button" class="top-pill-btn" id="alertsTopBtn">🔔 Alerts <span class="alert-dot" id="alertUnreadBadge" hidden>0</span></button>
+        <button type="button" class="copilot-trigger" id="copilotToggleBtn" aria-expanded="false" aria-controls="copilotPanel">✦ Copilot · Voice & Chat <kbd>⌘K</kbd></button>
+      </div>
+    </header>
+    <main class="content" id="content"><div class="loading"><span class="spinner"></span> Loading…</div></main>
+  </div>
+</div>
+
+<aside class="copilot-panel" id="copilotPanel" aria-label="Innoclique Action Copilot">
+  <div class="cp-head">
+    <div class="cp-title">
+      <span class="cp-dot"></span>
+      <div>
+        <b style="display:block;font-size:.9rem">Innoclique Copilot</b>
+        <small style="font-size:.72rem;color:var(--muted)">Chat or speak — it acts with your permissions</small>
+      </div>
+    </div>
+    <button type="button" class="btn btn-sm" id="closeCopilotBtn" aria-label="Close Copilot">×</button>
+  </div>
+  <div class="cp-body" id="copilotBody"></div>
+  <div class="cp-foot">
+    <div class="cp-voice-bar" id="voiceStatusBar">
+      <span>● Listening… speak your command</span>
+      <button type="button" class="btn btn-sm" id="stopVoiceBtn">Stop</button>
+    </div>
+    <form class="cp-input-row" id="copilotForm">
+      <button type="button" class="mic-btn" id="voiceMicBtn" title="Speak a command">🎙</button>
+      <input type="text" id="copilotInput" class="input" placeholder="Tell Copilot what to do…" autocomplete="off" maxlength="2000">
+      <button type="submit" class="btn btn-primary">Run</button>
+    </form>
+  </div>
+</aside>
+
+<div class="modal-backdrop" id="modalBackdrop" role="dialog" aria-modal="true">
+  <div class="modal" id="modalBox"></div>
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

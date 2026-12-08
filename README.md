@@ -1,0 +1,430 @@
+# Innoclique — AI-enabled interview platform
+
+A working, multi-tenant build of the Innoclique prototype. The clickable
+single-file prototype has been turned into:
+
+- a **Node.js API** (Express 5) on the supplied **PostgreSQL 16** schema, with
+  row-level security enforced for every request;
+- a **web app** that keeps the prototype's look and screens but reads and
+  writes real data;
+- a **background worker** (notifications, AI reports, scoreboards, signed ATS
+  webhooks, DPDP retention);
+- **integrations** with Claude, VideoSDK, Amazon SES, Twilio, S3 and Google
+  Calendar. Each one has a local fallback, so the app runs end to end with no
+  API keys at all.
+
+The supplied schema is `db/migrations/001_initial_schema.sql`, kept byte-for-byte
+as supplied. Everything the app needed on top of it lives in `002` and `003`
+(see [Database](#database)).
+
+---
+
+## Quick start
+
+You need **Node.js 20+** (22 recommended) and **PostgreSQL 16** with the
+`pgvector` extension, or Docker.
+
+### Option A — Docker Compose
+
+```bash
+docker compose up --build
+docker compose run --rm migrate node scripts/seed.js   # demo data (dev only)
+```
+
+Open http://localhost:3000. Compose starts Postgres with pgvector, runs the
+migrations once, then starts the web app and a separate worker.
+
+### Option B — local PostgreSQL
+
+```bash
+npm install
+sudo -u postgres bash scripts/setup-local-db.sh   # roles, databases, extensions (once)
+cp .env.example .env                               # optional: add API keys
+npm run db:reset                                   # migrate + seed demo data
+npm start                                          # http://localhost:3000
+```
+
+`setup-local-db.sh` creates two databases:
+
+- `innoclique`, used by the app;
+- `innoclique_test`, used by the tests.
+
+It also creates two roles:
+
+- `innoclique_owner` owns the schema and runs migrations.
+- `innoclique_app` is the role the API connects as. It is `NOBYPASSRLS`.
+
+In development, background jobs run inside the web process. In production,
+run `npm run worker` as its own process; see the
+[Production checklist](#production-checklist).
+
+### Signing in (development)
+
+The sign-in page shows a **one-click "sign in as"** card for every seeded
+person. You can also use email + OTP: the code appears on screen while
+`DEV_SHOW_OTP` is on.
+
+| Person | Role | Organization |
+|---|---|---|
+| Jordan Lee, Priya Shah | Recruiter | Northstar Tech India |
+| Isha Rao | Organization admin | Northstar Tech India |
+| Avery Brooks | Internal interviewer | Northstar Tech India |
+| Alex Morgan | External expert (onboarding) | Northstar Tech India |
+| Sam Iyer | Organization admin | Meridian FinServe (second tenant) |
+| Morgan Hale | Platform admin | — |
+| Aarav, Anika, Kabir, Maya, Rohan, Neha | Candidates | Northstar |
+
+Other seeded credentials:
+
+- **Candidate invite link:** http://localhost:3000/join/dev-invite-maya-chen
+  (signs you in as Maya and opens her interview lobby).
+- **ATS API key:** `ik_dev_northstar_0123456789abcdef`
+
+Neither the dev sign-in nor the on-screen OTP exists in production
+(`NODE_ENV=production` forces both off).
+
+---
+
+## What works
+
+| Area | What you can do |
+|---|---|
+| **Overview** | KPIs, upcoming interviews, pipeline and open tasks per role. Platform admins get a cross-tenant view. |
+| **Jobs** | Create jobs with interview rounds (Human video / AI voice / AI avatar). Preview and generate questions. Change the job's status. Move applicants between stages. See the per-job scoreboard and timeline. |
+| **Candidates** | Add a candidate (resume scored against the job's must-have skills). Import a CSV, with duplicate and invalid-row reporting. Message a candidate (email/SMS/WhatsApp). View the full timeline. |
+| **Interviews** | Schedule, reschedule, cancel and resend invites. Overlaps are refused for both the interviewer and the candidate, including under concurrent requests (enforced by a database exclusion constraint). Candidates can ask for a new time. |
+| **Interview room** | Lobby: device check, email OTP, recorded consents (DPDP policy `dpdp-2026.1`), simulated liveness check. Stage: camera tiles, live captions (browser speech recognition), shared whiteboard with snapshots, shared notes, bookmarks, presence and an end call. **AI rounds**: the AI interviewer asks questions and follow-ups by voice; the candidate answers by voice or text. |
+| **Feedback & reports** | AI-drafted scorecard (editable, voice dictation), scorecard submission, candidate experience rating. Report with AI summary, transcript, bookmarks, consents, evidence images, ranking and a text export. |
+| **Work queue** | Shared tasks (reschedule requests, failed invites, overdue feedback, ATS conflicts). Atomic claim: if two people click at once, exactly one wins. Handoff with notes, complete, full history. |
+| **Copilot** (⌘K) | Natural-language or voice commands that act on real data: create a job, add a candidate, schedule, claim/hand off/complete tasks, add availability, open a room, send a message, submit feedback, navigate. |
+| **Alerts & comms** | In-app alerts, per-trigger channel rules, delivery log. |
+| **History** | Tenant audit log with user/module filters and CSV export. |
+| **Settings** | Team invites and roles; ATS API keys (shown once, stored hashed); signed webhooks with a test button; compliance (retention, consents, voice profile); billing (plan, credit ledger, invoices). |
+| **Interviewers / experts** | Weekly availability, Google Calendar connect, expert onboarding (profile → KYC → bank → availability → verification), earnings. |
+| **Platform admin** | Provision organizations, suspend/activate, edit plans and credits, manage AI voice profiles, view usage and cost, review experts. |
+| **ATS API** | `POST /api/v1/ats/candidates`, `POST /api/v1/ats/interviews/schedule` (idempotent), `GET /api/v1/ats/interviews/:id`, `GET /api/v1/ats/reports/:interviewId`. |
+
+---
+
+## Configuration and integrations
+
+All settings are environment variables; `.env.example` documents each one. The
+app reads `.env` from the project root if one exists.
+
+| Integration | Set | Without it |
+|---|---|---|
+| **Claude** (questions, resume match, AI interviewer, feedback drafts, reports, Copilot) | `ANTHROPIC_API_KEY` (model: `AI_MODEL`, default `claude-opus-5-5`) | Deterministic rules engine. Every AI feature still works, more simply. |
+| **VideoSDK** (rooms, recording) | `VIDEOSDK_API_KEY`, `VIDEOSDK_SECRET` | In-browser room: local camera, shared live events over SSE. No remote video between people. |
+| **Email** (Amazon SES) | `SES_FROM_EMAIL`, AWS credentials, `AWS_REGION` | Dev outbox: messages print to the server console and appear in the delivery log as "not sent". |
+| **SMS / WhatsApp** (Twilio) | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_SMS_FROM`, `TWILIO_WHATSAPP_FROM` | Dev outbox. |
+| **Object storage** (S3, SSE-KMS) | `S3_BUCKET`, optional `S3_KMS_KEY_ID` | `./storage` on local disk. |
+| **Google Calendar** (interviewers connect read-only free/busy; scheduling warns on busy slots) | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Availability page says sync is not configured. Weekly availability windows still produce warnings. |
+| **Razorpay** | `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` | Billing shows plans, ledger and invoices; there is no checkout either way (see limitations). |
+
+**Claude requests** (`src/services/ai.js`, `src/services/copilot.js`):
+
+- Output is constrained with JSON-schema structured outputs. Copilot uses
+  strict tool definitions.
+- Requests run at `effort: 'low'` to keep in-call latency down.
+- Every request sets `fallbacks: 'default'` (beta
+  `server-side-fallback-2026-07-01`). If the primary model declines, the API
+  retries on a fallback model server-side.
+- Token usage and estimated cost go to `ai_provider_usage_logs` and appear on
+  the platform usage page.
+- If a call fails or is refused, the feature falls back to the rules engine
+  instead of erroring.
+
+---
+
+## Architecture
+
+```
+src/
+  server.js        HTTP server: security headers (CSP), sessions, routes, static web app
+  config.js        all configuration (env + .env)
+  db.js            pg pool; withTx(ctx, fn) runs each request in a tenant-scoped transaction
+  auth.js          email OTP, sessions (signed cookie), org switching, candidate invite links, dev login
+  routes.js        REST API used by the web app (role checks per route)
+  ats.js           public ATS API (API-key auth, scopes, rate limit) + dev webhook sink
+  worker.js        background jobs, transactional outbox, overdue-feedback sweep, retention
+  services/        domain logic: jobs, candidates, interviews, room, queue, reports, settings,
+                   experts, platform, copilot, ai (Claude), notify/providers (SES/Twilio),
+                   webhooks, videosdk, storage (S3/local), realtime (SSE), scoreboard, events
+public/            web app (ES modules, no build step): app.js router, js/views/*, js/room.js, js/copilot.js
+db/migrations/     001 supplied schema · 002 app role + RLS hardening · 003 runtime columns
+scripts/           migrate.js, seed.js, setup-local-db.sh
+test/              node:test API suite (runs against innoclique_test)
+```
+
+### Tenancy and security
+
+- **Every API request runs in its own transaction.** The transaction sets
+  `app.tenant_id` and `app.user_id`. The RLS policies (supplied in 001,
+  extended in 002) read those settings.
+- **The API connects as `innoclique_app`.** That role does not own the tables
+  and cannot bypass RLS. A missing `WHERE tenant_id = …` therefore still cannot
+  leak data. The tests check this at the SQL level.
+- **Roles** are enforced per route and again inside services:
+  - recruiter
+  - org admin
+  - internal interviewer
+  - external expert
+  - candidate
+  - platform admin
+  - ATS key, which has scopes
+- **Sessions:** HTTP-only, SameSite=Lax cookie holding a signed JWT.
+  - Staff sign in with a 6-digit email OTP. Codes are hashed, expire, have an
+    attempt limit and are rate-limited.
+  - Candidates arrive through a per-interview invite link. The token is
+    stored hashed, plus an AES-GCM copy so the same link can be resent.
+  - Joining the room requires a second, emailed OTP.
+- **Content-Security-Policy:**
+  - no inline scripts;
+  - `frame-ancestors 'none'`;
+  - scripts only from self and the VideoSDK CDN.
+- **Data protection:**
+  - Consents, the audit log and the credit ledger are append-only, enforced by
+    a trigger.
+  - Webhook secrets, calendar tokens and bank details are encrypted with
+    `APP_ENCRYPTION_KEY`.
+  - API keys are stored as SHA-256 hashes.
+- **Webhooks** are signed:
+  `X-Innoclique-Signature: t=<unix>,v1=<hex HMAC-SHA256 of "t.body">`.
+  - In production, targets must be HTTPS and must resolve to a public address
+    (SSRF guard).
+  - Failed deliveries are retried with backoff and dead-lettered after 6
+    attempts.
+
+### Background work
+
+Services never call email, SMS or webhook providers inside a request. They
+write to `background_jobs` or `outbox_events` in the same transaction as the
+change. The worker then:
+
+- claims jobs with `FOR UPDATE SKIP LOCKED`, so you can run several workers;
+- retries with backoff;
+- publishes outbox events to subscribed webhooks.
+
+Job types:
+
+- `send_notification`
+- `generate_ai_report`
+- `refresh_job_scoreboard`
+- `deliver_ats_webhook`
+- `dpdp_retention_sweep`
+
+### Interview room realtime
+
+Room events (captions, presence, whiteboard strokes, notes, end of call) go
+over **Server-Sent Events** from the web process. Video goes over VideoSDK when
+configured. SSE subscribers are held in memory; see the limitations.
+
+---
+
+## ATS API and webhooks
+
+```bash
+curl -X POST http://localhost:3000/api/v1/ats/candidates \
+  -H "Authorization: Bearer ik_dev_northstar_0123456789abcdef" -H "Content-Type: application/json" \
+  -d '{"name":"Farah Khan","email":"farah@example.in","job_title":"Senior Full-Stack Engineer","resume_text":"6 yrs Node.js, AWS"}'
+```
+
+```bash
+curl -X POST http://localhost:3000/api/v1/ats/interviews/schedule \
+  -H "Authorization: Bearer ik_dev_northstar_0123456789abcdef" -H "Content-Type: application/json" \
+  -H "Idempotency-Key: greenhouse-evt-42" \
+  -d '{"candidate_id":"<id from above>","date":"2027-01-15","time":"11:00","mode":"ai_voice"}'
+```
+
+**Keys and scopes.** Admins create keys in **Settings → ATS**. Each key has
+scopes:
+
+- `candidates:write`
+- `interviews:write`
+- `interviews:read`
+- `reports:read`
+
+**Scheduling conflicts.** A clash on the schedule endpoint returns `409`. It
+also creates a work-queue task so a recruiter can resolve it.
+
+**Webhook events:**
+
+- `interview.scheduled`
+- `interview.rescheduled`
+- `interview.cancelled`
+- `interview.completed`
+- `scorecard.submitted`
+- `candidate.created`
+
+**Verifying a delivery** (Node):
+
+```js
+const [t, v1] = header.split(',').map((p) => p.split('=')[1]);
+const ok = crypto.createHmac('sha256', secret).update(`${t}.${rawBody}`).digest('hex') === v1
+  && Math.abs(Date.now() / 1000 - Number(t)) < 300;
+```
+
+---
+
+## Tests
+
+```bash
+npm test
+```
+
+There are 39 API tests. They reset and seed `innoclique_test`, start the server
+on port 3999 and run the worker synchronously. No external services are called:
+AI uses the rules engine, and messages go to the dev outbox. Override the
+connection with `TEST_DATABASE_URL` / `TEST_MIGRATION_DATABASE_URL`.
+
+What the tests cover:
+
+- **Auth:**
+  - OTP sign-in; wrong or reused codes rejected;
+  - account-existence privacy;
+  - logout;
+  - invite links;
+  - role checks;
+  - security headers.
+- **Tenant isolation:**
+  - the app role cannot bypass RLS;
+  - no context means no rows;
+  - cross-tenant read/update/insert blocked in SQL;
+  - cross-tenant ids return 404 through the API.
+- **Scheduling:**
+  - interviewer and candidate double-booking → 409;
+  - concurrent bookings, where exactly one wins;
+  - the exclusion constraint itself;
+  - reschedule, cancel (frees the slot, kills the invite link), past dates;
+  - notifications queued.
+- **Work queue:**
+  - concurrent claims, where exactly one wins;
+  - owner-only actions;
+  - handoff alerts;
+  - candidate reschedule requests.
+- **Candidate import:** CSV import with duplicates, existing candidates and
+  invalid rows; re-import is a no-op.
+- **ATS API:**
+  - missing, unknown and revoked keys;
+  - scopes;
+  - duplicates;
+  - cross-tenant access;
+  - idempotent scheduling;
+  - conflicts land in the queue.
+- **Webhooks:**
+  - signatures: valid, tampered, stale, wrong secret;
+  - signed delivery to a real HTTP receiver;
+  - retries.
+- **Interview room:**
+  - OTP and consent gates;
+  - live SSE events between candidate and host;
+  - whiteboard; staff-only bookmarks and evidence;
+  - end of call, candidate feedback, AI draft, scorecard, report and export;
+  - the consent ledger is immutable;
+  - a full AI-interviewer round followed by the AI report.
+
+The web app was also driven end to end in a headless browser. Every screen was
+covered for every role (recruiter, admin, interviewer, expert, platform admin,
+candidate):
+
+- the hiring flows;
+- a two-person room (captions, whiteboard sync, snapshot);
+- an AI round;
+- feedback and reports;
+- the admin, settings, availability, onboarding and platform screens.
+
+There were no console errors.
+
+---
+
+## Production checklist
+
+1. **Environment and secrets:**
+   - `NODE_ENV=production`. This disables dev sign-in and the on-screen OTP,
+     and the app refuses to start without the next two settings.
+   - `JWT_SECRET` and `APP_ENCRYPTION_KEY` set to long random values
+     (`openssl rand -base64 48`).
+   - Back up `APP_ENCRYPTION_KEY`: losing it makes encrypted fields unreadable.
+2. **Database:**
+   - Create `innoclique_app` with a strong password, using your own tooling
+     or `setup-local-db.sh` with `OWNER_PW`/`APP_PW`.
+   - Point `DATABASE_URL` at that role, and `MIGRATION_DATABASE_URL` at the
+     owner.
+   - Run `npm run db:migrate` on deploy. **Never run the seed.**
+3. **Processes:** run the worker separately (`npm run worker`) and keep
+   `WORKER_INLINE` off.
+4. **Network:**
+   - Serve over HTTPS behind a proxy, and set `TRUST_PROXY`.
+   - Set `APP_BASE_URL` to the public URL. It is used in invite links and
+     OAuth redirects.
+5. **Email:**
+   - Verify the SES sender domain, and move SES out of sandbox mode.
+   - Configure bounce/complaint handling (see limitations).
+6. **Ops:** use S3 with SSE-KMS for media, set up database backups, and set log
+   retention.
+
+---
+
+## Known limitations and things to verify
+
+These are stated plainly so nothing is mistaken for finished.
+
+- **VideoSDK client: written against VideoSDK's documented JS API but not run
+  against a live VideoSDK account.** Room creation (server) and the browser
+  join (`VideoSDK.config` → `initMeeting` → `join`) need a real
+  key/secret to verify. Check the SDK version in `VIDEOSDK_JS_URL` against
+  your account. Cloud recording (start/stop and fetching the file into
+  storage) is not implemented. Evidence is the transcript, bookmarks and
+  whiteboard snapshots.
+- **AI interviewer voice** uses the browser's speech synthesis and speech
+  recognition (best in Chrome or Edge). The VideoSDK AI-agent voices in the
+  voice-profile list are configuration only. No streaming voice agent is wired
+  up.
+- **Anti-spoof / liveness is simulated.** Scores are labelled "simulated"
+  everywhere they appear. Plug a real provider into `joinRoom` in
+  `src/services/room.js` (the "Liveness / anti-spoof" block).
+- **SES, Twilio, S3 and Google Calendar adapters are implemented but untested
+  against live accounts.** Without credentials the dev fallbacks are used, and
+  those are tested.
+- **SES bounce/complaint webhooks (SNS) are not wired.** Bounces from the seed
+  are demo data.
+- **Razorpay checkout is not implemented.** The billing page reads plans,
+  credits and invoices from the database. Top-ups and subscription changes
+  need a payment flow.
+- **Semantic search / RAG over resumes is not implemented.** The schema's
+  pgvector columns are unused. Resume matching is skill-based, using Claude
+  when configured.
+- **Realtime is single-instance.** SSE subscribers live in the web process's
+  memory. With more than one web instance, use sticky sessions per interview,
+  or swap `services/realtime.js` for Postgres `LISTEN/NOTIFY` or Redis pub/sub.
+- **Live captions and dictation** depend on the browser's Web Speech API. It
+  is not available in Firefox, and Chrome sends the audio to Google for
+  recognition.
+- **The Docker image** was built and run locally: the database initialized,
+  migrations ran, the seed loaded, and the app and worker started healthy. In
+  that sandbox the image's `npm ci` step could not reach the npm registry, so
+  it was verified with pre-installed dependencies.
+
+---
+
+## Database
+
+- **001_initial_schema.sql** — the supplied schema, unchanged.
+- **002_app_role_rls_and_hardening.sql** adds:
+  - the non-owner `innoclique_app` role, so RLS is actually enforced;
+  - RLS on the tenant tables that 001 left uncovered, plus rules for
+    platform-wide rows (shared plans, experts, voices);
+  - `updated_at` triggers (001 defines the function but never attaches it);
+  - append-only triggers on consents, audit log and credit ledger, with an
+    explicit opt-in for DPDP erasure;
+  - a `dev_outbox` notification provider.
+- **003_runtime_state.sql** adds:
+  - the AI interviewer's conversation cursor (`interviews.ai_agent_state_json`);
+  - an index for the overdue-feedback sweep;
+  - the encrypted copy of candidate invite tokens.
+
+Useful commands:
+
+- `npm run db:migrate` applies pending migrations. Applied files are
+  checksummed.
+- `npm run db:reset` wipes and re-seeds the database (refused in production).

@@ -1,0 +1,114 @@
+// Notification pipeline: rules → templates → notification_deliveries → provider.
+// Deliveries are queued and sent by the worker (send_notification), except OTPs,
+// which are sent inline so the code is never persisted in plaintext.
+import { config } from '../config.js';
+import { HttpError } from '../lib/util.js';
+import { createAlert, enqueueJob } from './events.js';
+import { providerFor, sendViaProvider } from './providers.js';
+
+const fill = (tpl, vars) => (tpl == null ? null : String(tpl).replace(/\{\{(\w+)\}\}/g, (_, k) => (vars[k] ?? '')));
+
+export async function renderTemplate(db, tenantId, trigger, channel, vars) {
+  const t = await db.one(
+    `SELECT subject_template, body_template FROM notification_templates
+     WHERE trigger_event = $1 AND channel = $2 AND is_active AND (tenant_id = $3 OR tenant_id IS NULL)
+     ORDER BY tenant_id NULLS LAST, version DESC LIMIT 1`,
+    [trigger, channel, tenantId]
+  );
+  return {
+    subject: fill(t?.subject_template, vars) || vars.subject || null,
+    body: fill(t?.body_template, vars) || vars.detail || vars.subject || ''
+  };
+}
+
+/** Creates a queued delivery and a send job. Returns the delivery row. */
+export async function queueDelivery(db, tenantId, { trigger, channel, to, subject, body, entityType = null, entityId = null, idempotencyKey = null, runAfter = null }) {
+  const provider = providerFor(channel);
+  const d = await db.one(
+    `INSERT INTO notification_deliveries
+       (tenant_id, trigger_event, channel, provider, recipient_address, entity_type, entity_id, subject, body, idempotency_key)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+     ON CONFLICT (idempotency_key) DO NOTHING
+     RETURNING *`,
+    [tenantId, trigger, channel, provider, to, entityType, entityId, subject, body, idempotencyKey]
+  );
+  if (d) {
+    await enqueueJob(db, { tenantId, jobType: 'send_notification', payload: { deliveryId: d.id }, priority: 2, runAfter });
+  }
+  return d;
+}
+
+/**
+ * Fans a hiring event out to a candidate and/or staff users according to the
+ * tenant's notification_rules (email / sms / whatsapp / in-app toggles).
+ */
+export async function notifyEvent(db, tenantId, trigger, { candidate = null, users = [], vars = {}, entityType = null, entityId = null, severity = 'info', dedupeKey = null, runAfter = null }) {
+  const rule = (await db.one('SELECT * FROM notification_rules WHERE tenant_id = $1 AND trigger_event = $2', [tenantId, trigger])) ||
+    { email_enabled: true, sms_enabled: false, whatsapp_enabled: false, in_app_enabled: true };
+  const created = [];
+  const key = (suffix) => (dedupeKey ? `${dedupeKey}:${suffix}` : null);
+
+  if (candidate) {
+    const channels = [
+      ['email', rule.email_enabled, candidate.email],
+      ['sms', rule.sms_enabled, candidate.phone_e164 || candidate.phone],
+      ['whatsapp', rule.whatsapp_enabled, candidate.phone_e164 || candidate.phone]
+    ];
+    for (const [channel, on, to] of channels) {
+      if (!on || !to) continue;
+      const { subject, body } = await renderTemplate(db, tenantId, trigger, channel, vars);
+      const d = await queueDelivery(db, tenantId, { trigger, channel, to, subject, body, entityType, entityId, idempotencyKey: key(`${channel}:${to}`), runAfter });
+      if (d) created.push(d);
+    }
+  }
+
+  for (const u of users) {
+    if (rule.in_app_enabled && u.inApp !== false) {
+      await createAlert(db, tenantId, { recipientUserId: u.id || null, severity, title: vars.subject || trigger, detail: vars.detail || '', entityType, entityId });
+    }
+    if (rule.email_enabled && u.email) {
+      const { subject, body } = await renderTemplate(db, tenantId, trigger, 'email', vars);
+      const d = await queueDelivery(db, tenantId, { trigger, channel: 'email', to: u.email, subject, body, entityType, entityId, idempotencyKey: key(`email:${u.email}`), runAfter });
+      if (d) created.push(d);
+    }
+  }
+  return created;
+}
+
+/** Sends a one-time code immediately. The stored delivery body is redacted. */
+export async function sendOtpNow(db, tenantId, { channel = 'email', to, code, entityType = null, entityId = null }) {
+  const { subject, body } = await renderTemplate(db, tenantId, 'otp', channel, { code });
+  const provider = providerFor(channel);
+  // Staff login OTPs have no tenant; deliveries require one, so only tenant OTPs are logged.
+  const d = tenantId
+    ? await db.one(
+      `INSERT INTO notification_deliveries (tenant_id, trigger_event, channel, provider, recipient_address, entity_type, entity_id, subject, body)
+       VALUES ($1,'otp',$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+      [tenantId, channel, provider, to, entityType, entityId, subject, body.replace(code, '••••••')]
+    )
+    : null;
+  try {
+    const r = await sendViaProvider({ provider, channel, to, subject, body });
+    if (d) await db.query(`UPDATE notification_deliveries SET status='sent', sent_at=NOW(), provider_message_id=$2 WHERE id=$1`, [d.id, r.providerMessageId]);
+  } catch (err) {
+    if (d) await db.query(`UPDATE notification_deliveries SET status='failed', error_detail=$2 WHERE id=$1`, [d.id, String(err.message).slice(0, 500)]);
+    throw new HttpError(502, `Could not send the verification code (${err.message}).`);
+  }
+  return { provider, devCode: config.devShowOtp ? code : undefined };
+}
+
+/** Called by the worker for send_notification jobs. */
+export async function dispatchQueuedDelivery(db, deliveryId) {
+  const d = await db.one('SELECT * FROM notification_deliveries WHERE id = $1', [deliveryId]);
+  if (!d || d.status !== 'queued') return;
+  try {
+    const r = await sendViaProvider({ provider: d.provider, channel: d.channel, to: d.recipient_address, subject: d.subject, body: d.body });
+    await db.query(
+      `UPDATE notification_deliveries SET status=$2, provider_message_id=$3, sent_at=NOW() WHERE id=$1`,
+      [d.id, r.status, r.providerMessageId || null]
+    );
+  } catch (err) {
+    await db.query(`UPDATE notification_deliveries SET status='failed', error_detail=$2 WHERE id=$1`, [d.id, String(err.message).slice(0, 500)]);
+    throw err;
+  }
+}
