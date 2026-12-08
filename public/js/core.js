@@ -112,9 +112,14 @@ export function bindForm(form, handler) {
 /** Runs an async click action with a busy state on the button. */
 export async function busy(btn, fn) {
   if (btn.disabled) return;
-  const label = btn.textContent;
+  // Plain-text buttons get their label back (handlers may show "Sending…" meanwhile).
+  // Buttons with markup inside (e.g. a live counter) manage their own content.
+  const label = btn.children.length ? null : btn.textContent;
   btn.disabled = true;
-  try { return await fn(); } catch (err) { fail(err); } finally { if (btn.isConnected) { btn.disabled = false; btn.textContent = label; } }
+  try { return await fn(); } catch (err) { fail(err); } finally {
+    btn.disabled = false;
+    if (label !== null && btn.isConnected && !btn.children.length) btn.textContent = label;
+  }
 }
 
 export function confirmModal(title, message, { confirmLabel = 'Confirm', danger = false, withReason = false } = {}) {

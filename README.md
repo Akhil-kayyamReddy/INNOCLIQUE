@@ -272,7 +272,7 @@ const ok = crypto.createHmac('sha256', secret).update(`${t}.${rawBody}`).digest(
 npm test
 ```
 
-There are 39 API tests. They reset and seed `innoclique_test`, start the server
+There are 42 API tests. They reset and seed `innoclique_test`, start the server
 on port 3999 and run the worker synchronously. No external services are called:
 AI uses the rules engine, and messages go to the dev outbox. Override the
 connection with `TEST_DATABASE_URL` / `TEST_MIGRATION_DATABASE_URL`.
@@ -322,6 +322,9 @@ What the tests cover:
   - end of call, candidate feedback, AI draft, scorecard, report and export;
   - the consent ledger is immutable;
   - a full AI-interviewer round followed by the AI report.
+- **Copilot (rules engine):** finds the candidate wherever the name sits in
+  the command ("Schedule Anika for tomorrow at 3pm"); reads times, modes and
+  interviewers; schedules end to end through the API.
 
 The web app was also driven end to end in a headless browser. Every screen was
 covered for every role (recruiter, admin, interviewer, expert, platform admin,

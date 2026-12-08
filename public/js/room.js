@@ -320,7 +320,7 @@ function stage(id, data) {
             <button type="button" class="dock-btn" id="dCam">Cam</button>
             ${role !== 'observer' && !isAi ? `<button type="button" class="dock-btn" id="dCC" title="${SR ? 'Live captions (browser speech recognition)' : 'Speech recognition is not available in this browser'}">CC</button>` : ''}
             ${!isAi ? '<button type="button" class="dock-btn" id="dWb">Whiteboard</button>' : ''}
-            ${role !== 'candidate' ? `<button type="button" class="dock-btn accent" id="dBookmark">★ Bookmark (<span id="bmCount">${st.bookmarks.length}</span>)</button>` : ''}
+            ${role !== 'candidate' ? `<button type="button" class="dock-btn accent" id="dBookmark"><span>★ Bookmark (<span id="bmCount">${st.bookmarks.length}</span>)</span></button>` : ''}
             <button type="button" class="dock-btn end" id="dEnd">${data.canEnd ? (role === 'candidate' ? 'Finish & Submit' : 'End Call') : 'Leave'}</button>
           </div>
           <div class="dock-right">${tabs.map((t) => `<button type="button" class="dock-btn" data-drawer-tab="${t}">${t}</button>`).join('')}</div>
@@ -522,7 +522,10 @@ function openEvents(root) {
   on('ended', (p) => {
     if (S.role === 'candidate' && S.isAi && p.by === 'ai_agent') return; // handled by the AI flow
     toast('The interview has ended.');
-    setTimeout(refresh, 600);
+    // Only move on if we're still on this live stage. Whoever clicked End has
+    // already moved to the feedback form, and a late refresh would wipe it.
+    const live = S;
+    setTimeout(() => { if (S === live) refresh(); }, 600);
   });
 }
 

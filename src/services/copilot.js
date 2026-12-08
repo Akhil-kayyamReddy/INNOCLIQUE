@@ -247,6 +247,12 @@ export function parseTime(text, fallback = '11:00') {
     if (ap === 'am' && h === 12) h = 0;
     return `${String(h).padStart(2, '0')}:${m12[2] || '00'}`;
   }
+  // Bare "at 10" / "at 3": read as business hours (8-12 morning/noon, 1-7 afternoon).
+  const bare = text.match(/\bat\s+(1[0-2]|0?[1-9])\b(?!\s*(?::|am|pm|%))/i);
+  if (bare) {
+    const h = parseInt(bare[1], 10);
+    return `${String(h <= 7 ? h + 12 : h).padStart(2, '0')}:00`;
+  }
   return fallback;
 }
 
@@ -289,9 +295,14 @@ export function ruleIntent(text, tz = 'Asia/Kolkata') {
     return [{ name: 'add_candidate', input: { name, email, job_title: forM ? forM[1].trim() : '' } }];
   }
   if (/\b(schedule|book|set up)\b/i.test(text)) {
-    const who = text.match(/\bfor\s+(.+?)(?:\s+(?:today|tomorrow|on|at|this|next)\b|$)/i);
+    // "Schedule an AI voice interview for Kabir …" or "Schedule Anika for tomorrow at 3pm"
+    const END = String.raw`(?:\s+(?:for|on|at|today|tomorrow|this|next|with|via|using|an?|in)\b|[,.]|$)`;
+    const DATE_WORD = /^(?:today|tomorrow|this|next|on|in|at|(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|\d+)\b/i;
+    const forM = text.match(new RegExp(String.raw`\bfor\s+(.+?)${END}`, 'i'));
+    const afterVerb = text.match(new RegExp(String.raw`\b(?:schedule|book|set up)\s+(?:an?\s+)?(?:(?:ai\s+(?:voice|avatar)|human|video|1:1)\s+)*(?:interview\s+)?(?:for\s+)?(.+?)${END}`, 'i'));
+    const who = forM && !DATE_WORD.test(forM[1]) && !/^(an?|the)\s/i.test(forM[1]) ? forM[1] : afterVerb?.[1] && !DATE_WORD.test(afterVerb[1]) ? afterVerb[1] : null;
     const withM = text.match(/\bwith\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)/);
-    return [{ name: 'schedule_interview', input: { candidate_name: who ? who[1] : text, mode: modeFrom(low), date: parseDate(low, tz), time: parseTime(text), interviewer_name: withM ? withM[1] : '' } }];
+    return [{ name: 'schedule_interview', input: { candidate_name: who ? who.trim() : text, mode: modeFrom(low), date: parseDate(low, tz), time: parseTime(text), interviewer_name: withM ? withM[1] : '' } }];
   }
   if (/\b(claim|take|pick up)\b/i.test(text)) {
     return [{ name: 'claim_task', input: { query: /conflict|schedul/.test(low) ? 'conflict' : /invite|invitation/.test(low) ? 'invite' : /feedback|scorecard/.test(low) ? 'scorecard' : '' } }];
