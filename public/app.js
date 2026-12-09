@@ -6,6 +6,7 @@ import {
 import * as hiring from './js/views/hiring.js';
 import * as admin from './js/views/admin.js';
 import { questionBank } from './js/views/bank.js';
+import { platformJobs } from './js/views/jobsConsole.js';
 import { room, leaveRoom } from './js/room.js';
 import { initCopilot, toggleCopilot, resetCopilot } from './js/copilot.js';
 
@@ -33,7 +34,8 @@ const ROUTES = {
   'platform/orgs': [admin.platformOrgs, ['platform_admin']],
   'platform/plans': [admin.platformPlans, ['platform_admin']],
   'platform/ai': [admin.platformAi, ['platform_admin']],
-  'platform/experts': [admin.platformExperts, ['platform_admin']]
+  'platform/experts': [admin.platformExperts, ['platform_admin']],
+  'platform/jobs': [platformJobs, ['platform_admin']]
 };
 
 let current = null; // { hash, view }

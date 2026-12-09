@@ -351,6 +351,29 @@ export async function seed({ url = config.migrationDatabaseUrl, log = console.lo
         entity_id: sid(ck), subject, body: subject, status, sent_at: at(0, time), delivered_at: status === 'delivered' ? at(0, time) : null,
         error_detail: status === 'bounced' ? 'Hard bounce: mailbox does not exist' : null, created_at: at(0, time) });
     }
+    /* ---------------- background jobs: two that gave up, one waiting to retry ---------------- */
+    // The reminder's mail relay timed out five times; replaying it from the console sends it (dev outbox).
+    await ins('notification_deliveries', { id: sid('dlv-failed'), tenant_id: T1, trigger_event: 'reminder_1h', channel: 'email', provider: 'dev_outbox',
+      recipient_address: 'aarav.k@example.in', entity_type: 'candidate', entity_id: sid('cand-2'), subject: 'AI Voice Screening 1-Hour Reminder',
+      body: 'Your AI Voice screening starts in 1 hour.', status: 'failed', error_detail: 'connect ETIMEDOUT 52.95.4.10:587', created_at: at(0, '08:30') });
+    const timeout = 'Error: connect ETIMEDOUT 52.95.4.10:587\n    at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1611:16)';
+    const deadlock = 'error: deadlock detected\n    at Parser.parseErrorMessage (node_modules/pg-protocol/dist/parser.js:285:98)\n    at refreshJobScoreboard (src/services/scoreboard.js:41:3)';
+    const failedJobs = [
+      ['bgj-1', 'send_notification', { deliveryId: sid('dlv-failed') }, 'dead_letter', 5, timeout, '08:30', '09:02'],
+      ['bgj-2', 'refresh_job_scoreboard', { jobId: sid('job-3') }, 'dead_letter', 5, deadlock, '09:05', '09:40']
+    ];
+    for (const [k, type, payload, status, attempts, err, created, failed] of failedJobs) {
+      await ins('background_jobs', { id: sid(k), tenant_id: T1, job_type: type, payload_json: payload, status, attempts, max_attempts: 5,
+        last_error: err, created_at: at(0, created), run_after: at(0, failed) });
+      await ins('job_dead_letters', { original_job_id: sid(k), tenant_id: T1, job_type: type, payload_json: payload, error_stack: err, failed_at: at(0, failed) });
+    }
+    await ins('background_jobs', { id: sid('bgj-3'), tenant_id: T1, job_type: 'refresh_job_scoreboard', payload_json: { jobId: sid('job-1') }, status: 'retrying',
+      attempts: 2, max_attempts: 5, last_error: 'error: canceling statement due to lock timeout', run_after: new Date(Date.now() + 15 * 60_000) });
+    for (let n = 0; n < 4; n += 1) {
+      await ins('background_jobs', { tenant_id: T1, job_type: n % 2 ? 'refresh_job_scoreboard' : 'send_notification', payload_json: {}, status: 'completed', attempts: 1,
+        created_at: new Date(Date.now() - (n + 1) * 3600_000), completed_at: new Date(Date.now() - (n + 1) * 3600_000 + 2000) });
+    }
+
     await ins('ats_api_keys', { tenant_id: T1, name: 'Development key', key_prefix: DEV_ATS_KEY.slice(0, 12), key_hash: sha256(DEV_ATS_KEY), created_by: U('u-isha'),
       scopes: ['candidates:write', 'interviews:write', 'interviews:read', 'reports:read'] });
     await ins('ats_webhooks', { tenant_id: T1, target_url: `${config.baseUrl}/api/dev/webhook-sink`, signing_secret_enc: encrypt(DEV_WEBHOOK_SECRET),

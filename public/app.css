@@ -128,3 +128,11 @@ code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#F1F5F9;
 .merge-option{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;text-align:left;background:#fff;border:1px solid var(--line);border-radius:10px;padding:10px 12px;cursor:pointer;font:inherit}
 .merge-option:hover{border-color:var(--brand)}
 @media (max-width:720px){.dup-grid{grid-template-columns:1fr}}
+
+/* background jobs console */
+.bulk-bar{justify-content:flex-end;margin:10px 0 4px}
+.check-inline{display:inline-flex;align-items:center;gap:6px;font-size:.84rem;font-weight:600;margin-right:auto;cursor:pointer}
+.job-error{max-width:360px}
+.job-error code{font-size:.78rem;color:#991B1B;background:#FEF2F2;border-radius:6px;padding:2px 6px;word-break:break-word}
+.link-btn{background:none;border:0;padding:0;color:var(--brand);font:inherit;font-size:.78rem;font-weight:600;cursor:pointer;text-decoration:underline}
+.modal-sub{font-size:.86rem;margin:10px 0 6px}

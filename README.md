@@ -114,6 +114,7 @@ Neither the dev sign-in nor the on-screen OTP exists in production
 | **Settings** | Team invites and roles; ATS API keys (shown once, stored hashed); signed webhooks with a test button; compliance (retention, consents, voice profile); billing (plan, credit ledger, invoices). |
 | **Interviewers / experts** | Weekly availability, Google Calendar connect, expert onboarding (profile → KYC → bank → availability → verification), earnings. |
 | **Platform admin** | Provision organizations, suspend/activate, edit plans and credits, manage AI voice profiles, view usage and cost, review experts. |
+| **Background jobs** (platform admin) | Queue health across every organization: queued, running, waiting to retry, failed and completed in the last 24 hours, per job type. Failed jobs show the error and payload and can be replayed (back on the queue with fresh attempts; a failed notification is re-sent) or dismissed with a note, one at a time or in bulk. Jobs waiting to retry can be run now. Replays and dismissals appear in the organization's Activity History. |
 | **ATS API** | `POST /api/v1/ats/candidates`, `POST /api/v1/ats/interviews/schedule` (idempotent), `GET /api/v1/ats/interviews/:id`, `GET /api/v1/ats/reports/:interviewId`. |
 
 ---
@@ -163,7 +164,7 @@ src/
                    experts, platform, copilot, ai (Claude), notify/providers (SES/Twilio),
                    webhooks, videosdk, storage (S3/local), realtime (SSE), scoreboard, events
 public/            web app (ES modules, no build step): app.js router, js/views/*, js/room.js, js/copilot.js
-db/migrations/     001 supplied schema · 002 app role + RLS hardening · 003 runtime columns · 004 payout line · 005 default voice · 006 document uploads · 007 candidate merge
+db/migrations/     001 supplied schema · 002 app role + RLS hardening · 003 runtime columns · 004 payout line · 005 default voice · 006 document uploads · 007 candidate merge · 008 failed jobs console
 scripts/           migrate.js, seed.js, setup-local-db.sh
 test/              node:test API suite (runs against innoclique_test)
 ```
@@ -214,7 +215,9 @@ write to `background_jobs` or `outbox_events` in the same transaction as the
 change. The worker then:
 
 - claims jobs with `FOR UPDATE SKIP LOCKED`, so you can run several workers;
-- retries with backoff;
+- retries with backoff, and after the last attempt marks the job
+  `dead_letter` and copies it to `job_dead_letters`, where platform admins
+  can replay or dismiss it from **Background Jobs**;
 - publishes outbox events to subscribed webhooks.
 
 Job types:
@@ -285,7 +288,7 @@ const ok = crypto.createHmac('sha256', secret).update(`${t}.${rawBody}`).digest(
 npm test
 ```
 
-There are 69 API tests. They reset and seed `innoclique_test`, start the server
+There are 75 API tests. They reset and seed `innoclique_test`, start the server
 on port 3999 and run the worker synchronously. No external services are called:
 AI uses the rules engine, and messages go to the dev outbox. Override the
 connection with `TEST_DATABASE_URL` / `TEST_MIGRATION_DATABASE_URL`.
@@ -364,6 +367,14 @@ What the tests cover:
   - "not the same person" hides a pair; interviewers can't merge;
   - a name shared by six profiles isn't suggested;
   - merges never cross organizations.
+- **Background jobs console:**
+  - queue counts, failed jobs and jobs waiting to retry for platform admins;
+  - tenants get 403, and row-level security hides dead letters from tenant
+    sessions;
+  - replaying a failed notification re-sends it, once;
+  - a job the worker gives up on appears, and can be dismissed with a note;
+  - a replay whose original job row is gone queues a copy;
+  - "run now" only works on a job waiting to retry.
 - **Copilot (rules engine):** finds the candidate wherever the name sits in
   the command ("Schedule Anika for tomorrow at 3pm"); reads times, modes and
   interviewers; schedules end to end through the API.
@@ -483,6 +494,9 @@ These are stated plainly so nothing is mistaken for finished.
   marked "not the same person", under tenant RLS) and indexes merge history
   both ways. Merges themselves are recorded in the original
   `candidate_merge_logs` table, with a snapshot of the merged profile.
+- **008_failed_jobs_console.sql** records who replayed or dismissed a failed
+  job (with a note), puts `job_dead_letters` under row-level security so only
+  the worker and platform admins can read it, and indexes the open list.
 
 Useful commands:
 

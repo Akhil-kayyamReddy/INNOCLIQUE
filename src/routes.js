@@ -7,6 +7,7 @@ import { ROLES, allow, requireAuth } from './auth.js';
 import * as jobs from './services/jobs.js';
 import * as candidates from './services/candidates.js';
 import * as merge from './services/merge.js';
+import * as bgJobs from './services/backgroundJobs.js';
 import * as interviews from './services/interviews.js';
 import * as room from './services/room.js';
 import * as queue from './services/queue.js';
@@ -245,6 +246,11 @@ api.get('/platform/voices', allow([...ROLES.STAFF, ...ROLES.PLATFORM]), tx((db, 
 api.post('/platform/voices', PLATFORM, tx((db, ctx, req) => platform.saveVoiceProfile(db, ctx, req.body)));
 api.post('/platform/voices/default', PLATFORM, tx((db, ctx, req) => platform.setDefaultVoice(db, ctx, req.body)));
 api.get('/platform/usage', PLATFORM, tx((db, ctx) => platform.usage(db, ctx)));
+api.get('/platform/jobs', PLATFORM, tx((db, ctx) => bgJobs.jobsOverview(db, ctx)));
+api.get('/platform/jobs/failed', PLATFORM, tx((db, ctx, req) => bgJobs.listFailedJobs(db, ctx, req.query)));
+api.post('/platform/jobs/failed/replay', PLATFORM, tx((db, ctx, req) => bgJobs.replayFailedJobs(db, ctx, req.body)));
+api.post('/platform/jobs/failed/dismiss', PLATFORM, tx((db, ctx, req) => bgJobs.dismissFailedJobs(db, ctx, req.body)));
+api.post('/platform/jobs/:id/run-now', PLATFORM, tx((db, ctx, req) => bgJobs.runJobNow(db, ctx, req.params.id)));
 api.get('/platform/experts', PLATFORM, tx((db, ctx) => platform.listExperts(db, ctx)));
 api.post('/platform/experts/:id/review', PLATFORM, tx((db, ctx, req) => platform.reviewExpert(db, ctx, req.params.id, req.body)));
 
