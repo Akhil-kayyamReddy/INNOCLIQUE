@@ -12,11 +12,14 @@ const TEAM_FOR = {
 };
 const TEAMS_FOR_ROLE = {
   org_admin: ['recruiter', 'interviewer', 'org_admin', 'shared'],
-  recruiter: ['recruiter', 'shared'],
-  ai_operator: ['recruiter', 'shared'],
+  recruiter: ['recruiter', 'interviewer', 'shared'], // recruiters chase overdue interviewer scorecards (prototype shared queue)
+  ai_operator: ['recruiter', 'interviewer', 'shared'],
   internal_interviewer: ['interviewer', 'shared'],
   external_expert: ['interviewer', 'shared']
 };
+
+/** Queue teams whose tasks a role sees (claimed-by-me tasks are always visible). */
+export const teamsFor = (role) => TEAMS_FOR_ROLE[role] || ['shared'];
 
 async function logEvent(db, tenantId, taskId, eventType, { actor = null, from = null, to = null, toTeam = null, note = null } = {}) {
   await db.query(

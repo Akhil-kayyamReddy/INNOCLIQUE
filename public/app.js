@@ -50,6 +50,7 @@ function parseHash(hash = location.hash) {
 /* ------------------------------------------------------------------ boot */
 async function loadSession() {
   const me = await api('/auth/me');
+  counts = {};
   session.features = me.features || {};
   session.dev = me.dev;
   session.me = me.authenticated ? me : null;
@@ -64,7 +65,7 @@ async function boot() {
   window.addEventListener('app:refresh', () => route({ keepScroll: true }));
   window.addEventListener('auth:lost', () => { session.me = null; showLogin(); });
   route();
-  setInterval(updateAlertBadge, 60_000);
+  setInterval(() => { const { head } = parseHash(); if (head && head !== 'room') refreshCounts(head, location.hash); }, 60_000);
 }
 
 function showFatal(err) {
@@ -164,9 +165,9 @@ function renderSidebar(activeHead, activeHash) {
   };
   const switcher = () => {
     if (session.dev) {
-      const opts = [...session.dev.users.map((u) => ({ v: `u:${u.id}:${u.tenant_id || ''}`, l: `${u.name} — ${u.tenant_name ? `${u.tenant_name}` : 'Platform'}`, sel: me.user.kind === 'staff' && u.id === me.user.id && (u.tenant_id || null) === (me.tenant?.id || null) })),
-        ...(session.dev.candidates || []).map((c) => ({ v: `c:${c.id}`, l: `${c.name} — Candidate`, sel: me.user.kind === 'candidate' && c.id === me.user.id }))];
-      return `<div class="role-box"><label for="devSwitch">Dev: sign in as</label><select id="devSwitch">${opts.some((o) => o.sel) ? '' : '<option selected>—</option>'}${opts.map((o) => `<option value="${esc(o.v)}" ${o.sel ? 'selected' : ''}>${esc(o.l)}</option>`).join('')}</select></div>`;
+      // Prototype "Preview Role": one entry per role, each signing in as that role's demo user.
+      const opts = PREVIEW_ROLES.map(([r, label]) => ({ r, label, target: previewTarget(r) })).filter((o) => o.target);
+      return `<div class="role-box"><label for="roleSelect">Preview Role</label><select id="roleSelect">${opts.map((o) => `<option value="${esc(o.r)}" ${o.r === me.role ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select></div>`;
     }
     if (me.memberships.length > 1 || (me.isPlatformAdmin && me.memberships.length)) {
       return `<div class="role-box"><label for="wsSwitch">Workspace</label><select id="wsSwitch">${me.isPlatformAdmin ? `<option value="platform" ${me.role === 'platform_admin' ? 'selected' : ''}>Innoclique Platform</option>` : ''}${me.memberships.map((m) => `<option value="${esc(m.tenantId)}" ${m.tenantId === me.tenant?.id ? 'selected' : ''}>${esc(m.tenantName)} · ${esc(m.roleLabel)}</option>`).join('')}</select></div>`;
@@ -175,7 +176,7 @@ function renderSidebar(activeHead, activeHash) {
   };
   const link = ([label, href]) => `<a class="nav-btn ${isActive(href) ? 'active' : ''}" href="${href}"><span class="nav-left">${esc(label)}</span>${badgeFor(href)}</a>`;
   $('#sidebar').innerHTML = `
-    <div class="brand-wrap"><img src="/logo.png" alt="Innoclique" class="brand-logo"><div class="brand-sub">AI Interview Platform · India</div></div>
+    <div class="brand-wrap"><img src="/logo.png" alt="Innoclique" class="brand-logo"><div class="brand-sub">AI Interview Platform · India (ap-south-1)</div></div>
     ${switcher()}
     <nav class="nav-group" aria-label="Primary navigation">${nav.main.map(link).join('')}</nav>
     ${nav.more.length ? `<div class="nav-section">More</div><nav class="nav-group" aria-label="More">${nav.more.map(link).join('')}</nav>` : ''}
@@ -184,10 +185,11 @@ function renderSidebar(activeHead, activeHash) {
       <div class="foot-meta"><b>${esc(me.user.name)}</b><small>${esc(me.roleLabel || me.role)}</small></div>
       <button type="button" class="btn btn-sm" id="signOut" title="Sign out">Sign out</button>
     </div>`;
-  $('#devSwitch')?.addEventListener('change', async (e) => {
-    const [kind, id, tenant] = e.target.value.split(':');
+  $('#roleSelect')?.addEventListener('change', async (e) => {
+    const t = previewTarget(e.target.value);
+    if (!t) return;
     try {
-      await post('/auth/dev-login', kind === 'c' ? { candidateId: id } : { userId: id, ...(tenant ? { tenantId: tenant } : {}) });
+      await post('/auth/dev-login', t);
       leaveRoom('');
       await loadSession();
       resetCopilot();
@@ -212,28 +214,53 @@ function renderSidebar(activeHead, activeHash) {
   });
 }
 
-const counts = { queue: null, alerts: null };
-function badgeFor(href) {
-  if (href === '#/queue' && counts.queue) return `<span class="nav-count">${counts.queue}</span>`;
-  if ((href === '#/alerts') && counts.alerts) return `<span class="nav-count">${counts.alerts}</span>`;
-  return '';
+/** Prototype role order for the dev "Preview Role" picker. */
+const PREVIEW_ROLES = [
+  ['recruiter', 'Recruiter'], ['org_admin', 'Organization Admin'], ['candidate', 'Candidate'],
+  ['internal_interviewer', 'Internal Interviewer'], ['external_expert', 'External Expert'],
+  ['ai_operator', 'AI Operator'], ['platform_admin', 'Platform Superadmin']
+];
+
+/** Dev sign-in body for a role: the current user if they hold it, else the first demo user (same workspace first). */
+function previewTarget(r) {
+  const dev = session.dev;
+  const me = session.me;
+  if (!dev) return null;
+  const tenant = me?.tenant?.id || null;
+  if (r === 'candidate') {
+    const c = dev.candidates?.find((x) => x.tenant_id === tenant) || dev.candidates?.[0];
+    return c ? { candidateId: c.id } : null;
+  }
+  const users = dev.users.filter((u) => u.role === r);
+  const u = users.find((x) => x.id === me?.user.id) || users.find((x) => (x.tenant_id || null) === tenant) || users[0];
+  return u ? { userId: u.id, ...(u.tenant_id ? { tenantId: u.tenant_id } : {}) } : null;
 }
 
-async function updateAlertBadge() {
-  if (!session.me || !isTenantStaff()) return;
+let counts = {};
+const COUNT_KEY = { '#/jobs': 'jobs', '#/candidates': 'candidates', '#/interviews': 'interviews', '#/queue': 'queue', '#/alerts': 'alerts' };
+function badgeFor(href) {
+  const n = counts[COUNT_KEY[href]];
+  // Jobs / Candidates / Interviews always show their count (as in the prototype); queue and alerts only when non-zero.
+  if (n == null || (!n && (href === '#/queue' || href === '#/alerts'))) return '';
+  return `<span class="nav-count">${n > 99 ? '99+' : n}</span>`;
+}
+
+async function refreshCounts(head, hash) {
+  if (!session.me || !isTenantStaff()) { counts = {}; return; }
   try {
-    const a = await api('/alerts');
-    counts.alerts = a.unread;
+    counts = await api('/nav-counts');
     const dot = $('#alertUnreadBadge');
-    dot.textContent = a.unread > 99 ? '99+' : String(a.unread);
-    dot.hidden = !a.unread;
-  } catch { /* badge is best-effort */ }
+    dot.textContent = counts.alerts > 99 ? '99+' : String(counts.alerts || 0);
+    dot.hidden = !counts.alerts;
+    if (head && session.me) renderSidebar(head, hash);
+  } catch { /* badges are best-effort */ }
 }
 
 function paintTopbar(crumb) {
   const staff = isTenantStaff();
   $('#crumb').textContent = crumb;
   $('#alertsTopBtn').hidden = !staff;
+  $('#alertsTopBtn').classList.toggle('active', parseHash().head === 'alerts');
   $('#copilotToggleBtn').hidden = !staff;
   document.title = `${crumb} · Innoclique`;
 }
@@ -277,17 +304,7 @@ async function route({ keepScroll = false } = {}) {
   paintTopbar(view.crumb || 'Innoclique');
   window.scrollTo(0, scroll);
   try { await view.mount?.(content); } catch (err) { fail(err); }
-  if (!['room'].includes(head)) updateAlertBadge().then(() => renderSidebar(head, hash));
-  if (head === 'queue' || head === 'overview') refreshQueueCount(head, hash);
-}
-
-async function refreshQueueCount(head, hash) {
-  if (!isTenantStaff()) return;
-  try {
-    const t = await api('/queue?filter=Open');
-    counts.queue = t.length;
-    renderSidebar(head, hash);
-  } catch { /* best-effort */ }
+  if (head !== 'room') refreshCounts(head, hash);
 }
 
 boot();

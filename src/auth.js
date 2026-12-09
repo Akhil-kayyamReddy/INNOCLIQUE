@@ -137,7 +137,8 @@ authRouter.get('/me', async (req, res) => {
       candidates: await db.many(
         `SELECT c.id, c.full_name AS name, c.tenant_id, o.name AS tenant_name FROM candidates c JOIN organizations o ON o.id = c.tenant_id
          WHERE c.deleted_at IS NULL AND EXISTS (SELECT 1 FROM interviews i WHERE i.candidate_id = c.id)
-         ORDER BY o.name, c.created_at LIMIT 25`
+         ORDER BY o.name, (SELECT MIN(i.scheduled_start_at) FROM interviews i WHERE i.candidate_id = c.id AND i.status IN ('scheduled','in_progress')) NULLS LAST,
+           c.full_name LIMIT 25`
       )
     }));
   }

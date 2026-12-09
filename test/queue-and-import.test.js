@@ -118,3 +118,22 @@ test('audit history records who did what', async () => {
   assert.equal(csv.status, 200);
   assert.match(csv.headers.get('content-type'), /text\/csv/);
 });
+
+test('sidebar nav counts match the lists they badge, scoped by role', async () => {
+  const counts = (await jordan.get('/api/nav-counts')).body;
+  const jobs = (await jordan.get('/api/jobs')).body;
+  const cands = (await jordan.get('/api/candidates')).body;
+  const queue = (await jordan.get('/api/queue?filter=Open')).body;
+  assert.equal(counts.jobs, (jobs.jobs || jobs).length);
+  assert.equal(counts.candidates, (cands.candidates || cands).length);
+  assert.equal(counts.queue, queue.length);
+  assert.ok(queue.some((t) => t.title === 'Complete interviewer scorecard'), 'recruiters see the shared interviewer scorecard task');
+
+  const avery = await signIn('Avery Brooks');
+  const mine = (await avery.get('/api/nav-counts')).body;
+  assert.equal(mine.jobs, undefined, 'interviewers get no hiring counts');
+  const assigned = (await avery.get('/api/interviews')).body;
+  const list = assigned.interviews || assigned;
+  assert.equal(mine.interviews, list.filter((i) => ['scheduled', 'in_progress', 'reschedule_requested'].includes(i.statusCode)).length);
+  assert.ok(mine.interviews >= 1, 'Avery has an assigned interview');
+});

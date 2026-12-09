@@ -5,7 +5,7 @@ import { forbidden, notFound, cap, MODE_LABEL, localParts } from '../lib/util.js
 import { timeline } from './jobs.js';
 import { ROLES, can } from '../auth.js';
 import { interviewDto, IV_SELECT } from './interviews.js';
-import { openTaskCount } from './queue.js';
+import { openTaskCount, teamsFor } from './queue.js';
 
 const verdictLabel = (v) => (v ? cap(v) : null);
 
@@ -191,7 +191,7 @@ export async function overview(db, ctx) {
   const tasks = await db.many(
     `SELECT t.id, t.title, t.detail, u.full_name AS owner FROM work_queue_tasks t LEFT JOIN users u ON u.id = t.claimed_by_user_id
      WHERE t.status IN ('open','claimed') AND (t.queue_team = ANY($1) OR t.claimed_by_user_id = $2) ORDER BY t.due_at NULLS LAST LIMIT 3`,
-    [hiring ? ['recruiter', 'shared', ...(ctx.role === 'org_admin' ? ['org_admin', 'interviewer'] : [])] : ['interviewer', 'shared'], ctx.userId]
+    [teamsFor(ctx.role), ctx.userId]
   );
   const credits = hiring ? Number(await db.val('SELECT COALESCE(SUM(delta_credits), 0) FROM credit_ledger')) : null;
   const stageOrder = ['applied', 'shortlisted', 'screening', 'interview', 'reviewed', 'offer', 'hired', 'rejected'];
@@ -203,10 +203,27 @@ export async function overview(db, ctx) {
   };
 }
 
+/** Sidebar badge counts (prototype: Jobs, Candidates, Interviews, Work Queue) plus unread alerts. */
+export async function navCounts(db, ctx) {
+  if (ctx.kind !== 'staff' || ctx.role === 'platform_admin') return {};
+  const hiring = can(ctx, ROLES.HIRING);
+  const mine = hiring ? 'TRUE' : 'i.interviewer_user_id = $1';
+  const audience = hiring ? '(recipient_user_id IS NULL OR recipient_user_id = $1)' : 'recipient_user_id = $1';
+  const c = await db.one(
+    `SELECT (SELECT COUNT(*) FROM interviews i WHERE ${mine} AND i.status IN ('scheduled','in_progress','reschedule_requested'))::int AS interviews,
+            (SELECT COUNT(*) FROM alerts WHERE ${audience} AND read_at IS NULL)::int AS alerts
+            ${hiring ? `, (SELECT COUNT(*) FROM jobs WHERE status <> 'archived')::int AS jobs,
+                        (SELECT COUNT(*) FROM candidates WHERE deleted_at IS NULL)::int AS candidates` : ''}`,
+    [ctx.userId]
+  );
+  return { ...c, queue: await openTaskCount(db, ctx) };
+}
+
 async function platformOverview(db) {
   const orgs = await db.many(
     `SELECT o.id, o.name, o.primary_region, o.status, o.monthly_quota, p.name AS plan,
-       (SELECT COUNT(*) FROM interviews i WHERE i.tenant_id = o.id AND i.created_at > date_trunc('month', NOW()))::int AS month_interviews,
+       (SELECT COALESCE(-SUM(delta_credits), 0) FROM credit_ledger l WHERE l.tenant_id = o.id AND l.delta_credits < 0
+          AND l.created_at >= date_trunc('month', NOW()))::int AS month_interviews,
        (SELECT COALESCE(-SUM(delta_credits), 0) FROM credit_ledger l WHERE l.tenant_id = o.id AND l.delta_credits < 0)::int AS total_interviews
      FROM organizations o LEFT JOIN LATERAL (SELECT pl.name FROM subscriptions s JOIN plans pl ON pl.id = s.plan_id WHERE s.tenant_id = o.id ORDER BY s.created_at DESC LIMIT 1) p ON TRUE
      WHERE o.deleted_at IS NULL ORDER BY o.created_at`
@@ -215,6 +232,7 @@ async function platformOverview(db) {
   return {
     platform: true,
     metrics: { tenants: orgs.filter((o) => o.status === 'active').length, monthInterviews: orgs.reduce((s, o) => s + o.month_interviews, 0), totalInterviews: usedCredits },
+    // Interviews are counted from the credit ledger (one credit per interview), as in Plans & Billing.
     orgs: orgs.map((o) => ({ id: o.id, name: o.name, region: `AWS ${o.primary_region}`, plan: o.plan || '—', status: cap(o.status), interviewsUsed: o.total_interviews, monthInterviews: o.month_interviews, quota: o.monthly_quota }))
   };
 }

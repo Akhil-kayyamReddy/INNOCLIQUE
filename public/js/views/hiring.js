@@ -21,22 +21,22 @@ export async function overview() {
     crumb: 'Overview',
     html: `
       <div class="page-head">
-        <div><h1>Hiring Overview</h1><p>Live snapshot across jobs, candidates, interview rooms and the shared queue for ${esc(session.me.tenant?.name)}.</p></div>
+        <div><h1>Hiring Overview</h1><p>Live snapshot across jobs, candidates, VideoSDK interview rooms, and shared queue.</p></div>
         <div class="btn-row">
           <a class="btn" href="#/queue">Open Work Queue (${m.openTasks})</a>
           <button type="button" class="btn btn-primary" id="quickCreateJob">+ Create Job</button>
         </div>
       </div>
       <div class="metrics">
-        <a class="metric" href="#/jobs"><span>Open Jobs</span><strong>${m.open_jobs}</strong><small>${plural(m.jobs, 'role')} in total</small></a>
+        <a class="metric" href="#/jobs"><span>Open Jobs</span><strong>${m.open_jobs}</strong><small>${m.jobs} total role${m.jobs === 1 ? '' : 's'}</small></a>
         <a class="metric" href="#/candidates"><span>Candidates</span><strong>${m.candidates}</strong><small>Active pipeline</small></a>
-        <a class="metric" href="#/interviews"><span>Scheduled Interviews</span><strong>${m.scheduled}</strong><small>${m.pending_feedback ? `${m.pending_feedback} awaiting feedback` : 'AI Voice, Avatar & Human'}</small></a>
-        <a class="metric" href="#/queue"><span>Open Queue Tasks</span><strong>${m.openTasks}</strong><small>${m.creditsRemaining != null ? `${m.creditsRemaining} interview credits left` : 'Shared team queue'}</small></a>
+        <a class="metric" href="#/interviews"><span>Scheduled Interviews</span><strong>${m.scheduled}</strong><small>AI Voice, Avatar & Human</small></a>
+        <a class="metric" href="#/queue"><span>Open Queue Tasks</span><strong>${m.openTasks}</strong><small>Shared team queue</small></a>
       </div>
       <div class="grid-2">
         <div class="card">
           <div class="card-head">
-            <div><h2>Upcoming Interviews</h2><p>Launch a room to join as interviewer or observer.</p></div>
+            <div><h2>Upcoming Interviews</h2><p>Click Launch Room to preview the unified VideoSDK experience.</p></div>
             <a class="btn btn-sm" href="#/interviews">View all</a>
           </div>
           <div class="table-wrap"><table>
@@ -44,7 +44,7 @@ export async function overview() {
             <tbody>${o.upcoming.map((i) => `<tr>
               <td><b>${esc(i.candidateName)}</b><span class="sub">${esc(i.jobTitle)}</span></td>
               <td>${modeBadge(i.mode)}</td>
-              <td>${esc(i.date)} · ${esc(i.time)} ${esc(i.tz)}<span class="sub">${esc(i.interviewer)}</span></td>
+              <td>${esc(i.date)} · ${esc(i.time)}</td>
               <td><a class="btn btn-sm btn-primary" href="#/room/${esc(i.id)}">Launch Room</a></td>
             </tr>`).join('') || '<tr><td colspan="4">No scheduled interviews.</td></tr>'}</tbody>
           </table></div>
@@ -69,23 +69,23 @@ export async function overview() {
 
 function platformOverview(o) {
   return {
-    crumb: 'Platform Overview',
+    crumb: 'Overview',
     html: `
       <div class="page-head">
-        <div><h1>Platform Superadmin Overview</h1><p>Multi-tenant operations: isolated tenants enforced by PostgreSQL row-level security.</p></div>
+        <div><h1>Platform Superadmin Overview</h1><p>Multi-tenant operations hosted in India (ap-south-1).</p></div>
         <a class="btn btn-primary" href="#/platform/orgs?new=1">Provision Organization</a>
       </div>
       <div class="metrics">
-        <a class="metric" href="#/platform/orgs"><span>Tenants</span><strong>${o.metrics.tenants}</strong><small>Row-level isolated</small></a>
-        <a class="metric" href="#/platform/orgs"><span>Interviews This Month</span><strong>${o.metrics.monthInterviews}</strong><small>${o.metrics.totalInterviews} credits used to date</small></a>
-        <a class="metric" href="#/platform/plans"><span>Billing Currency</span><strong>INR (₹)</strong><small>GST invoices</small></a>
-        <a class="metric" href="#/platform/ai"><span>AI Console</span><strong>Voices & Usage</strong><small>Conversational AI</small></a>
+        <a class="metric" href="#/platform/orgs"><span>Active Tenants</span><strong>${o.metrics.tenants}</strong><small>Isolated tenant partitions</small></a>
+        <a class="metric" href="#/platform/orgs"><span>Monthly Interviews</span><strong>${o.metrics.monthInterviews}</strong><small>Launch target: ~500/mo</small></a>
+        <a class="metric" href="#/platform/plans"><span>Billing Currency</span><strong>INR (₹)</strong><small>GST invoices in INR</small></a>
+        <a class="metric" href="#/platform/ai"><span>Media Provider</span><strong>VideoSDK</strong><small>Unified Voice / Avatar / 1:1</small></a>
       </div>
       <div class="card">
-        <div class="card-head"><div><h2>Customer Organizations</h2><p>Usage is counted from the credit ledger.</p></div></div>
+        <div class="card-head"><div><h2>Customer Organizations</h2><p>Strict tenant data & media isolation, enforced by PostgreSQL row-level security.</p></div></div>
         <div class="table-wrap"><table>
-          <thead><tr><th>Organization</th><th>Region</th><th>Plan</th><th>This Month</th><th>Credits Used</th><th>Status</th></tr></thead>
-          <tbody>${o.orgs.map((g) => `<tr><td><b>${esc(g.name)}</b></td><td>${esc(g.region)}</td><td>${esc(g.plan || '—')}</td><td>${g.monthInterviews} interviews</td><td>${g.interviewsUsed} / ${g.quota ?? '—'}</td><td>${statusBadge(g.status)}</td></tr>`).join('')}</tbody>
+          <thead><tr><th>Organization</th><th>Region</th><th>Monthly Usage</th><th>Status</th></tr></thead>
+          <tbody>${o.orgs.map((g) => `<tr><td><b>${esc(g.name)}</b><span class="sub">${esc(g.plan || '—')} plan</span></td><td>${esc(g.region)}</td><td>${g.monthInterviews} interviews</td><td>${statusBadge(g.status)}</td></tr>`).join('') || '<tr><td colspan="4">No organizations yet.</td></tr>'}</tbody>
         </table></div>
       </div>`
   };

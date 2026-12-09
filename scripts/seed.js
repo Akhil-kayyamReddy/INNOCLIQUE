@@ -221,7 +221,7 @@ export async function seed({ url = config.migrationDatabaseUrl, log = console.lo
     const ivs = [
       ['int-1', 'cand-1', 'job-2', 'job-2-r2', 'human_video', 0, '11:00', 60, 'u-avery', 'scheduled'],
       ['int-2', 'cand-2', 'job-1', 'job-1-r1', 'ai_voice', 0, '14:30', 30, null, 'scheduled'],
-      ['int-3', 'cand-4', 'job-1', 'job-1-r1', 'ai_voice', 1, '10:30', 30, null, 'scheduled'],
+      ['int-3', 'cand-4', 'job-1', 'job-1-r1', 'ai_avatar', 1, '10:30', 30, null, 'scheduled'], // AI Avatar as in the prototype
       ['int-4', 'cand-3', 'job-3', 'job-3-r1', 'ai_voice', -1, '16:00', 30, null, 'completed']
     ];
     for (const [k, cand, job, round, mode, day, time, dur, interviewer, status] of ivs) {
@@ -331,8 +331,8 @@ export async function seed({ url = config.migrationDatabaseUrl, log = console.lo
     const deliveries = [
       ['candidate_invite', 'email', 'aws_ses', 'maya.chen@example.in', 'cand-1', 'Human 1:1 Video Invite + Calendar Link', 'delivered', '09:30'],
       ['reminder_1h', 'whatsapp', 'twilio', '+919811141209', 'cand-2', 'AI Voice Screening 1-Hour Reminder', 'delivered', '10:00'],
-      ['candidate_invite', 'email', 'aws_ses', 'rohan.v@example.in', 'cand-4', 'AI Voice Interview Link', 'bounced', '10:10'],
-      ['invite_bounced', 'sms', 'twilio', '+919711188214', 'cand-4', 'OTP & AI Voice Interview Link (SMS fallback)', 'delivered', '10:15']
+      ['candidate_invite', 'email', 'aws_ses', 'rohan.v@example.in', 'cand-4', 'AI Avatar Interview Link', 'bounced', '10:10'],
+      ['invite_bounced', 'sms', 'twilio', '+919711188214', 'cand-4', 'OTP & AI Avatar Interview Link', 'delivered', '10:15']
     ];
     for (const [trigger, ch, provider, to, ck, subject, status, time] of deliveries) {
       await ins('notification_deliveries', { tenant_id: T1, trigger_event: trigger, channel: ch, provider, recipient_address: to, entity_type: 'candidate',

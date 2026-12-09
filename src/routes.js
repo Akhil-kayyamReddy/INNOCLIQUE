@@ -37,6 +37,7 @@ api.use(requireAuth);
 
 /* ------------------------------------------------------------------ overview */
 api.get('/overview', allow([...ROLES.STAFF, ...ROLES.PLATFORM]), tx((db, ctx) => reports.overview(db, ctx)));
+api.get('/nav-counts', allow([...ROLES.STAFF, ...ROLES.PLATFORM]), tx((db, ctx) => reports.navCounts(db, ctx)));
 
 /* ------------------------------------------------------------------ jobs */
 api.get('/jobs', HIRING, tx((db, ctx, req) => jobs.listJobs(db, ctx, { search: req.query.q || '' })));
