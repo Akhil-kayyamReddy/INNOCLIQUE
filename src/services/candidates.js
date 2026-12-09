@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { parse, notFound, forbidden, conflict, cap, STAGES, MODE_LABEL, localParts, tzShort, maskPhone } from '../lib/util.js';
 import { audit } from './events.js';
 import { matchCandidate } from './ai.js';
-import { timeline } from './jobs.js';
+import { timeline, auditDto } from './jobs.js';
 import { ROLES, can } from '../auth.js';
 
 const assertHiring = (ctx) => { if (!can(ctx, ROLES.HIRING)) throw forbidden(); };
@@ -24,7 +24,7 @@ export async function listCandidates(db, ctx, { search = '' } = {}) {
      LEFT JOIN LATERAL (SELECT * FROM applications a WHERE a.candidate_id = c.id ORDER BY a.updated_at DESC LIMIT 1) a ON TRUE
      LEFT JOIN jobs j ON j.id = a.job_id
      WHERE c.deleted_at IS NULL AND c.erased_at IS NULL AND (c.full_name || ' ' || c.email) ILIKE $1
-     ORDER BY c.created_at DESC`,
+     ORDER BY c.created_at DESC, c.full_name`,
     [`%${search}%`]
   );
   return rows.map((c) => ({
@@ -32,6 +32,17 @@ export async function listCandidates(db, ctx, { search = '' } = {}) {
     applicationId: c.application_id, jobId: c.job_id, jobTitle: c.job_title, stage: cap(c.stage) || 'Applied',
     match: c.ai_match_score, applicationCount: Number(c.application_count), createdAt: c.created_at
   }));
+}
+
+/** Latest candidate, interview and comms events across all roles (prototype "Recent Candidate Pipeline Timeline"). */
+export async function recentTimeline(db, ctx, limit = 6) {
+  assertHiring(ctx);
+  const rows = await db.many(
+    `SELECT id, entity_type, entity_id, action, summary_text, actor_name, actor_role, source, created_at FROM entity_audit_logs
+     WHERE entity_type IN ('candidate', 'interview', 'comms') ORDER BY created_at DESC LIMIT $1`,
+    [limit]
+  );
+  return rows.map(auditDto);
 }
 
 export async function getCandidate(db, ctx, id) {
@@ -52,7 +63,7 @@ export async function getCandidate(db, ctx, id) {
     [id]
   );
   const scorecards = isSelf ? [] : await db.many(
-    `SELECT s.id, s.overall_score, s.recommendation, s.submitted_at, j.title AS job_title,
+    `SELECT s.id, s.interview_id, s.overall_score, s.recommendation, s.submitted_at, j.title AS job_title,
        (SELECT CASE WHEN bool_or(e.is_spoof_detected) THEN 'Flagged' WHEN COUNT(*) > 0 THEN 'Verified (' || ROUND(MAX(e.liveness_score)) || '% liveness)' ELSE 'Not captured' END
         FROM anti_spoof_events e WHERE e.interview_id = s.interview_id) AS anti_spoof
      FROM scorecards s JOIN jobs j ON j.id = s.job_id WHERE s.candidate_id = $1 ORDER BY s.submitted_at DESC`,
@@ -68,7 +79,7 @@ export async function getCandidate(db, ctx, id) {
       id: i.id, mode: MODE_LABEL[i.interview_mode], status: cap(i.status).replace('_', ' '), jobId: i.job_id, jobTitle: i.job_title,
       ...localParts(i.scheduled_start_at, i.timezone), tz: tzShort(i.timezone), interviewer: i.interviewer || `${MODE_LABEL[i.interview_mode]} Agent`, hasScorecard: i.has_scorecard
     })),
-    scorecards: scorecards.map((s) => ({ id: s.id, score: s.overall_score, verdict: cap(s.recommendation), jobTitle: s.job_title, antiSpoof: s.anti_spoof, at: s.submitted_at })),
+    scorecards: scorecards.map((s) => ({ id: s.id, interviewId: s.interview_id, score: s.overall_score, verdict: cap(s.recommendation), jobTitle: s.job_title, antiSpoof: s.anti_spoof, at: s.submitted_at })),
     timeline: isSelf ? [] : await timeline(db, id)
   };
 }

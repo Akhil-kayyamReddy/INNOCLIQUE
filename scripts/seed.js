@@ -209,8 +209,9 @@ export async function seed({ url = config.migrationDatabaseUrl, log = console.lo
       ['cand-5', 'Priya Nair', 'priya.nair@example.in', null, 'job-2', 'shortlisted', 82, '5 yrs UX Research & B2B Workflows · Chennai', 5, 'Chennai'],
       ['cand-6', 'Kabir Mehta', 'kabir.m@example.in', null, 'job-3', 'applied', 76, '3 yrs BI Reporting & Experimentation · Delhi NCR', 3, 'Delhi NCR']
     ];
-    for (const [k, name, email, phone, job, stage, match, resume, yrs, loc] of cands) {
-      await ins('candidates', { id: sid(k), tenant_id: T1, full_name: name, email, phone_e164: phone, ats_source: 'manual', current_location: loc,
+    for (const [n, [k, name, email, phone, job, stage, match, resume, yrs, loc]] of cands.entries()) {
+      // Staggered so the list shows them in prototype order (newest first).
+      await ins('candidates', { id: sid(k), tenant_id: T1, full_name: name, email, phone_e164: phone, ats_source: 'manual', current_location: loc, created_at: at(0, `09:${String(35 - n).padStart(2, '0')}`),
         total_experience_yrs: yrs, resume_summary: resume, parsed_profile_json: { summary: resume }, created_by: U('u-jordan'), otp_verified: k === 'cand-3' });
       await ins('applications', { id: sid(`app-${k}`), tenant_id: T1, job_id: sid(job), candidate_id: sid(k), stage, ai_match_score: match,
         ai_match_rationale: `Skill overlap between resume and ${job === 'job-1' ? 'Full-Stack' : job === 'job-2' ? 'Product Design' : 'Analytics'} requirements.`,

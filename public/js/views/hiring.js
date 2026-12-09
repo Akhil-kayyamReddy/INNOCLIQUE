@@ -283,7 +283,7 @@ export function openCreateJobModal() {
 /* ================================================================== candidates */
 export async function candidates({ params }) {
   if (params[0]) return candidateDetail(params[0]);
-  const list = await api('/candidates');
+  const [list, recent] = await Promise.all([api('/candidates'), api('/candidates/timeline')]);
   const rows = (items) => items.map((c) => `<tr>
     <td><a href="#/candidates/${esc(c.id)}"><b>${esc(c.name)}</b></a><span class="sub">${esc(c.email)}${c.resume ? ` · ${esc(c.resume)}` : ''}</span></td>
     <td>${esc(c.jobTitle || 'Unassigned')}${c.applicationCount > 1 ? `<span class="sub">+${c.applicationCount - 1} more</span>` : ''}</td>
@@ -296,7 +296,7 @@ export async function candidates({ params }) {
     crumb: 'Candidates',
     html: `
       <div class="page-head">
-        <div><h1>Candidates</h1><p>Add candidates, review AI match scores, and schedule AI or human interviews. Duplicates are matched by email, phone or ATS reference.</p></div>
+        <div><h1>Candidates</h1><p>Add candidates, review AI match scores, and schedule AI or human interviews.</p></div>
         <div class="btn-row">
           <button type="button" class="btn" id="openImport">Import CSV</button>
           <button type="button" class="btn btn-primary" id="openAddCand">+ Add Candidate</button>
@@ -306,7 +306,8 @@ export async function candidates({ params }) {
       <div class="card"><div class="table-wrap"><table>
         <thead><tr><th>Candidate</th><th>Role</th><th>AI Match</th><th>Stage</th><th>Action</th></tr></thead>
         <tbody id="candRows">${rows(list)}</tbody>
-      </table></div></div>`,
+      </table></div></div>
+      ${timelineCard('Recent Candidate Pipeline Timeline', 'Latest candidate actions, invitations, and interview events across all roles.', recent)}`,
     mount(root) {
       bind(root);
       $('#openAddCand', root).addEventListener('click', () => openAddCandidateModal());
@@ -338,7 +339,7 @@ async function candidateDetail(id) {
       </div>
       <div class="grid-2">
         <div class="card">
-          <div class="card-head"><div><h2>Profile & Resume Summary</h2><p>${esc(c.location || '')}${c.experienceYears ? ` · ${c.experienceYears} yrs` : ''} · Source: ${esc((c.source || 'manual').replace('_', ' '))}</p></div>${c.otpVerified ? '<span class="badge b-green">OTP Verified</span>' : '<span class="badge b-gray">Not verified yet</span>'}</div>
+          <div class="card-head"><div><h2>Profile & Resume Summary</h2><p>${esc(c.location || '')}${c.experienceYears ? ` · ${c.experienceYears} yrs` : ''} · Source: ${esc((c.source || 'manual').replace('_', ' '))}</p></div><div class="btn-row">${c.stage ? `<span class="badge b-blue">${esc(c.stage)}</span>` : ''}${c.otpVerified ? '<span class="badge b-green">OTP Verified</span>' : ''}</div></div>
           <p style="font-size:.88rem;color:#334155;white-space:pre-wrap">${esc(c.resume || 'No resume summary yet.')}</p>
         </div>
         <div class="card">
@@ -363,9 +364,9 @@ async function candidateDetail(id) {
       </div>
       ${c.scorecards.length ? `<div class="card">
         <div class="card-head"><div><h2>Scorecards (${c.scorecards.length})</h2></div></div>
-        ${c.scorecards.map((s) => `<div class="list-item"><div><b>Score ${s.score}/100 · ${esc(s.verdict)}</b><span class="sub">${esc(s.jobTitle)} · ${esc(fmtDateTime(s.at))}${s.antiSpoof ? ` · ${esc(s.antiSpoof)}` : ''}</span></div></div>`).join('')}
+        ${c.scorecards.map((s) => `<div class="list-item"><div><b>Score: ${s.score}/100 · ${esc(s.verdict)}</b><span class="sub">${esc(s.jobTitle)} · ${esc(fmtDateTime(s.at))}${s.antiSpoof ? ` · ${esc(s.antiSpoof)}` : ''}</span></div>${s.interviewId ? `<a class="btn btn-sm" href="#/reports/${esc(s.interviewId)}">View Evidence</a>` : ''}</div>`).join('')}
       </div>` : ''}
-      ${timelineCard('Candidate Timeline & History', `Invites, OTP and consent, interviews and actions for ${c.name}.`, c.timeline)}`,
+      ${timelineCard('Candidate Timeline & History', `Complete chronological timeline of invites, OTP/consent, interviews, and actions for ${c.name}.`, c.timeline)}`,
     mount(root) {
       $('#schedCand', root).addEventListener('click', () => openScheduleModal({ candidateId: c.id, jobId: c.jobId }));
       $('#sendComms', root).addEventListener('click', () => openSendCommsModal({ candidateId: c.id }));

@@ -55,6 +55,7 @@ api.post('/candidates', HIRING, tx((db, ctx, req) => candidates.addCandidate(db,
   id: r.candidate.id, name: r.candidate.full_name, applicationId: r.applicationId, match: r.match, reused: r.reused, jobTitle: r.jobTitle
 }))));
 api.post('/candidates/import', HIRING, tx((db, ctx, req) => candidates.importCandidates(db, ctx, req.body)));
+api.get('/candidates/timeline', HIRING, tx((db, ctx) => candidates.recentTimeline(db, ctx)));
 api.get('/candidates/:id', HIRING, tx((db, ctx, req) => candidates.getCandidate(db, ctx, req.params.id)));
 api.post('/applications/:id/stage', HIRING, tx((db, ctx, req) => candidates.setStage(db, ctx, req.params.id, req.body)));
 
