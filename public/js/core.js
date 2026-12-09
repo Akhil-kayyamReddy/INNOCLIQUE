@@ -40,11 +40,28 @@ export const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel
 export const inr = (n) => `₹${Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
 export const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
+/** Dates are shown in the workspace's time zone (e.g. IST), so everyone on a team sees the same clock. */
+const zone = () => session.me?.tenant?.timezone || undefined;
+const HM = { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZoneName: 'short' };
+
 export function fmtDateTime(iso, { time = true } = {}) {
   if (!iso) return '—';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return String(iso);
-  return d.toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', ...(time ? { hour: '2-digit', minute: '2-digit' } : {}) });
+  return d.toLocaleString('en-IN', { timeZone: zone(), day: '2-digit', month: 'short', year: 'numeric', ...(time ? HM : {}) });
+}
+
+/** Timeline label, as in the prototype: "Today, 09:50 IST", "Yesterday, 16:30 IST" or "08 Dec 2026, 16:30 IST". */
+export function fmtWhen(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  const tz = zone();
+  const day = (x) => x.toLocaleDateString('en-CA', { timeZone: tz });
+  const k = day(d);
+  const label = k === day(new Date()) ? 'Today' : k === day(new Date(Date.now() - 86400000)) ? 'Yesterday'
+    : d.toLocaleDateString('en-IN', { timeZone: tz, day: '2-digit', month: 'short', year: 'numeric' });
+  return `${label}, ${d.toLocaleTimeString('en-IN', { timeZone: tz, ...HM })}`;
 }
 export const fmtDate = (iso) => fmtDateTime(iso, { time: false });
 
@@ -55,7 +72,7 @@ export function fmtMs(ms) {
 
 export function todayOffset(days) {
   const d = new Date(Date.now() + days * 86400000);
-  return d.toLocaleDateString('en-CA'); // YYYY-MM-DD in the browser's zone
+  return d.toLocaleDateString('en-CA', { timeZone: zone() }); // YYYY-MM-DD in the workspace's zone
 }
 
 export function toast(msg, kind = 'info') {
@@ -175,7 +192,7 @@ export function timelineCard(title, subtitle, items = []) {
             ${a.source && !['web', 'ui'].includes(a.source) ? `<span class="badge b-gray">${esc(sourceLabel(a.source))}</span>` : ''}
           </div>
           <div style="font-size:.84rem;color:#334155;margin-top:3px">${esc(a.detail)}</div>
-          <div class="tl-meta">${esc(a.atLabel || fmtDateTime(a.at))}</div>
+          <div class="tl-meta">${esc(a.atLabel || fmtWhen(a.at))}</div>
         </div>`).join('')}</div>` : '<p class="sub">No timeline events recorded yet.</p>'}
     </div>`;
 }

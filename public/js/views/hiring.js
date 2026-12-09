@@ -107,7 +107,7 @@ export async function jobs({ params }) {
     crumb: 'Jobs',
     html: `
       <div class="page-head">
-        <div><h1>Jobs & AI Question Setup</h1><p>Create roles from a JD, auto-generate questions and rubrics, and pick interview rounds.</p></div>
+        <div><h1>Jobs & AI Question Setup</h1><p>Create roles manually or from a JD file, auto-generate questions and sample answers, and pick interview rounds.</p></div>
         <button type="button" class="btn btn-primary" id="openCreateJob">+ Create Job</button>
       </div>
       <div class="search-bar"><input type="search" class="input" id="jobSearch" placeholder="Search jobs by title or department..." style="min-width:260px"></div>
@@ -158,14 +158,15 @@ async function jobDetail(id) {
       </div>
       <div class="card">
         <div class="card-head">
-          <div><h2>Role Description</h2><p>${job.rounds.map((r) => `${esc(r.order)}. ${esc(r.title)} (${esc(r.modeLabel)}, ${r.duration} min, pass ${r.passingScore})`).join(' → ')}</p></div>
+          <div><h2>Role Description</h2><p>${esc(job.department)} · Target Benchmark ${job.benchmark}% · ${esc(job.roundType)}</p></div>
           ${statusBadge(job.status)}
         </div>
         ${job.mustHaveSkills?.length ? `<p style="margin-bottom:8px">${job.mustHaveSkills.map((s) => `<span class="badge b-gray" style="margin:0 4px 4px 0">${esc(s)}</span>`).join('')}</p>` : ''}
         <p style="font-size:.9rem;color:#334155;line-height:1.6;white-space:pre-wrap">${esc(job.description)}</p>
+        ${job.rounds.length ? `<p class="sub" style="margin-top:10px"><b>Rounds:</b> ${job.rounds.map((r) => `${esc(r.order)}. ${esc(r.title)} (${esc(r.modeLabel)}, ${r.duration} min, pass ${r.passingScore})`).join(' → ')}</p>` : ''}
       </div>
       <div class="card">
-        <div class="card-head"><div><h2>Candidates & Interview Schedules (${job.applications.length})</h2><p>Pipeline stage, latest round and weighted scoreboard rank.</p></div></div>
+        <div class="card-head"><div><h2>Candidates & Interview Schedules (${job.applications.length})</h2><p>Track each candidate's pipeline stage, scheduled VideoSDK round and weighted scoreboard rank.</p></div></div>
         <div class="table-wrap"><table>
           <thead><tr><th>Candidate</th><th>AI Match</th><th>Stage</th><th>Interview Schedule</th><th>Scoreboard</th><th>Action</th></tr></thead>
           <tbody>${job.applications.map(appRow).join('') || '<tr><td colspan="6">No candidates attached yet.</td></tr>'}</tbody>
@@ -173,7 +174,7 @@ async function jobDetail(id) {
       </div>
       <div class="card">
         <div class="card-head">
-          <div><h2>Interview Questions & AI Rubrics (${job.questions.length})</h2><p>Used by the AI Voice/Avatar interviewer and shown to human interviewers in the room.</p></div>
+          <div><h2>Interview Questions & AI Rubrics (${job.questions.length})</h2><p>Auto-generated or custom questions used in AI Voice/Avatar screening and Human 1:1 rooms.</p></div>
           <div class="btn-row">
             <button type="button" class="btn btn-sm" id="addQ">+ Add Question</button>
             <button type="button" class="btn btn-sm btn-primary" id="genQ">✧ Generate AI Question</button>
@@ -246,7 +247,7 @@ export function openCreateJobModal() {
         <input type="file" id="jdFile" accept=".txt,.md,text/plain" class="input" style="margin-bottom:6px">
         <textarea name="description" id="jdDesc" class="input" rows="4" placeholder="Paste the job description..." required minlength="10"></textarea>
       </div>
-      <div class="btn-row" style="margin-bottom:12px"><button type="button" class="btn btn-sm" id="previewQ">✧ Preview AI Questions & Sample Answers</button></div>
+      <div class="btn-row" style="margin-bottom:12px"><button type="button" class="btn btn-sm" id="previewQ">✧ Auto-Generate AI Questions & Sample Answers</button></div>
       <div id="previewArea" style="margin-bottom:12px"></div>
       <button type="submit" class="btn btn-primary" style="width:100%">Save Job</button>
     </form>`, { wide: true });

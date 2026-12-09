@@ -144,12 +144,15 @@ authRouter.get('/me', async (req, res) => {
   }
   if (!ctx) return res.json({ authenticated: false, features, dev });
   const memberships = ctx.kind === 'staff' ? await withSystem((db) => membershipsOf(db, ctx.userId)) : [];
+  const timezone = ctx.tenantId
+    ? await withSystem((db) => db.val('SELECT default_timezone FROM tenant_settings WHERE tenant_id = $1', [ctx.tenantId]))
+    : null;
   const isPlatformAdmin = ctx.kind === 'staff' && (ctx.role === 'platform_admin' ||
     (await withSystem((db) => db.val('SELECT is_platform_admin FROM users WHERE id = $1', [ctx.userId]))));
   res.json({
     authenticated: true,
     user: { id: ctx.userId || ctx.candidateId, name: ctx.name, email: ctx.email, kind: ctx.kind },
-    role: ctx.role, roleLabel: ctx.roleLabel, tenant: ctx.tenantId ? { id: ctx.tenantId, name: ctx.tenantName } : null,
+    role: ctx.role, roleLabel: ctx.roleLabel, tenant: ctx.tenantId ? { id: ctx.tenantId, name: ctx.tenantName, timezone: timezone || 'Asia/Kolkata' } : null,
     memberships: memberships.map((m) => ({ tenantId: m.tenant_id, tenantName: m.tenant_name, role: m.role, roleLabel: ROLE_LABEL[m.role] })),
     isPlatformAdmin, features, dev
   });
