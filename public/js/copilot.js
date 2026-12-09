@@ -8,11 +8,11 @@ const state = { open: false, messages: [], sessionId: null, busy: false, rec: nu
 
 const PROMPTS = {
   hiring: {
-    overview: ['Create a DevOps Engineer job in Engineering with AI Voice + Human 1:1', 'Add candidate Vikram Rao vikram@acme.in for Senior Full-Stack Engineer', 'Schedule AI Voice interview for Kabir Mehta tomorrow at 4pm', 'Claim the failed invite task'],
+    overview: ['Create a DevOps Engineer job in Engineering with AI Voice + Human 1:1', 'Add candidate Neha Sharma neha@tech.in for Product Designer', 'Schedule AI Avatar interview for Priya Nair tomorrow at 4pm', 'Claim the scheduling conflict task'],
     jobs: ['Create a React Lead job in Engineering with AI Avatar + Human 1:1', 'Create a Sales Manager job in Revenue with AI Voice'],
-    candidates: ['Add candidate Vikram Rao vikram@acme.in for Senior Full-Stack Engineer', 'Schedule Human 1:1 interview for Kabir Mehta tomorrow at 11:30', 'Email Kabir Mehta a reminder about tomorrow'],
-    interviews: ['Schedule AI Voice interview for Kabir Mehta tomorrow at 15:00', 'Open Rohan Verma interview room'],
-    queue: ['Claim the failed invite task', 'Hand off my task to Priya Shah', 'Complete my claimed tasks'],
+    candidates: ['Add candidate Vikram Rao vikram@acme.in for Senior Full-Stack Engineer', 'Schedule Human 1:1 interview for Priya Nair tomorrow at 11:30', 'Email Kabir Mehta a reminder about tomorrow'],
+    interviews: ['Schedule AI Voice interview for Kabir Mehta tomorrow at 15:00', 'Launch Maya Chen interview room'],
+    queue: ['Claim the scheduling conflict task', 'Hand off Rohan task to Priya Shah', 'Complete my claimed tasks'],
     reports: ['Open reports', 'Open the work queue']
   },
   interviewer: {
@@ -20,6 +20,10 @@ const PROMPTS = {
     availability: ['Add availability Thursday 14:00 to 17:00', 'Add availability Tuesday 10:00 to 12:30']
   }
 };
+
+const greeting = () => (isHiring()
+  ? 'Hi! Tell me or speak what you want to get done — I can create jobs with AI questions, add candidates, schedule VideoSDK interviews, claim or hand off queue tasks, or launch a live room without opening a single form. I act with your permissions and everything is audited.'
+  : 'Hi! Tell me or speak what you want to get done — I can add availability windows, claim or complete queue tasks, or open your interviews without opening a single form. I act with your permissions and everything is audited.');
 
 function prompts() {
   const view = (location.hash.replace(/^#\/?/, '').split(/[/?]/)[0]) || 'overview';
@@ -63,10 +67,10 @@ function render() {
   const body = $('#copilotBody');
   body.innerHTML = `
     <div>
-      <div class="cp-label">1-tap actions${SR ? ' (or tap 🎙 to speak)' : ''}</div>
+      <div class="cp-label">1-Tap Actions${SR ? ' (or click 🎙 to speak)' : ''}</div>
       <div class="cp-chips">${prompts().map((c) => `<button type="button" class="cp-chip" data-cp-prompt="${esc(c)}">${esc(c)}</button>`).join('')}</div>
     </div>
-    ${state.messages.length ? '' : '<div class="cp-msg bot"><div>Tell me what to do — create jobs, add or schedule candidates, work the queue, set availability, or send messages. I act with your permissions and everything is audited.</div></div>'}
+    ${state.messages.length ? '' : `<div class="cp-msg bot"><div>${esc(greeting())}</div></div>`}
     ${state.messages.map((m) => `
       <div class="cp-msg ${m.who}${m.failed ? ' failed' : ''}">
         <div>${esc(m.text)}</div>

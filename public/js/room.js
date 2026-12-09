@@ -230,6 +230,8 @@ function lobby(id, data) {
       </div>`,
     async mount(root) {
       let latencyMs = null;
+      let ready = false; // camera/mic check finished
+      const mediaReady = ensureLocalMedia(id);
       const t0 = performance.now();
       fetch('/healthz', { cache: 'no-store' }).then(() => {
         latencyMs = Math.round(performance.now() - t0);
@@ -245,14 +247,12 @@ function lobby(id, data) {
         const shield = $('#deviceShield', root);
         if (hasVideo() && hasAudio()) shield.textContent = '✓ Camera & mic ready';
         else if (hasAudio()) shield.textContent = '✓ Mic ready · no camera';
-        else { shield.textContent = local.failed === 'NotAllowedError' ? 'Camera & mic blocked' : 'No camera or mic found'; shield.classList.add('warn'); }
+        else shield.textContent = local.failed === 'NotAllowedError' ? 'Camera & mic blocked' : 'No camera or mic found';
+        shield.classList.toggle('warn', !hasAudio());
         attachVideos(root);
       };
-      await ensureLocalMedia(id);
-      if (!root.isConnected) { leaveRoom(location.hash); return; }
-      paint();
-      $('#lobbyMic', root).addEventListener('click', () => { local.micOn = !local.micOn; applyTrackState(); paint(); });
-      $('#lobbyCam', root).addEventListener('click', () => { local.camOn = !local.camOn; applyTrackState(); paint(); });
+      $('#lobbyMic', root).addEventListener('click', () => { local.micOn = !local.micOn; applyTrackState(); if (ready) paint(); });
+      $('#lobbyCam', root).addEventListener('click', () => { local.camOn = !local.camOn; applyTrackState(); if (ready) paint(); });
       $('#sendOtp', root)?.addEventListener('click', async (e) => {
         const btn = e.currentTarget;
         const sent = await busy(btn, async () => {
@@ -263,6 +263,8 @@ function lobby(id, data) {
         if (sent && btn.isConnected) { btn.textContent = 'Resend'; $('#otpInput', root).focus(); }
       });
       $('#joinBtn', root).addEventListener('click', (e) => busy(e.currentTarget, async () => {
+        const btn = e.currentTarget;
+        await mediaReady; // report the devices the candidate actually joins with
         const body = { device: { camera: Boolean(local.camOn && hasVideo()), microphone: Boolean(local.micOn && hasAudio()), speaker: true, latencyMs: latencyMs ?? undefined, browser: navigator.userAgent.slice(0, 280) } };
         if (cand) {
           body.consents = Object.fromEntries($$('[data-consent]', root).map((c) => [c.dataset.consent, c.checked]));
@@ -273,10 +275,14 @@ function lobby(id, data) {
             if (!/^\d{6}$/.test(body.code)) throw new Error('Enter the 6-digit code from your email (use “Send code” first).');
           }
         }
-        e.currentTarget.textContent = 'Joining…';
+        btn.textContent = 'Joining…';
         await post(`/interviews/${id}/room/join`, body);
         refresh();
       }));
+      await mediaReady;
+      if (!root.isConnected) { leaveRoom(location.hash); return; }
+      ready = true;
+      paint();
     }
   };
 }
