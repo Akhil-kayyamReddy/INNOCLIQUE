@@ -8,12 +8,12 @@ export class ApiError extends Error {
 }
 
 /** JSON API call. Throws ApiError with the server's message on non-2xx. */
-export async function api(path, { method = 'GET', body, headers = {} } = {}) {
+export async function api(path, { method = 'GET', body, raw, headers = {} } = {}) {
   const res = await fetch(`/api${path}`, {
     method,
     credentials: 'same-origin',
     headers: { Accept: 'application/json', ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...headers },
-    body: body !== undefined ? JSON.stringify(body) : undefined
+    body: raw !== undefined ? raw : body !== undefined ? JSON.stringify(body) : undefined
   });
   const text = await res.text();
   let data = null;
@@ -32,6 +32,12 @@ export const post = (path, body = {}) => api(path, { method: 'POST', body });
 export const patch = (path, body = {}) => api(path, { method: 'PATCH', body });
 export const put = (path, body = {}) => api(path, { method: 'PUT', body });
 export const del = (path) => api(path, { method: 'DELETE' });
+/** Uploads a File as the raw body; the server detects the type from its content. */
+export const uploadFile = (path, file) => api(path, {
+  method: 'POST', raw: file, headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(file.name) }
+});
+export const fmtSize = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+export const DOC_ACCEPT = '.pdf,.docx,.txt,.md,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain';
 
 export const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 export const initials = (s) => String(s || 'U').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase() || 'U';

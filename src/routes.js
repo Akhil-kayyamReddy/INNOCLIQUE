@@ -15,6 +15,8 @@ import * as experts from './services/experts.js';
 import * as platform from './services/platform.js';
 import * as bank from './services/questionBank.js';
 import * as labels from './services/labels.js';
+import * as docs from './services/documents.js';
+import { MAX_UPLOAD_BYTES } from './lib/extract.js';
 import { runCopilot } from './services/copilot.js';
 import { subscribe } from './services/realtime.js';
 import { getObject } from './services/storage.js';
@@ -28,6 +30,16 @@ const tx = (fn) => async (req, res) => {
   if (!res.headersSent) res.json(out ?? { ok: true });
   runInlineJobs();
 };
+
+// File uploads arrive as the raw request body (any content type), with the
+// original name URI-encoded in X-File-Name. The services check the real type.
+const upload = express.raw({ type: () => true, limit: MAX_UPLOAD_BYTES });
+const fileOf = (req) => {
+  let fileName = 'document';
+  try { fileName = decodeURIComponent(req.get('x-file-name') || '') || fileName; } catch { /* keep default */ }
+  return { buffer: Buffer.isBuffer(req.body) ? req.body : null, fileName };
+};
+const sendFile = (res, f) => res.type(f.mime).attachment(f.fileName).set('Cache-Control', 'private, no-store').send(f.body);
 
 const STAFF = allow(ROLES.STAFF);
 const HIRING = allow(ROLES.HIRING);
@@ -48,9 +60,13 @@ api.post('/job-labels', HIRING, tx((db, ctx, req) => labels.createLabel(db, ctx,
 api.patch('/job-labels/:id', HIRING, tx((db, ctx, req) => labels.updateLabel(db, ctx, req.params.id, req.body)));
 api.delete('/job-labels/:id', HIRING, tx((db, ctx, req) => labels.deleteLabel(db, ctx, req.params.id)));
 api.post('/jobs', HIRING, tx((db, ctx, req) => jobs.createJob(db, ctx, req.body)));
+api.post('/jobs/parse-jd', HIRING, upload, tx((db, ctx, req) => docs.parseJobDescription(db, ctx, fileOf(req))));
 api.post('/jobs/preview-questions', HIRING, tx((db, ctx, req) => jobs.previewQuestions(db, ctx, req.body)));
 api.get('/jobs/:id', HIRING, tx((db, ctx, req) => jobs.getJob(db, ctx, req.params.id)));
 api.patch('/jobs/:id', HIRING, tx((db, ctx, req) => jobs.updateJob(db, ctx, req.params.id, req.body)));
+api.post('/jobs/:id/documents', HIRING, upload, tx((db, ctx, req) => docs.uploadJobDocument(db, ctx, req.params.id, fileOf(req))));
+api.get('/jobs/:id/documents/:docId', HIRING, tx(async (db, ctx, req, res) => sendFile(res, await docs.downloadJobDocument(db, ctx, req.params.id, req.params.docId))));
+api.delete('/jobs/:id/documents/:docId', HIRING, tx((db, ctx, req) => docs.deleteJobDocument(db, ctx, req.params.id, req.params.docId)));
 api.put('/jobs/:id/labels', HIRING, tx((db, ctx, req) => labels.setJobLabels(db, ctx, req.params.id, req.body)));
 api.post('/jobs/:id/questions', HIRING, tx((db, ctx, req) => jobs.addQuestion(db, ctx, req.params.id, req.body)));
 api.post('/jobs/:id/questions/generate', HIRING, tx((db, ctx, req) => jobs.generateJobQuestions(db, ctx, req.params.id, req.body)));
@@ -75,6 +91,9 @@ api.post('/candidates', HIRING, tx((db, ctx, req) => candidates.addCandidate(db,
 api.post('/candidates/import', HIRING, tx((db, ctx, req) => candidates.importCandidates(db, ctx, req.body)));
 api.get('/candidates/timeline', HIRING, tx((db, ctx) => candidates.recentTimeline(db, ctx)));
 api.get('/candidates/:id', HIRING, tx((db, ctx, req) => candidates.getCandidate(db, ctx, req.params.id)));
+api.post('/candidates/:id/documents', HIRING, upload, tx((db, ctx, req) => docs.uploadCandidateDocument(db, ctx, req.params.id, fileOf(req), { docType: req.query.type || 'resume' })));
+api.get('/candidates/:id/documents/:docId', HIRING, tx(async (db, ctx, req, res) => sendFile(res, await docs.downloadCandidateDocument(db, ctx, req.params.id, req.params.docId))));
+api.delete('/candidates/:id/documents/:docId', HIRING, tx((db, ctx, req) => docs.deleteCandidateDocument(db, ctx, req.params.id, req.params.docId)));
 api.post('/applications/:id/stage', HIRING, tx((db, ctx, req) => candidates.setStage(db, ctx, req.params.id, req.body)));
 
 /* ------------------------------------------------------------------ candidate self-service */

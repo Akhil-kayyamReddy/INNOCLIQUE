@@ -3,7 +3,7 @@
 import {
   api, post, patch, del, esc, $, $$, toast, fail, openModal, closeModal, bindForm, busy, confirmModal, go, refresh,
   modeBadge, statusBadge, timelineCard, fmtDateTime, fmtMs, todayOffset, tzLabel, plural, session, isHiring, isCandidate,
-  INTERVIEWER_ROLES
+  INTERVIEWER_ROLES, uploadFile, fmtSize, DOC_ACCEPT
 } from '../core.js';
 import { openBankPicker } from './bank.js';
 import { labelChip, labelChips, openManageLabels, openJobLabels } from './labels.js';
@@ -12,6 +12,13 @@ const STAGES = ['applied', 'shortlisted', 'screening', 'interview', 'reviewed', 
 const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);
 const ROUND_TYPES = ['AI Voice + Human 1:1', 'AI Avatar + Human 1:1', 'AI Voice', 'AI Avatar', 'Human 1:1 Video'];
 const ORIGIN_LABEL = { ai_generated: 'AI generated', question_bank: 'From question bank', manual: 'Manual', jd_parsed: 'From JD', expert_contributed: 'Expert contributed' };
+/** Toast text after a resume upload: the re-scored matches, or why there were none. */
+const uploadMessage = (r, prefix = 'Uploaded') => {
+  if (r.noText) return `${prefix} ${r.document.fileName}, but no readable text was found (scanned image?). The match was not changed.`;
+  const changes = r.rescored.map((x) => `${x.jobTitle} ${x.before ?? '—'}% → ${x.after}%`);
+  return `${prefix} ${r.document.fileName}${changes.length ? ` · match re-scored: ${changes.join(', ')}` : ''}`;
+};
+const DOC_TYPE_OPTIONS = [['resume', 'Resume'], ['portfolio', 'Portfolio'], ['id_proof', 'ID proof'], ['other', 'Other']];
 const isEndedStatus = (code) => ['completed', 'cancelled', 'no_show', 'failed'].includes(code);
 
 /* ================================================================== overview */
@@ -181,6 +188,12 @@ async function jobDetail(id) {
         ${job.mustHaveSkills?.length ? `<p style="margin-bottom:8px">${job.mustHaveSkills.map((s) => `<span class="badge b-gray" style="margin:0 4px 4px 0">${esc(s)}</span>`).join('')}</p>` : ''}
         <p style="font-size:.9rem;color:#334155;line-height:1.6;white-space:pre-wrap">${esc(job.description)}</p>
         ${job.rounds.length ? `<p class="sub" style="margin-top:10px"><b>Rounds:</b> ${job.rounds.map((r) => `${esc(r.order)}. ${esc(r.title)} (${esc(r.modeLabel)}, ${r.duration} min, pass ${r.passingScore})`).join(' → ')}</p>` : ''}
+        <div class="btn-row" style="margin-top:12px;align-items:center">
+          <b class="sub" style="margin:0">JD files:</b>
+          ${job.documents.map((d) => `<span class="doc-chip"><a href="/api/jobs/${esc(job.id)}/documents/${esc(d.id)}" download title="${esc(fmtSize(d.size))}${d.uploadedBy ? ` · ${esc(d.uploadedBy)}` : ''}">${esc(d.fileName)}</a><button type="button" data-del-jd="${esc(d.id)}" aria-label="Remove ${esc(d.fileName)}">×</button></span>`).join('') || '<span class="sub" style="margin:0">None attached</span>'}
+          <label class="btn btn-sm" for="jdAttach" style="cursor:pointer">Attach JD File</label>
+          <input type="file" id="jdAttach" accept="${DOC_ACCEPT}" hidden>
+        </div>
       </div>
       <div class="card">
         <div class="card-head"><div><h2>Candidates & Interview Schedules (${job.applications.length})</h2><p>Track each candidate's pipeline stage, scheduled VideoSDK round and weighted scoreboard rank.</p></div></div>
@@ -215,6 +228,15 @@ async function jobDetail(id) {
     mount(root) {
       $('#addCandToJob', root).addEventListener('click', () => openAddCandidateModal(job.id));
       $('#editLabels', root).addEventListener('click', (e) => busy(e.currentTarget, () => openJobLabels(job)));
+      $('#jdAttach', root).addEventListener('change', async (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        try { await uploadFile(`/jobs/${job.id}/documents`, file); toast(`Attached ${file.name}`); refresh(); } catch (err) { fail(err); e.target.value = ''; }
+      });
+      $$('[data-del-jd]', root).forEach((b) => b.addEventListener('click', async () => {
+        if (!(await confirmModal('Remove JD file?', 'The file is deleted. The job description text on this page is not changed.', { confirmLabel: 'Remove', danger: true }))) return;
+        try { await del(`/jobs/${job.id}/documents/${b.dataset.delJd}`); toast('JD file removed'); refresh(); } catch (err) { fail(err); }
+      }));
       $('#importToJob', root).addEventListener('click', () => openImportModal(job.id));
       $('#jobStatus', root).addEventListener('change', async (e) => {
         try { await patch(`/jobs/${job.id}`, { status: e.target.value }); toast(`Job marked ${e.target.value}`); refresh(); } catch (err) { fail(err); }
@@ -271,8 +293,9 @@ export function openCreateJobModal() {
         <div class="field"><label>Work Mode</label><select name="workMode" class="input"><option value="">—</option><option value="onsite">Onsite</option><option value="hybrid">Hybrid</option><option value="remote">Remote</option></select></div>
       </div>
       <div class="field">
-        <label>Upload JD File (.txt) or Paste Job Description</label>
-        <input type="file" id="jdFile" accept=".txt,.md,text/plain" class="input" style="margin-bottom:6px">
+        <label for="jdFile">Upload JD File (PDF, Word or text) or Paste Job Description</label>
+        <input type="file" id="jdFile" accept="${DOC_ACCEPT}" class="input" style="margin-bottom:6px">
+        <span class="sub" id="jdFileNote" style="margin-bottom:6px"></span>
         <textarea name="description" id="jdDesc" class="input" rows="4" placeholder="Paste the job description..." required minlength="10"></textarea>
       </div>
       <div class="btn-row" style="margin-bottom:12px"><button type="button" class="btn btn-sm" id="previewQ">✧ Auto-Generate AI Questions & Sample Answers</button></div>
@@ -280,12 +303,27 @@ export function openCreateJobModal() {
       <button type="submit" class="btn btn-primary" style="width:100%">Save Job</button>
     </form>`, { wide: true });
   let preview = null;
+  let jdFile = null;
   $('#jdFile', box).addEventListener('change', async (e) => {
     const f = e.target.files[0];
+    jdFile = null;
+    $('#jdFileNote', box).textContent = '';
     if (!f) return;
-    if (f.size > 200_000) return toast('That file is too large; paste the text instead.', 'error');
-    $('#jdDesc', box).value = (await f.text()).slice(0, 20000);
-    toast('JD file loaded');
+    $('#jdFileNote', box).textContent = 'Reading file…';
+    try {
+      const jd = await uploadFile('/jobs/parse-jd', f);
+      const form = $('#createJobForm', box);
+      if (!form.title.value.trim() && jd.title) form.title.value = jd.title;
+      $('#jdDesc', box).value = jd.description;
+      jdFile = f;
+      preview = null;
+      $('#previewArea', box).innerHTML = '';
+      $('#jdFileNote', box).textContent = `Read ${jd.description.length.toLocaleString('en-IN')} characters from ${jd.fileName}${jd.skills.length ? ` · skills: ${jd.skills.join(', ')}` : ''}. The file is attached to the job when you save.`;
+    } catch (err) {
+      e.target.value = '';
+      $('#jdFileNote', box).textContent = '';
+      fail(err);
+    }
   });
   $('#previewQ', box).addEventListener('click', (e) => busy(e.currentTarget, async () => {
     const f = Object.fromEntries(new FormData($('#createJobForm', box)));
@@ -302,8 +340,12 @@ export function openCreateJobModal() {
     if (d.workMode) body.workMode = d.workMode;
     if (preview) { body.questions = preview.questions; body.mustHaveSkills = preview.skills; body.generateQuestions = false; }
     const job = await post('/jobs', body);
+    let attachNote = '';
+    if (jdFile) {
+      try { await uploadFile(`/jobs/${job.id}/documents`, jdFile); attachNote = ' · JD file attached'; } catch (err) { attachNote = ` · JD file not attached: ${err.message}`; }
+    }
     closeModal();
-    toast(`Job created with ${plural(job.questions?.length || job.questionCount || 0, 'question')}`);
+    toast(`Job created with ${plural(job.questions?.length || job.questionCount || 0, 'question')}${attachNote}`);
     go(`#/jobs/${job.id}`);
   });
 }
@@ -390,6 +432,28 @@ async function candidateDetail(id) {
           </tr>`).join('') || '<tr><td colspan="6">No interviews scheduled yet.</td></tr>'}</tbody>
         </table></div>
       </div>
+      <div class="card">
+        <div class="card-head">
+          <div><h2>Resume & Documents (${c.documents.length})</h2><p>PDF, Word or text up to 5 MB. A new resume is read automatically and re-scores the AI match; files are deleted after your retention period.</p></div>
+          <div class="btn-row" style="flex-wrap:nowrap">
+            <select id="docType" class="input input-sm" aria-label="Document type">${DOC_TYPE_OPTIONS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select>
+            <label class="btn btn-sm btn-primary" for="docFile" style="cursor:pointer">Upload File</label>
+            <input type="file" id="docFile" accept="${DOC_ACCEPT}" hidden>
+          </div>
+        </div>
+        ${c.documents.map((d) => `
+          <div class="list-item" style="align-items:flex-start">
+            <div style="flex:1;min-width:0">
+              <b>${esc(d.fileName)}</b> ${d.primary ? '<span class="badge b-green">Primary resume</span>' : `<span class="badge b-gray">${esc(d.typeLabel)}</span>`}
+              <span class="sub">${esc(fmtSize(d.size))} · uploaded ${esc(fmtDateTime(d.uploadedAt))}${d.uploadedBy ? ` by ${esc(d.uploadedBy)}` : ''}${d.expiresAt ? ` · kept until ${esc(fmtDateTime(d.expiresAt, { time: false }))}` : ''}</span>
+              ${d.textChars ? `<details class="doc-details"><summary>Extracted text (${d.textChars.toLocaleString('en-IN')} characters)</summary><pre class="doc-text">${esc(d.textPreview)}${d.textChars > d.textPreview.length ? '\n…' : ''}</pre></details>` : '<span class="sub">No readable text (scanned image?).</span>'}
+            </div>
+            <div class="btn-row" style="flex-wrap:nowrap">
+              <a class="btn btn-sm" href="/api/candidates/${esc(c.id)}/documents/${esc(d.id)}" download>Download</a>
+              <button type="button" class="btn btn-sm btn-danger" data-del-doc="${esc(d.id)}">Delete</button>
+            </div>
+          </div>`).join('') || '<p class="sub">No files yet. Upload a resume to score it against the job automatically.</p>'}
+      </div>
       ${c.scorecards.length ? `<div class="card">
         <div class="card-head"><div><h2>Scorecards (${c.scorecards.length})</h2></div></div>
         ${c.scorecards.map((s) => `<div class="list-item"><div><b>Score: ${s.score}/100 · ${esc(s.verdict)}</b><span class="sub">${esc(s.jobTitle)} · ${esc(fmtDateTime(s.at))}${s.antiSpoof ? ` · ${esc(s.antiSpoof)}` : ''}</span></div>${s.interviewId ? `<a class="btn btn-sm" href="#/reports/${esc(s.interviewId)}">View Evidence</a>` : ''}</div>`).join('')}
@@ -400,6 +464,21 @@ async function candidateDetail(id) {
       $('#sendComms', root).addEventListener('click', () => openSendCommsModal({ candidateId: c.id }));
       $$('[data-stage-app]', root).forEach((sel) => sel.addEventListener('change', async () => {
         try { await post(`/applications/${sel.dataset.stageApp}/stage`, { stage: sel.value }); toast('Stage updated'); refresh(); } catch (err) { fail(err); refresh(); }
+      }));
+      $('#docFile', root).addEventListener('change', async (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        const label = $('label[for=docFile]', root);
+        label.textContent = 'Uploading…';
+        try {
+          const r = await uploadFile(`/candidates/${c.id}/documents?type=${$('#docType', root).value}`, file);
+          toast(uploadMessage(r), r.noText ? 'error' : 'info');
+          refresh();
+        } catch (err) { fail(err); label.textContent = 'Upload File'; e.target.value = ''; }
+      });
+      $$('[data-del-doc]', root).forEach((b) => b.addEventListener('click', async () => {
+        if (!(await confirmModal('Delete file?', 'The file and its extracted text are deleted permanently. Match scores are not changed.', { confirmLabel: 'Delete', danger: true }))) return;
+        try { await del(`/candidates/${c.id}/documents/${b.dataset.delDoc}`); toast('File deleted'); refresh(); } catch (err) { fail(err); }
       }));
     }
   };
@@ -421,6 +500,7 @@ export async function openAddCandidateModal(presetJobId = '') {
       </div>
       <div class="field"><label>Job Role</label><select name="jobId" class="input">${jobsList.map((j) => `<option value="${esc(j.id)}" ${j.id === presetJobId ? 'selected' : ''}>${esc(j.title)}</option>`).join('')}</select></div>
       <div class="field"><label>Resume Summary</label><textarea name="resume" class="input" rows="3" placeholder="e.g. 5 yrs React & AWS · Bengaluru"></textarea></div>
+      <div class="field"><label for="candResume">Resume File (optional · PDF, Word or text, up to 5 MB)</label><input type="file" id="candResume" name="resumeFile" accept="${DOC_ACCEPT}" class="input"></div>
       <button type="submit" class="btn btn-primary" style="width:100%">Add Candidate</button>
     </form>`);
   bindForm($('#addCandForm', box), async (d) => {
@@ -428,8 +508,22 @@ export async function openAddCandidateModal(presetJobId = '') {
     if (d.phone) body.phone = d.phone;
     if (d.location) body.location = d.location;
     const r = await post('/candidates', body);
+    const added = r.reused ? `${r.name} already existed — linked to ${r.jobTitle}` : `${r.name} added`;
+    const file = d.resumeFile;
+    if (file && file.size) {
+      $('#addCandForm [type=submit]', box).textContent = 'Reading resume…';
+      try {
+        const up = await uploadFile(`/candidates/${r.id}/documents?type=resume`, file);
+        closeModal();
+        toast(uploadMessage(up, `${added} · resume`), up.noText ? 'error' : 'info');
+      } catch (err) {
+        closeModal();
+        toast(`${added}, but the resume upload failed: ${err.message}`, 'error');
+      }
+      return refresh();
+    }
     closeModal();
-    toast(r.reused ? `${r.name} already existed — linked to ${r.jobTitle} (${r.match}% match)` : `${r.name} added · ${r.match}% match`);
+    toast(`${added} · ${r.match}% match`);
     refresh();
   });
 }

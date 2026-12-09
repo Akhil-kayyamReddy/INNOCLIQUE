@@ -99,8 +99,8 @@ Neither the dev sign-in nor the on-screen OTP exists in production
 | Area | What you can do |
 |---|---|
 | **Overview** | KPIs, upcoming interviews, pipeline and open tasks per role. Platform admins get a cross-tenant view. |
-| **Jobs** | Create jobs with interview rounds (Human video / AI voice / AI avatar). Preview and generate questions. Change the job's status. Move applicants between stages. See the per-job scoreboard and timeline. |
-| **Candidates** | Add a candidate (resume scored against the job's must-have skills). Import a CSV, with duplicate and invalid-row reporting. Message a candidate (email/SMS/WhatsApp). View the full timeline. |
+| **Jobs** | Create jobs with interview rounds (Human video / AI voice / AI avatar), typing the description or uploading a JD file (PDF, Word or text) that pre-fills the form and stays attached to the job. Preview and generate questions. Change the job's status. Move applicants between stages. See the per-job scoreboard and timeline. |
+| **Candidates** | Add a candidate (resume scored against the job's must-have skills). Upload resumes, portfolios and ID proof (PDF, Word or text, up to 5 MB): the text is extracted, a new resume re-scores every application, downloads are audited, and files are deleted after the retention period. Import a CSV, with duplicate and invalid-row reporting. Message a candidate (email/SMS/WhatsApp). View the full timeline. |
 | **Interviews** | Schedule, reschedule, cancel and resend invites. Overlaps are refused for both the interviewer and the candidate, including under concurrent requests (enforced by a database exclusion constraint). Candidates can ask for a new time. |
 | **Interview room** | Lobby: device check, email OTP, recorded consents (DPDP policy `dpdp-2026.1`), simulated liveness check. Stage: camera tiles, live captions (browser speech recognition), shared whiteboard with snapshots, shared notes, bookmarks, presence and an end call. **AI rounds**: the AI interviewer asks questions and follow-ups by voice; the candidate answers by voice or text. |
 | **Feedback & reports** | AI-drafted scorecard (editable, voice dictation), scorecard submission, candidate experience rating. Report with AI summary, transcript, bookmarks, consents, evidence images, ranking and a text export. |
@@ -162,7 +162,7 @@ src/
                    experts, platform, copilot, ai (Claude), notify/providers (SES/Twilio),
                    webhooks, videosdk, storage (S3/local), realtime (SSE), scoreboard, events
 public/            web app (ES modules, no build step): app.js router, js/views/*, js/room.js, js/copilot.js
-db/migrations/     001 supplied schema · 002 app role + RLS hardening · 003 runtime columns · 004 payout line · 005 default voice
+db/migrations/     001 supplied schema · 002 app role + RLS hardening · 003 runtime columns · 004 payout line · 005 default voice · 006 document uploads
 scripts/           migrate.js, seed.js, setup-local-db.sh
 test/              node:test API suite (runs against innoclique_test)
 ```
@@ -222,7 +222,8 @@ Job types:
 - `generate_ai_report`
 - `refresh_job_scoreboard`
 - `deliver_ats_webhook`
-- `dpdp_retention_sweep`
+- `dpdp_retention_sweep` (expired room media, transcripts, uploaded candidate
+  documents and old OTPs)
 
 ### Interview room realtime
 
@@ -283,7 +284,7 @@ const ok = crypto.createHmac('sha256', secret).update(`${t}.${rawBody}`).digest(
 npm test
 ```
 
-There are 54 API tests. They reset and seed `innoclique_test`, start the server
+There are 61 API tests. They reset and seed `innoclique_test`, start the server
 on port 3999 and run the worker synchronously. No external services are called:
 AI uses the rules engine, and messages go to the dev outbox. Override the
 connection with `TEST_DATABASE_URL` / `TEST_MIGRATION_DATABASE_URL`.
@@ -343,6 +344,14 @@ What the tests cover:
 - **Job labels:** per-organization labels with job counts; case-insensitive
   duplicate names and bad colours rejected; tagging and filtering jobs;
   labels never cross organizations; rename and delete keep the jobs.
+- **Documents:**
+  - PDF, Word and text resumes are read, and the match is re-scored;
+  - a newer resume becomes primary; downloads are byte-for-byte and audited;
+  - file type is checked from the content, not the name; corrupt, empty and
+    oversized files are rejected;
+  - documents stay inside the organization and the hiring team;
+  - the retention sweep deletes expired files and records it;
+  - a JD file pre-fills Create Job and attaches to the job.
 - **Copilot (rules engine):** finds the candidate wherever the name sits in
   the command ("Schedule Anika for tomorrow at 3pm"); reads times, modes and
   interviewers; schedules end to end through the API.
@@ -418,6 +427,10 @@ These are stated plainly so nothing is mistaken for finished.
 - **Semantic search / RAG over resumes is not implemented.** The schema's
   pgvector columns are unused. Resume matching is skill-based, using Claude
   when configured.
+- **Uploaded files are not virus-scanned.** The type is checked from the
+  content (PDF, Word .docx or UTF-8 text only), files are capped at 5 MB and
+  always downloaded as attachments, never displayed inline. Scanned (image-only)
+  PDFs are stored, but no text is read from them (there is no OCR).
 - **Realtime is single-instance.** SSE subscribers live in the web process's
   memory. With more than one web instance, use sticky sessions per interview,
   or swap `services/realtime.js` for Postgres `LISTEN/NOTIFY` or Redis pub/sub.
@@ -451,6 +464,9 @@ These are stated plainly so nothing is mistaken for finished.
   download (`GET /api/expert/earnings/:invoice/invoice.txt`).
 - **005_platform_default_voice.sql** adds `ai_voice_profiles.is_platform_default`
   (one at most), set from the AI Console; newly provisioned tenants start with it.
+- **006_document_uploads.sql** adds `candidate_documents.uploaded_by` and
+  `job_documents.extracted_text`, plus indexes for per-candidate and per-job
+  lookups and for the retention sweep.
 
 Useful commands:
 

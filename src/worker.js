@@ -122,8 +122,20 @@ const handlers = {
         summary: 'Purged transcript, bookmarks and whiteboard after the retention period', refs: { candidate_id: i.candidate_id, job_id: i.job_id, interview_id: i.id }
       });
     }
+    // Uploaded resumes and other candidate documents expire with the tenant's retention period.
+    const docs = await db.many(
+      `SELECT d.id, d.tenant_id, d.candidate_id, d.doc_type, d.file_name, d.s3_bucket, d.s3_key FROM candidate_documents d
+       WHERE d.expires_at < NOW() ORDER BY d.expires_at LIMIT 500`);
+    for (const d of docs) {
+      await deleteObject(d.s3_bucket, d.s3_key).catch((e) => log('document delete failed', d.id, e.message));
+      await db.query('DELETE FROM candidate_documents WHERE id = $1', [d.id]);
+      await audit(db, SYSTEM, {
+        tenantId: d.tenant_id, entityType: 'compliance', entityId: d.candidate_id, action: 'retention_purged',
+        summary: `Deleted ${d.doc_type.replace('_', ' ')} “${d.file_name}” after the retention period`, refs: { candidate_id: d.candidate_id }
+      });
+    }
     const otps = await db.query(`DELETE FROM otp_verifications WHERE created_at < NOW() - INTERVAL '2 days'`);
-    return `media ${files}, interviews ${expired.length}, otps ${otps.rowCount}`;
+    return `media ${files}, interviews ${expired.length}, documents ${docs.length}, otps ${otps.rowCount}`;
   }
 };
 

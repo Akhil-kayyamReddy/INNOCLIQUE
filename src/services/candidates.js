@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { parse, notFound, forbidden, conflict, cap, STAGES, MODE_LABEL, localParts, tzShort, maskPhone } from '../lib/util.js';
 import { audit } from './events.js';
 import { matchCandidate } from './ai.js';
+import { listCandidateDocuments } from './documents.js';
 import { timeline, auditDto } from './jobs.js';
 import { ROLES, can } from '../auth.js';
 
@@ -80,6 +81,7 @@ export async function getCandidate(db, ctx, id) {
       ...localParts(i.scheduled_start_at, i.timezone), tz: tzShort(i.timezone), interviewer: i.interviewer || `${MODE_LABEL[i.interview_mode]} Agent`, hasScorecard: i.has_scorecard
     })),
     scorecards: scorecards.map((s) => ({ id: s.id, interviewId: s.interview_id, score: s.overall_score, verdict: cap(s.recommendation), jobTitle: s.job_title, antiSpoof: s.anti_spoof, at: s.submitted_at })),
+    documents: isSelf ? [] : await listCandidateDocuments(db, id),
     timeline: isSelf ? [] : await timeline(db, id)
   };
 }

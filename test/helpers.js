@@ -66,11 +66,13 @@ export const runWorker = () => mods.worker.tick();
 export class Client {
   constructor() { this.cookies = new Map(); }
 
-  async request(method, path, { body, headers = {}, redirect = 'manual' } = {}) {
+  async request(method, path, { body, raw, headers = {}, redirect = 'manual' } = {}) {
     const h = { ...headers };
     if (this.cookies.size) h.cookie = [...this.cookies].map(([k, v]) => `${k}=${v}`).join('; ');
     let payload;
-    if (body !== undefined) {
+    if (raw !== undefined) {
+      payload = raw;
+    } else if (body !== undefined) {
       h['content-type'] = 'application/json';
       payload = JSON.stringify(body);
     }
@@ -84,8 +86,14 @@ export class Client {
       else this.cookies.set(name, value);
     }
     const type = res.headers.get('content-type') || '';
-    const data = type.includes('json') ? await res.json() : await res.text();
+    const binary = /^(application\/(pdf|octet-stream|vnd\.openxml))/.test(type);
+    const data = type.includes('json') ? await res.json() : binary ? Buffer.from(await res.arrayBuffer()) : await res.text();
     return { status: res.status, body: data, headers: res.headers };
+  }
+
+  /** Sends a file the way the web app does: raw bytes, name in X-File-Name. */
+  upload(p, buffer, fileName, contentType = 'application/octet-stream') {
+    return this.request('POST', p, { raw: buffer, headers: { 'content-type': contentType, 'x-file-name': encodeURIComponent(fileName) } });
   }
 
   get(p, o) { return this.request('GET', p, o); }

@@ -3,6 +3,7 @@ import { parse, notFound, forbidden, cap, ROUND_PRESETS, ROUND_DEFAULTS, roundSe
 import { audit } from './events.js';
 import { generateQuestions, extractSkills } from './ai.js';
 import { ensureScoreboardConfig } from './scoreboard.js';
+import { listJobDocuments } from './documents.js';
 import { ROLES, can } from '../auth.js';
 
 const assertHiring = (ctx) => { if (!can(ctx, ROLES.HIRING)) throw forbidden(); };
@@ -96,6 +97,7 @@ export async function getJob(db, ctx, id) {
     } : null,
     scoreboard: { total: a.weighted_total_score, rank: a.rank_position, antiSpoof: a.anti_spoof_status, verdict: a.final_verdict, rounds: a.rounds_completed }
   }));
+  job.documents = await listJobDocuments(db, id);
   job.timeline = await timeline(db, id);
   return job;
 }
