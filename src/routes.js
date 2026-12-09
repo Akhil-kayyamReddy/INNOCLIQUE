@@ -6,6 +6,7 @@ import { HttpError, forbidden, notFound } from './lib/util.js';
 import { ROLES, allow, requireAuth } from './auth.js';
 import * as jobs from './services/jobs.js';
 import * as candidates from './services/candidates.js';
+import * as merge from './services/merge.js';
 import * as interviews from './services/interviews.js';
 import * as room from './services/room.js';
 import * as queue from './services/queue.js';
@@ -90,6 +91,9 @@ api.post('/candidates', HIRING, tx((db, ctx, req) => candidates.addCandidate(db,
 }))));
 api.post('/candidates/import', HIRING, tx((db, ctx, req) => candidates.importCandidates(db, ctx, req.body)));
 api.get('/candidates/timeline', HIRING, tx((db, ctx) => candidates.recentTimeline(db, ctx)));
+api.get('/candidates/duplicates', HIRING, tx((db, ctx) => merge.findDuplicates(db, ctx)));
+api.post('/candidates/duplicates/dismiss', HIRING, tx((db, ctx, req) => merge.dismissDuplicate(db, ctx, req.body)));
+api.post('/candidates/:id/merge', HIRING, tx((db, ctx, req) => merge.mergeCandidates(db, ctx, req.params.id, req.body)));
 api.get('/candidates/:id', HIRING, tx((db, ctx, req) => candidates.getCandidate(db, ctx, req.params.id)));
 api.post('/candidates/:id/documents', HIRING, upload, tx((db, ctx, req) => docs.uploadCandidateDocument(db, ctx, req.params.id, fileOf(req), { docType: req.query.type || 'resume' })));
 api.get('/candidates/:id/documents/:docId', HIRING, tx(async (db, ctx, req, res) => sendFile(res, await docs.downloadCandidateDocument(db, ctx, req.params.id, req.params.docId))));
@@ -101,7 +105,8 @@ api.get('/me/profile', allow('candidate'), tx(async (db, ctx) => {
   const c = await candidates.getCandidate(db, ctx, ctx.candidateId);
   const consents = await db.many(
     `SELECT DISTINCT ON (consent_type) consent_type, granted, policy_version, recorded_at FROM consent_records
-     WHERE subject_type = 'candidate' AND subject_id = $1 ORDER BY consent_type, recorded_at DESC`, [ctx.candidateId]);
+     WHERE subject_type = 'candidate' AND subject_id = ANY($1::uuid[]) ORDER BY consent_type, recorded_at DESC`,
+    [[ctx.candidateId, ...(await merge.mergedIds(db, ctx.candidateId))]]);
   return {
     name: c.name, email: c.email, phone: c.phone, location: c.location, resume: c.resume, otpVerified: c.otpVerified || consents.length > 0,
     applications: c.applications.map((a) => ({ jobTitle: a.jobTitle, stage: a.stage })), interviews: c.interviews.map(({ hasScorecard, ...i }) => i),

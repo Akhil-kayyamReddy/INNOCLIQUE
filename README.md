@@ -104,6 +104,7 @@ Neither the dev sign-in nor the on-screen OTP exists in production
 | **Interviews** | Schedule, reschedule, cancel and resend invites. Overlaps are refused for both the interviewer and the candidate, including under concurrent requests (enforced by a database exclusion constraint). Candidates can ask for a new time. |
 | **Interview room** | Lobby: device check, email OTP, recorded consents (DPDP policy `dpdp-2026.1`), simulated liveness check. Stage: camera tiles, live captions (browser speech recognition), shared whiteboard with snapshots, shared notes, bookmarks, presence and an end call. **AI rounds**: the AI interviewer asks questions and follow-ups by voice; the candidate answers by voice or text. |
 | **Feedback & reports** | AI-drafted scorecard (editable, voice dictation), scorecard submission, candidate experience rating. Report with AI summary, transcript, bookmarks, consents, evidence images, ranking and a text export. |
+| **Duplicate candidates** | Likely duplicates are flagged on the Candidates page and on each profile: the same email ignoring +tags and Gmail dots, the same last 10 phone digits, or the same full name in any order (a name shared by more than five profiles is too common to suggest). Merge two profiles (or pick any two from a profile): applications, interviews, scorecards and files move to the profile you keep, the stronger application wins when both applied to the same job, empty details are filled in, and the other profile is snapshotted and removed from lists. Old links open the combined profile. Pairs can be marked "not the same person". Recruiters and admins only. |
 | **Job labels** | Coloured, per-organization labels ("Urgent", "Campus 2027"). Tag jobs from the job page, filter the jobs list by label, and rename, recolour or delete labels in one dialog. |
 | **Question bank** | Platform standard questions, curated by platform admins and shared read-only with every organization, plus each organization's own questions with sample answers, rubrics, difficulty, skills and expected minutes. Add questions to a job's kit from a picker that ranks them by the job's must-have skills; save any job question back to the bank; archive and restore. |
 | **Work queue** | Shared tasks (reschedule requests, failed invites, overdue feedback, ATS conflicts). Atomic claim: if two people click at once, exactly one wins. Handoff with notes, complete, full history. |
@@ -162,7 +163,7 @@ src/
                    experts, platform, copilot, ai (Claude), notify/providers (SES/Twilio),
                    webhooks, videosdk, storage (S3/local), realtime (SSE), scoreboard, events
 public/            web app (ES modules, no build step): app.js router, js/views/*, js/room.js, js/copilot.js
-db/migrations/     001 supplied schema · 002 app role + RLS hardening · 003 runtime columns · 004 payout line · 005 default voice · 006 document uploads
+db/migrations/     001 supplied schema · 002 app role + RLS hardening · 003 runtime columns · 004 payout line · 005 default voice · 006 document uploads · 007 candidate merge
 scripts/           migrate.js, seed.js, setup-local-db.sh
 test/              node:test API suite (runs against innoclique_test)
 ```
@@ -284,7 +285,7 @@ const ok = crypto.createHmac('sha256', secret).update(`${t}.${rawBody}`).digest(
 npm test
 ```
 
-There are 61 API tests. They reset and seed `innoclique_test`, start the server
+There are 69 API tests. They reset and seed `innoclique_test`, start the server
 on port 3999 and run the worker synchronously. No external services are called:
 AI uses the rules engine, and messages go to the dev outbox. Override the
 connection with `TEST_DATABASE_URL` / `TEST_MIGRATION_DATABASE_URL`.
@@ -352,6 +353,17 @@ What the tests cover:
   - documents stay inside the organization and the hiring team;
   - the retention sweep deletes expired files and records it;
   - a JD file pre-fills Create Job and attaches to the job.
+- **Duplicate candidates:**
+  - the seeded +tag duplicate is found, and the profile further along is
+    suggested; other organizations see nothing;
+  - merging keeps the stronger same-job application and fills blanks;
+  - applications, interviews and files move, and old links point at the
+    combined profile;
+  - profiles with interviews at the same time are refused;
+  - consents recorded under a merged profile still count;
+  - "not the same person" hides a pair; interviewers can't merge;
+  - a name shared by six profiles isn't suggested;
+  - merges never cross organizations.
 - **Copilot (rules engine):** finds the candidate wherever the name sits in
   the command ("Schedule Anika for tomorrow at 3pm"); reads times, modes and
   interviewers; schedules end to end through the API.
@@ -467,6 +479,10 @@ These are stated plainly so nothing is mistaken for finished.
 - **006_document_uploads.sql** adds `candidate_documents.uploaded_by` and
   `job_documents.extracted_text`, plus indexes for per-candidate and per-job
   lookups and for the retention sweep.
+- **007_candidate_merge.sql** adds `candidate_duplicate_dismissals` (pairs
+  marked "not the same person", under tenant RLS) and indexes merge history
+  both ways. Merges themselves are recorded in the original
+  `candidate_merge_logs` table, with a snapshot of the merged profile.
 
 Useful commands:
 

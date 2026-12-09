@@ -115,6 +115,7 @@ function errorHandler(err, req, res, _next) {
   if (res.headersSent) return;
   const body = { error: message, requestId: req.requestId };
   if (err.owner) body.owner = err.owner;
+  if (err.mergedInto) body.mergedInto = err.mergedInto;
   res.status(status).json(body);
 }
 

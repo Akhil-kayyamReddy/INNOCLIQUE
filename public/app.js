@@ -300,6 +300,11 @@ async function route({ keepScroll = false } = {}) {
   } catch (err) {
     if (seq !== renderSeq) return;
     if (err instanceof ApiError && err.status === 401) { session.me = null; return showLogin('Your session has ended. Please sign in again.'); }
+    if (err instanceof ApiError && err.body?.mergedInto) {
+      toast('That profile was merged — showing the combined profile.');
+      location.replace(`#/candidates/${err.body.mergedInto}`);
+      return;
+    }
     current?.view?.unmount?.(hash);
     current = { hash, view: null };
     content.innerHTML = `<div class="card error-card"><h2>${err.status === 404 ? 'Not found' : err.status === 403 ? 'Access denied' : 'Something went wrong'}</h2><p class="sub" style="margin:6px 0 12px">${esc(err.message)}</p><div class="btn-row"><button type="button" class="btn" id="retryBtn">Retry</button><a class="btn btn-primary" href="${homeRoute()}">Go home</a></div></div>`;

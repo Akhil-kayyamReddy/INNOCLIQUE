@@ -7,6 +7,7 @@ import {
 } from '../core.js';
 import { openBankPicker } from './bank.js';
 import { labelChip, labelChips, openManageLabels, openJobLabels } from './labels.js';
+import { duplicatesPage, canMerge, openMergePicker, profileDuplicates, mergedProfilesCard, mountProfileDuplicates } from './duplicates.js';
 
 const STAGES = ['applied', 'shortlisted', 'screening', 'interview', 'reviewed', 'offer', 'hired', 'rejected', 'withdrawn'];
 const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);
@@ -352,10 +353,12 @@ export function openCreateJobModal() {
 
 /* ================================================================== candidates */
 export async function candidates({ params }) {
+  if (params[0] === 'duplicates') return duplicatesPage();
   if (params[0]) return candidateDetail(params[0]);
-  const [list, recent] = await Promise.all([api('/candidates'), api('/candidates/timeline')]);
+  const [list, recent, dups] = await Promise.all([api('/candidates'), api('/candidates/timeline'), api('/candidates/duplicates')]);
+  const dupIds = new Set(dups.flatMap((p) => p.candidates.map((c) => c.id)));
   const rows = (items) => items.map((c) => `<tr>
-    <td><a href="#/candidates/${esc(c.id)}"><b>${esc(c.name)}</b></a><span class="sub">${esc(c.email)}${c.resume ? ` · ${esc(c.resume)}` : ''}</span></td>
+    <td><a href="#/candidates/${esc(c.id)}"><b>${esc(c.name)}</b></a>${dupIds.has(c.id) ? ' <span class="badge b-amber">Possible duplicate</span>' : ''}<span class="sub">${esc(c.email)}${c.resume ? ` · ${esc(c.resume)}` : ''}</span></td>
     <td>${esc(c.jobTitle || 'Unassigned')}${c.applicationCount > 1 ? `<span class="sub">+${c.applicationCount - 1} more</span>` : ''}</td>
     <td><span class="badge b-blue">${c.match ?? '—'}%</span></td>
     <td><span class="badge b-gray">${esc(c.stage || '—')}</span></td>
@@ -372,6 +375,7 @@ export async function candidates({ params }) {
           <button type="button" class="btn btn-primary" id="openAddCand">+ Add Candidate</button>
         </div>
       </div>
+      ${dups.length ? `<div class="card notice dup-banner"><span>${plural(dups.length, 'possible duplicate profile')} found — merge them so interviews and history stay in one place.</span><a class="btn btn-sm btn-primary" href="#/candidates/duplicates">Review Duplicates</a></div>` : ''}
       <div class="search-bar"><input type="search" class="input" id="candSearch" placeholder="Search by name, email or role..." style="min-width:260px"></div>
       <div class="card"><div class="table-wrap"><table>
         <thead><tr><th>Candidate</th><th>Role</th><th>AI Match</th><th>Stage</th><th>Action</th></tr></thead>
@@ -403,10 +407,12 @@ async function candidateDetail(id) {
           <p>${esc(c.email)}${c.phone ? ` · ${esc(c.phone)}` : ''} · ${esc(c.jobTitle || 'Unassigned role')} · AI Match ${c.match ?? '—'}%</p>
         </div>
         <div class="btn-row">
+          ${canMerge() ? '<button type="button" class="btn" id="mergeCand">Merge Duplicate…</button>' : ''}
           <button type="button" class="btn" id="sendComms">Send Email / SMS</button>
           <button type="button" class="btn btn-primary" id="schedCand">+ Schedule Round</button>
         </div>
       </div>
+      ${profileDuplicates(c)}
       <div class="grid-2">
         <div class="card">
           <div class="card-head"><div><h2>Profile & Resume Summary</h2><p>${esc(c.location || '')}${c.experienceYears ? ` · ${c.experienceYears} yrs` : ''} · Source: ${esc((c.source || 'manual').replace('_', ' '))}</p></div><div class="btn-row">${c.stage ? `<span class="badge b-blue">${esc(c.stage)}</span>` : ''}${c.otpVerified ? '<span class="badge b-green">OTP Verified</span>' : ''}</div></div>
@@ -458,10 +464,13 @@ async function candidateDetail(id) {
         <div class="card-head"><div><h2>Scorecards (${c.scorecards.length})</h2></div></div>
         ${c.scorecards.map((s) => `<div class="list-item"><div><b>Score: ${s.score}/100 · ${esc(s.verdict)}</b><span class="sub">${esc(s.jobTitle)} · ${esc(fmtDateTime(s.at))}${s.antiSpoof ? ` · ${esc(s.antiSpoof)}` : ''}</span></div>${s.interviewId ? `<a class="btn btn-sm" href="#/reports/${esc(s.interviewId)}">View Evidence</a>` : ''}</div>`).join('')}
       </div>` : ''}
+      ${mergedProfilesCard(c)}
       ${timelineCard('Candidate Timeline & History', `Complete chronological timeline of invites, OTP/consent, interviews, and actions for ${c.name}.`, c.timeline)}`,
     mount(root) {
       $('#schedCand', root).addEventListener('click', () => openScheduleModal({ candidateId: c.id, jobId: c.jobId }));
       $('#sendComms', root).addEventListener('click', () => openSendCommsModal({ candidateId: c.id }));
+      $('#mergeCand', root)?.addEventListener('click', () => openMergePicker(c));
+      mountProfileDuplicates(root, c);
       $$('[data-stage-app]', root).forEach((sel) => sel.addEventListener('change', async () => {
         try { await post(`/applications/${sel.dataset.stageApp}/stage`, { stage: sel.value }); toast('Stage updated'); refresh(); } catch (err) { fail(err); refresh(); }
       }));

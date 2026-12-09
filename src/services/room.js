@@ -71,7 +71,7 @@ export async function getRoom(db, ctx, id) {
   const org = await db.val('SELECT name FROM organizations WHERE id = $1', [iv.tenant_id]);
   const verified = role === 'candidate' ? await otpVerified(db, iv) : true;
   const consents = role === 'candidate'
-    ? (await db.many(`SELECT DISTINCT ON (consent_type) consent_type, granted FROM consent_records WHERE interview_id = $1 AND subject_id = $2 ORDER BY consent_type, recorded_at DESC`, [id, iv.candidate_id]))
+    ? (await db.many(`SELECT DISTINCT ON (consent_type) consent_type, granted FROM consent_records WHERE interview_id = $1 AND subject_type = 'candidate' ORDER BY consent_type, recorded_at DESC`, [id]))
       .filter((c) => c.granted).map((c) => c.consent_type)
     : [];
   const joined = Boolean(participant?.joined_at && !participant?.left_at) || (role === 'observer' && iv.status === 'in_progress');

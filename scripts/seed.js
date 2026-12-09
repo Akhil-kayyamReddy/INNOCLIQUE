@@ -222,6 +222,12 @@ export async function seed({ url = config.migrationDatabaseUrl, log = console.lo
         ai_match_rationale: `Skill overlap between resume and ${job === 'job-1' ? 'Full-Stack' : job === 'job-2' ? 'Product Design' : 'Analytics'} requirements.`,
         source: 'manual', current_round_id: sid(`${job}-r1`) });
     }
+    // A likely duplicate for the merge demo: Priya applied again through a CSV import with a +tag address.
+    await ins('candidates', { id: sid('cand-7'), tenant_id: T1, full_name: 'Priya Nair', email: 'priya.nair+jobs@example.in', phone_e164: '+919840012345',
+      ats_source: 'csv_import', current_location: 'Chennai', created_at: at(0, '09:29'), total_experience_yrs: 5,
+      resume_summary: 'UX Research, usability testing & service design · Chennai', parsed_profile_json: { summary: 'UX Research' }, created_by: U('u-jordan') });
+    await ins('applications', { id: sid('app-cand-7'), tenant_id: T1, job_id: sid('job-2'), candidate_id: sid('cand-7'), stage: 'applied', ai_match_score: 79,
+      ai_match_rationale: 'Skill overlap between resume and Product Design requirements.', source: 'csv_import', current_round_id: sid('job-2-r1') });
 
     /* ---------------- interviews ---------------- */
     const ivs = [

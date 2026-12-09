@@ -4,6 +4,7 @@ import { audit } from './events.js';
 import { matchCandidate } from './ai.js';
 import { listCandidateDocuments } from './documents.js';
 import { timeline, auditDto } from './jobs.js';
+import { findDuplicates, mergeHistory, mergedIds, mergedNotFound } from './merge.js';
 import { ROLES, can } from '../auth.js';
 
 const assertHiring = (ctx) => { if (!can(ctx, ROLES.HIRING)) throw forbidden(); };
@@ -50,7 +51,7 @@ export async function getCandidate(db, ctx, id) {
   const isSelf = ctx.kind === 'candidate' && ctx.candidateId === id;
   if (!isSelf) assertHiring(ctx);
   const c = await db.one('SELECT * FROM candidates WHERE id = $1 AND deleted_at IS NULL', [id]);
-  if (!c) throw notFound('Candidate');
+  if (!c) throw await mergedNotFound(db, id);
   const applications = await db.many(
     `SELECT a.id, a.stage, a.ai_match_score, a.ai_match_rationale, a.source, a.created_at, j.id AS job_id, j.title AS job_title
      FROM applications a JOIN jobs j ON j.id = a.job_id WHERE a.candidate_id = $1 ORDER BY a.updated_at DESC`,
@@ -82,7 +83,9 @@ export async function getCandidate(db, ctx, id) {
     })),
     scorecards: scorecards.map((s) => ({ id: s.id, interviewId: s.interview_id, score: s.overall_score, verdict: cap(s.recommendation), jobTitle: s.job_title, antiSpoof: s.anti_spoof, at: s.submitted_at })),
     documents: isSelf ? [] : await listCandidateDocuments(db, id),
-    timeline: isSelf ? [] : await timeline(db, id)
+    duplicates: isSelf ? [] : await findDuplicates(db, ctx, { candidateId: id }),
+    mergedProfiles: isSelf ? [] : await mergeHistory(db, id),
+    timeline: isSelf ? [] : await timeline(db, [id, ...(await mergedIds(db, id))])
   };
 }
 

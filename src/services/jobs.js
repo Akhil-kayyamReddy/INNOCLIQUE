@@ -9,13 +9,15 @@ import { ROLES, can } from '../auth.js';
 const assertHiring = (ctx) => { if (!can(ctx, ROLES.HIRING)) throw forbidden(); };
 
 /** Audit timeline for an entity, including events that reference it. */
+/** Audit history of one entity, or of several (a candidate and the profiles merged into it). */
 export async function timeline(db, id, limit = 60) {
+  const ids = (Array.isArray(id) ? id : [id]).map(String);
   const rows = await db.many(
     `SELECT id, entity_type, entity_id, action, summary_text, actor_name, actor_role, source, created_at
      FROM entity_audit_logs
-     WHERE entity_id = $1 OR after_json->>'job_id' = $2 OR after_json->>'candidate_id' = $2 OR after_json->>'interview_id' = $2
+     WHERE entity_id = ANY($1::uuid[]) OR after_json->>'job_id' = ANY($2::text[]) OR after_json->>'candidate_id' = ANY($2::text[]) OR after_json->>'interview_id' = ANY($2::text[])
      ORDER BY created_at DESC LIMIT $3`,
-    [id, String(id), limit]
+    [ids, ids, limit]
   );
   return rows.map(auditDto);
 }
