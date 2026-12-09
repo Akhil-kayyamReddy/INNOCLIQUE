@@ -34,6 +34,15 @@ docker compose run --rm migrate node scripts/seed.js   # demo data (dev only)
 Open http://localhost:3000. Compose starts Postgres with pgvector, runs the
 migrations once, then starts the web app and a separate worker.
 
+If Docker says port 5432 is not available (a local PostgreSQL is running, or
+Windows has reserved the port), publish the database on another port. The app
+itself is unaffected; only tools on your machine use this port.
+
+```powershell
+$env:DB_PORT = "55432"      # PowerShell; on macOS/Linux: export DB_PORT=55432
+docker compose up --build
+```
+
 ### Option B — local PostgreSQL
 
 ```bash

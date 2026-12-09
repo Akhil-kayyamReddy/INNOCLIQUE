@@ -39,7 +39,10 @@ services:
       # Creates the innoclique_owner / innoclique_app roles, databases and extensions on first start.
       - ./scripts/setup-local-db.sh:/docker-entrypoint-initdb.d/10-innoclique.sh:ro
     ports:
-      - "127.0.0.1:5432:5432"
+      # For tools on your machine (psql, npm test). The app and worker reach the
+      # database inside Docker, so if 5432 is taken or reserved (common on
+      # Windows) pick another host port: DB_PORT=55432 docker compose up --build
+      - "127.0.0.1:${DB_PORT:-5432}:5432"
     healthcheck:
       # TCP check: only passes once init scripts have finished.
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d innoclique"]
