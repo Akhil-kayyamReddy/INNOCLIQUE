@@ -474,11 +474,17 @@ export async function submitScorecard(db, ctx, interviewId, input) {
   return { scorecardId: sc.id };
 }
 
+/**
+ * Question kit for an interview: its round's questions, or, when the round has none of its own
+ * (e.g. a human follow-up round), every question on the job, as the prototype shows them. Params: $1 job, $2 round.
+ */
+export const KIT_SCOPE = `($2::uuid IS NULL OR round_id = $2 OR NOT EXISTS (SELECT 1 FROM job_round_questions k WHERE k.round_id = $2))`;
+
 export async function draftFeedback(db, ctx, interviewId, input = {}) {
   const { note } = parse(z.object({ note: z.string().max(2000).optional() }), input);
   const iv = await loadInterview(db, interviewId);
   if (ctx.kind !== 'staff' || !canAccessInterview(ctx, iv)) throw forbidden();
-  const questions = await db.many(`SELECT question_text, sample_answer FROM job_round_questions WHERE job_id = $1 AND ($2::uuid IS NULL OR round_id = $2) ORDER BY question_order`, [iv.job_id, iv.round_id]);
+  const questions = await db.many(`SELECT question_text, sample_answer FROM job_round_questions WHERE job_id = $1 AND ${KIT_SCOPE} ORDER BY question_order, created_at`, [iv.job_id, iv.round_id]);
   const transcript = await db.many('SELECT speaker_role, speaker_name, transcript_text FROM interview_transcript_segments WHERE interview_id = $1 ORDER BY sequence_no', [interviewId]);
   const bookmarks = await db.many('SELECT note FROM interview_bookmarks WHERE interview_id = $1 ORDER BY created_at', [interviewId]);
   return aiDraftFeedback({

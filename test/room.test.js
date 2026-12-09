@@ -1,6 +1,6 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { startTestServer, stopTestServer, signIn, Client, BASE, runWorker, db, ALL_CONSENTS, DEVICE } from './helpers.js';
+import { startTestServer, stopTestServer, signIn, Client, BASE, runWorker, db, seedId, ALL_CONSENTS, DEVICE } from './helpers.js';
 
 before(startTestServer);
 after(stopTestServer);
@@ -200,4 +200,13 @@ test('AI interviewer runs the round and produces an AI report', async () => {
   assert.ok(rep.aiReport.score >= 0 && rep.aiReport.score <= 100);
   assert.ok(rep.aiReport.summary.length > 10);
   assert.ok(rep.transcript.filter((s) => s.role === 'ai_agent').length >= 2);
+});
+
+test('a round without its own questions shows the job question kit to the interviewer', async () => {
+  // Maya Chen's interview is the Product Designer human round, which has no questions of its own.
+  const avery = await signIn('Avery Brooks');
+  const room = await avery.get(`/api/interviews/${seedId('int-1')}/room`);
+  assert.equal(room.status, 200, JSON.stringify(room.body));
+  const texts = room.body.questions.map((q) => q.q);
+  assert.ok(texts.includes('Tell us about a complex enterprise workflow you simplified.'), `got: ${texts.join(' | ')}`);
 });

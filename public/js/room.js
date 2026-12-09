@@ -428,7 +428,7 @@ function renderDrawer(root) {
   const body = $('#drawerBody', root);
   const { data } = S;
   if (S.tab === 'Questions') {
-    body.innerHTML = data.questions.map((q, i) => `<div class="list-item" style="display:block"><div style="font-weight:650;font-size:.84rem">Q${i + 1}. ${esc(q.q)}</div><div class="sub" style="margin-top:3px"><b>Rubric:</b> ${esc(q.sample)}</div></div>`).join('') || '<p class="sub">No questions in this round\'s kit.</p>';
+    body.innerHTML = data.questions.map((q, i) => `<div class="list-item" style="display:block"><div style="font-weight:650;font-size:.84rem">Q${i + 1}. ${esc(q.q)}</div><div class="sub" style="margin-top:3px"><b>Sample answer:</b> ${esc(q.sample)}</div></div>`).join('') || '<p class="sub">No questions in this round\'s kit.</p>';
   } else if (S.tab === 'Resume') {
     const c = data.candidate;
     body.innerHTML = `<p style="font-weight:650;margin-bottom:4px">${esc(c.name)}</p><p class="sub" style="margin-bottom:10px">${esc(c.email || '')}</p><p style="font-size:.84rem;margin-bottom:12px;white-space:pre-wrap">${esc(c.resume || 'No resume summary.')}</p>${c.match != null ? `<span class="badge b-blue">AI profile match: ${c.match}%</span>` : ''}`;
@@ -486,7 +486,7 @@ function bindDock(root) {
     if (!(await confirmModal(data.canEnd ? (role === 'candidate' ? 'Finish interview?' : 'End call?') : 'Leave call?', msg, { confirmLabel: data.canEnd ? (role === 'candidate' ? 'Finish' : 'End Call') : 'Leave', danger: true }))) return;
     try {
       const r = await post(`/interviews/${S.id}/room/end`, {});
-      if (r.ended) { toast('Interview ended'); refresh(); } else go(isAi || role !== 'candidate' ? '#/interviews' : '#/interviews');
+      if (r.ended) { toast(role === 'candidate' ? 'Interview ended' : 'Interview ended — ready for quick AI-assisted feedback'); refresh(); } else go(isAi || role !== 'candidate' ? '#/interviews' : '#/interviews');
     } catch (err) { fail(err); }
   });
   $('#closeDrawer', root).addEventListener('click', () => { S.drawerOpen = false; renderDrawer(root); });
@@ -764,16 +764,16 @@ async function staffFeedback(id) {
   const iv = await api(`/interviews/${id}`);
   const F = { verdict: 'Advance', score: 80, assisted: false, prompt: '' };
   return {
-    crumb: 'Interview Feedback',
+    crumb: 'Interview Room',
     html: `
       <div class="fb-shell">
         <div class="page-head">
           <div><h1>Post-Interview Feedback</h1><p>${esc(iv.candidateName)} · ${esc(iv.jobTitle)} · ${esc(iv.roundTitle || iv.mode)} · ${esc(iv.status)}</p></div>
-          ${iv.hasScorecard ? '<span class="badge b-blue">A scorecard exists — submitting updates yours</span>' : '<span class="badge b-green">✓ Call completed</span>'}
+          ${iv.hasScorecard ? '<span class="badge b-blue">A scorecard exists — submitting updates yours</span>' : `<span class="badge ${iv.antiSpoof?.flagged ? 'b-amber' : 'b-green'}">✓ Call Completed${iv.antiSpoof ? ` · Anti-Spoof ${iv.antiSpoof.flagged ? 'flagged' : `${iv.antiSpoof.score}%`}` : ''}</span>`}
         </div>
         <div class="fb-ai-banner">
           <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px">
-            <div><b style="font-size:.9rem;color:var(--brand-dark)">✦ AI Feedback Assistant</b><span class="sub">Drafts from the transcript, bookmarks and your note. You review and edit before submitting.</span></div>
+            <div><b style="font-size:.9rem;color:var(--brand-dark)">✦ AI Copilot Feedback Assistant</b><span class="sub">Skip manual typing — auto-draft from the transcript & bookmarks, or speak/type a quick note. You review before submitting.</span></div>
             <button type="button" class="btn btn-sm btn-primary" id="aiDraft">✧ Auto-Draft from Interview</button>
           </div>
           <form id="fbPromptForm" class="cp-input-row">

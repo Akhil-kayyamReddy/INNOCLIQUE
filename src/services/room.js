@@ -10,7 +10,7 @@ import { joinConfig } from './videosdk.js';
 import { putObject } from './storage.js';
 import { publish } from './realtime.js';
 import { interviewerTurn } from './ai.js';
-import { loadInterview, canAccessInterview, interviewDto, completeInterview } from './interviews.js';
+import { loadInterview, canAccessInterview, interviewDto, completeInterview, KIT_SCOPE } from './interviews.js';
 import { ROLES, can, verifyOtp } from '../auth.js';
 
 export const POLICY_VERSION = 'dpdp-2026.1';
@@ -61,7 +61,7 @@ export async function getRoom(db, ctx, id) {
   const isStaff = role !== 'candidate';
   const participant = await participantFor(db, ctx, iv, role);
   const cand = await db.one(`SELECT c.full_name, c.email, c.resume_summary, a.ai_match_score FROM candidates c JOIN applications a ON a.id = $2 WHERE c.id = $1`, [iv.candidate_id, iv.application_id]);
-  const questions = await (isStaff ? db.many(`SELECT id, question_text, sample_answer, question_type FROM job_round_questions WHERE job_id = $1 AND ($2::uuid IS NULL OR round_id = $2) ORDER BY question_order`, [iv.job_id, iv.round_id]) : []);
+  const questions = await (isStaff ? db.many(`SELECT id, question_text, sample_answer, question_type FROM job_round_questions WHERE job_id = $1 AND ${KIT_SCOPE} ORDER BY question_order, created_at`, [iv.job_id, iv.round_id]) : []);
   const transcript = await db.many('SELECT * FROM interview_transcript_segments WHERE interview_id = $1 ORDER BY sequence_no', [id]);
   const bookmarks = await (isStaff ? db.many(`SELECT b.id, b.note, b.timestamp_ms, u.full_name AS by FROM interview_bookmarks b LEFT JOIN users u ON u.id = b.created_by WHERE b.interview_id = $1 ORDER BY b.created_at`, [id]) : []);
   const wb = await db.one('SELECT latest_elements_json, latest_text_content, revision_count FROM whiteboard_sessions WHERE interview_id = $1', [id]);
@@ -346,7 +346,7 @@ export async function aiTurn(ctx, id, input = {}) {
     if (role !== 'candidate') throw forbidden('Only the candidate talks to the AI interviewer.');
     if (iv.interview_mode === 'human_video') throw badRequest('This is a human-led interview.');
     if (answer) await appendSegment(db, iv, { role: 'candidate', name: iv.candidate_name, text: answer });
-    const questions = await db.many(`SELECT question_text, sample_answer FROM job_round_questions WHERE job_id = $1 AND ($2::uuid IS NULL OR round_id = $2) ORDER BY question_order`, [iv.job_id, iv.round_id]);
+    const questions = await db.many(`SELECT question_text, sample_answer FROM job_round_questions WHERE job_id = $1 AND ${KIT_SCOPE} ORDER BY question_order, created_at`, [iv.job_id, iv.round_id]);
     const transcript = await db.many('SELECT speaker_role, speaker_name, transcript_text FROM interview_transcript_segments WHERE interview_id = $1 ORDER BY sequence_no', [id]);
     return { iv, questions, transcript, state: iv.ai_agent_state_json || {} };
   });

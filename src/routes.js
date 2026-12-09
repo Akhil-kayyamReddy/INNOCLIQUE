@@ -78,7 +78,11 @@ api.post('/interviews', HIRING, tx((db, ctx, req) => interviews.scheduleIntervie
 api.get('/interviews/:id', allow([...ROLES.STAFF, 'candidate']), tx(async (db, ctx, req) => {
   const iv = await interviews.loadInterview(db, req.params.id);
   if (!interviews.canAccessInterview(ctx, iv)) throw forbidden();
-  return interviews.interviewDto(iv);
+  // Staff also get the liveness result, shown on the post-interview feedback badge.
+  const spoof = ctx.kind === 'staff'
+    ? await db.one('SELECT MAX(liveness_score) AS score, bool_or(is_spoof_detected) AS flagged FROM anti_spoof_events WHERE interview_id = $1', [iv.id])
+    : null;
+  return { ...interviews.interviewDto(iv), ...(spoof?.score != null ? { antiSpoof: { score: Math.round(Number(spoof.score)), flagged: Boolean(spoof.flagged) } } : {}) };
 }));
 api.post('/interviews/:id/reschedule', HIRING, tx((db, ctx, req) => interviews.rescheduleInterview(db, ctx, req.params.id, req.body)));
 api.post('/interviews/:id/request-reschedule', allow([...ROLES.STAFF, 'candidate']), tx((db, ctx, req) => interviews.requestReschedule(db, ctx, req.params.id, req.body)));
