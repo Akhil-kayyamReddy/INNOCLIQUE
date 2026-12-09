@@ -4,7 +4,7 @@
 import { z } from 'zod';
 import { config } from '../config.js';
 import {
-  parse, forbidden, notFound, conflict, badRequest, ROLE_LABEL, ENTITY_LABEL, randomToken, sha256, encrypt, cap, localParts, tzShort
+  parse, forbidden, notFound, conflict, badRequest, ROLE_LABEL, ENTITY_LABEL, randomToken, sha256, encrypt, cap, localParts, tzShort, maskPhone
 } from '../lib/util.js';
 import { audit } from './events.js';
 import { queueDelivery, renderTemplate } from './notify.js';
@@ -242,8 +242,8 @@ export async function billing(db, ctx) {
 
 /* ------------------------------------------------------------------ notification rules */
 const TRIGGER_LABEL = {
-  candidate_invite: 'Candidate interview invitation', reminder_1h: '1-hour interview reminder', scheduling_conflict: 'Scheduling conflict',
-  overdue_feedback: 'Overdue interviewer feedback', scorecard_ready: 'Scorecard ready for review', invite_bounced: 'Invitation bounced'
+  candidate_invite: 'Candidate Interview Invitation', reminder_1h: '1-Hour Interview Reminder', scheduling_conflict: 'Scheduling Conflict',
+  overdue_feedback: 'Overdue Interviewer Feedback', scorecard_ready: 'Scorecard & Report Ready', invite_bounced: 'Invitation Bounced'
 };
 
 export async function listRules(db, ctx) {
@@ -296,19 +296,27 @@ export async function markAlertsRead(db, ctx, { id = null } = {}) {
   return { updated: r.rowCount };
 }
 
-const CHANNEL_LABEL = { email: 'Email (SES)', sms: 'SMS (Twilio)', whatsapp: 'WhatsApp (Twilio)', in_app: 'In-App' };
+const CHANNEL_LABEL = { email: 'Email (AWS SES)', sms: 'SMS (Twilio)', whatsapp: 'WhatsApp (Twilio)', in_app: 'In-App' };
 const PROVIDER_LABEL = { aws_ses: 'AWS SES', twilio: 'Twilio', in_app: 'In-App', dev_outbox: 'Dev outbox (not sent)' };
 
 export async function listDeliveries(db, ctx) {
   hiring(ctx);
   const tz = (await db.val('SELECT default_timezone FROM tenant_settings WHERE tenant_id = $1', [ctx.tenantId])) || 'Asia/Kolkata';
-  const rows = await db.many('SELECT * FROM notification_deliveries ORDER BY created_at DESC LIMIT 100');
+  // Name the recipient where the address belongs to a candidate or teammate; phone numbers are masked.
+  const rows = await db.many(
+    `SELECT d.*, COALESCE(
+       (SELECT c.full_name FROM candidates c WHERE c.deleted_at IS NULL AND (c.email = d.recipient_address OR c.phone_e164 = d.recipient_address) LIMIT 1),
+       (SELECT u.full_name FROM users u WHERE u.email = d.recipient_address LIMIT 1)) AS recipient_name
+     FROM notification_deliveries d ORDER BY d.created_at DESC LIMIT 100`
+  );
   return rows.map((d) => {
     const p = localParts(d.created_at, tz);
+    const address = d.channel === 'sms' || d.channel === 'whatsapp' ? maskPhone(d.recipient_address) : d.recipient_address;
     return {
-      id: d.id, to: d.recipient_address, channel: CHANNEL_LABEL[d.channel] || d.channel, channelCode: d.channel, provider: PROVIDER_LABEL[d.provider] || d.provider,
-      event: d.subject || TRIGGER_LABEL[d.trigger_event] || d.trigger_event, trigger: d.trigger_event, status: cap(d.status), error: d.error_detail,
-      at: `${p.date} ${p.time} ${tzShort(tz)}`
+      id: d.id, to: d.recipient_name ? `${d.recipient_name} (${address})` : address, channel: CHANNEL_LABEL[d.channel] || d.channel, channelCode: d.channel,
+      provider: PROVIDER_LABEL[d.provider] || d.provider,
+      event: d.subject || TRIGGER_LABEL[d.trigger_event] || d.trigger_event, trigger: TRIGGER_LABEL[d.trigger_event] || d.trigger_event,
+      status: cap(d.status), error: d.error_detail, at: d.created_at, atLabel: `${p.date} ${p.time} ${tzShort(tz)}`
     };
   });
 }

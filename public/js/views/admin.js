@@ -2,7 +2,7 @@
 // expert onboarding/earnings, platform console and the candidate profile.
 import {
   api, post, patch, del, esc, $, $$, toast, fail, openModal, closeModal, bindForm, busy, confirmModal, go, refresh,
-  statusBadge, fmtDateTime, inr, plural, session, isAdmin, isHiring, tzLabel
+  statusBadge, fmtDateTime, fmtWhen, inr, plural, session, isAdmin, isHiring, tzLabel
 } from '../core.js';
 import { openSendCommsModal } from './hiring.js';
 
@@ -24,8 +24,8 @@ function showSecret(title, label, value, note) {
 export async function settings({ query }) {
   const tab = query.get('tab') || 'team';
   const head = `
-    <div class="page-head"><div><h1>Settings & Team</h1><p>Organization administration, ATS integration engine, compliance and billing.</p></div></div>
-    ${tabs('#/settings', [['team', 'Team'], ['ats', 'ATS API Engine'], ['compliance', 'Compliance & Privacy'], ['billing', 'Billing (INR)']], tab)}`;
+    <div class="page-head"><div><h1>Settings & Team</h1><p>Organization administration, ATS API integration engine, compliance, and billing.</p></div></div>
+    ${tabs('#/settings', [['team', 'Team'], ['ats', 'ATS API Engine'], ['compliance', 'Compliance & Audit'], ['billing', 'Billing (INR)']], tab)}`;
   if (tab === 'ats') return atsTab(head);
   if (tab === 'compliance') return complianceTab(head);
   if (tab === 'billing') return billingTab(head);
@@ -39,7 +39,7 @@ async function teamTab(head) {
     crumb: 'Settings & Team',
     html: `${head}
       <div class="card">
-        <div class="card-head"><div><h2>Workspace Members (${team.length})</h2><p>Each member signs in with an email one-time code. Roles control what they can see and do.</p></div><button type="button" class="btn btn-primary" id="inviteBtn">+ Invite Member</button></div>
+        <div class="card-head"><div><h2>Workspace Members</h2><p>Role-scoped access and workspace permissions. Members sign in with an email one-time code.</p></div><button type="button" class="btn btn-primary" id="inviteBtn">+ Invite Member</button></div>
         <div class="table-wrap"><table>
           <thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th>Last sign-in</th><th></th></tr></thead>
           <tbody>${team.map((m) => `<tr>
@@ -82,6 +82,19 @@ async function atsTab(head) {
     crumb: 'Settings / ATS API Engine',
     html: `${head}
       <div class="card">
+        <div class="card-head"><div><h2>Standardized ATS / HRIS Integration Engine</h2><p>Standardized REST APIs & signed webhooks ready for external ATS/HRIS integration.</p></div>${a.keys.some((k) => !k.revoked) ? '<span class="badge b-green">Ready</span>' : '<span class="badge b-gray">Create an API key to start</span>'}</div>
+        <div class="code-box">${a.endpoints.map(esc).join('\n')}</div>
+      </div>
+      <div class="card">
+        <div class="card-head"><div><h2>Signed Webhooks</h2><p>Events are delivered from a transactional outbox with <code>X-Innoclique-Signature: t=…,v1=HMAC-SHA256</code>, retried with backoff, then dead-lettered.</p></div><button type="button" class="btn btn-primary" id="newHook">+ Add Webhook</button></div>
+        ${a.webhooks.map((w) => `<div class="list-item">
+          <div style="flex:1;min-width:220px"><b style="word-break:break-all">${esc(w.url)}</b><span class="sub">${w.events.map(esc).join(', ')} · updated ${esc(fmtDateTime(w.updatedAt))}</span></div>
+          <div class="btn-row">${w.active ? '<span class="badge b-green">Active</span>' : '<span class="badge b-gray">Paused</span>'}
+            <button type="button" class="btn btn-sm" data-test-hook="${esc(w.id)}">Send Test Event</button>
+            <button type="button" class="btn btn-sm" data-edit-hook="${esc(w.id)}">Edit</button></div>
+        </div>`).join('') || '<p class="sub">No webhooks configured.</p>'}
+      </div>
+      <div class="card">
         <div class="card-head"><div><h2>API Keys</h2><p>ATS/HRIS systems call the REST API with <code>Authorization: Bearer ik_live_…</code>. Keys are stored hashed.</p></div><button type="button" class="btn btn-primary" id="newKey">+ Create API Key</button></div>
         <div class="table-wrap"><table>
           <thead><tr><th>Name</th><th>Prefix</th><th>Scopes</th><th>Last used</th><th>Created</th><th></th></tr></thead>
@@ -95,24 +108,11 @@ async function atsTab(head) {
         </table></div>
       </div>
       <div class="card">
-        <div class="card-head"><div><h2>Signed Webhooks</h2><p>Events are delivered from a transactional outbox with <code>X-Innoclique-Signature: t=…,v1=HMAC-SHA256</code>, retried with backoff, then dead-lettered.</p></div><button type="button" class="btn btn-primary" id="newHook">+ Add Webhook</button></div>
-        ${a.webhooks.map((w) => `<div class="list-item">
-          <div style="flex:1;min-width:220px"><b style="word-break:break-all">${esc(w.url)}</b><span class="sub">${w.events.map(esc).join(', ')} · updated ${esc(fmtDateTime(w.updatedAt))}</span></div>
-          <div class="btn-row">${w.active ? '<span class="badge b-green">Active</span>' : '<span class="badge b-gray">Paused</span>'}
-            <button type="button" class="btn btn-sm" data-test-hook="${esc(w.id)}">Send Test Event</button>
-            <button type="button" class="btn btn-sm" data-edit-hook="${esc(w.id)}">Edit</button></div>
-        </div>`).join('') || '<p class="sub">No webhooks configured.</p>'}
-      </div>
-      <div class="card">
         <div class="card-head"><div><h2>Recent Deliveries</h2></div></div>
         <div class="table-wrap"><table>
           <thead><tr><th>Event</th><th>Status</th><th>HTTP</th><th>Attempts</th><th>Response</th><th>When</th></tr></thead>
           <tbody>${a.deliveries.map((d) => `<tr><td><code>${esc(d.event)}</code></td><td>${statusBadge(d.status)}</td><td>${d.httpStatus ?? '—'}</td><td>${d.attempts}${d.nextRetryAt ? `<span class="sub">retry ${esc(fmtDateTime(d.nextRetryAt))}</span>` : ''}</td><td><span class="sub" style="word-break:break-all">${esc((d.response || '').slice(0, 120))}</span></td><td>${esc(fmtDateTime(d.at))}</td></tr>`).join('') || '<tr><td colspan="6">No deliveries yet.</td></tr>'}</tbody>
         </table></div>
-      </div>
-      <div class="card">
-        <div class="card-head"><div><h2>Endpoints</h2></div></div>
-        <div class="code-box">${a.endpoints.map(esc).join('\n')}</div>
       </div>`,
     mount(root) {
       $('#newKey', root).addEventListener('click', () => {
@@ -163,17 +163,18 @@ async function atsTab(head) {
 }
 
 async function complianceTab(head) {
-  const c = await api('/settings/compliance');
+  const [c, h] = await Promise.all([api('/settings/compliance'), api('/history')]);
+  const retention = [...new Set([30, 90, 180, 365, c.retentionDays])].sort((x, y) => x - y);
   const admin = isAdmin();
   const dis = admin ? '' : 'disabled';
   return {
     crumb: 'Settings / Compliance',
     html: `${head}
       <div class="card">
-        <div class="card-head"><div><h2>Privacy, Consent & Retention</h2><p>India DPDP Act 2023: explicit consent is captured in the room and stored in an append-only ledger. Data region: ${esc(c.region)}.</p></div>${admin ? '' : '<span class="badge b-gray">View only</span>'}</div>
+        <div class="card-head"><div><h2>Security, Privacy & Compliance Controls</h2><p>Aligned with India DPDP Act 2023 and GDPR: explicit consent is captured in the room and kept in an append-only ledger.</p></div><span class="badge b-blue">${esc(c.region)}</span></div>
         <form id="compForm">
           <div class="field-row">
-            <div class="field"><label>Recording & transcript retention (days)</label><input name="retentionDays" type="number" min="7" max="3650" class="input" value="${c.retentionDays}" ${dis}></div>
+            <div class="field"><label>Recording & transcript retention</label><select name="retentionDays" class="input" ${dis}>${retention.map((d) => `<option value="${d}" ${d === c.retentionDays ? 'selected' : ''}>${d} days</option>`).join('')}</select></div>
             <div class="field"><label>Default time zone</label><input name="timezone" class="input" value="${esc(c.timezone)}" ${dis}></div>
           </div>
           <label class="check-row"><input type="checkbox" name="requireDpdpConsent" ${c.requireDpdpConsent ? 'checked' : ''} ${dis}><span><b>Require DPDP data-processing consent</b> before a candidate can join.</span></label>
@@ -188,7 +189,10 @@ async function complianceTab(head) {
         <div class="metric static"><span>Consents declined (30 days)</span><strong>${c.consentLast30Days.declined}</strong><small>Candidates could not join</small></div>
         <div class="metric static"><span>Media provider</span><strong style="font-size:1.1rem">${esc(c.mediaProvider === 'videosdk' ? 'VideoSDK' : c.mediaProvider)}</strong><small>${session.features.videosdk ? 'Configured' : 'Local dev room (no keys)'}</small></div>
       </div>
-      <div class="card"><div class="card-head"><div><h2>Audit Trail</h2><p>Every action is recorded with who, when, and from where (web, Copilot, ATS API or automation).</p></div><a class="btn" href="#/history">Open Activity History</a></div></div>`,
+      <div class="card">
+        <div class="card-head"><div><h2>Audit Trail (${h.rows.length >= 200 ? '200+' : h.rows.length})</h2><p>Every action is recorded with who, when, and from where (web, Copilot, ATS API or automation).</p></div><a class="btn" href="#/history">Open Activity History</a></div>
+        ${h.rows.slice(0, 8).map((a) => `<div class="list-item"><div><b>${esc(a.module)}</b> · ${esc(a.detail)}<span class="sub">${esc(a.actor)} · ${esc(fmtWhen(a.at))}</span></div></div>`).join('') || '<p class="sub">No activity yet.</p>'}
+      </div>`,
     mount(root) {
       if (!admin) return;
       bindForm($('#compForm', root), async (d, form) => {
@@ -208,11 +212,14 @@ async function billingTab(head) {
   return {
     crumb: 'Settings / Billing',
     html: `${head}
-      <div class="metrics">
+      <div class="card">
+        <div class="card-head"><div><h2>Plans & Credits (INR)</h2><p>${b.razorpay ? 'Razorpay INR checkout, ' : ''}INR plans, interview credits and GST-ready invoices.</p></div><span class="badge b-blue">INR Billing</span></div>
+      <div class="metrics" style="margin-bottom:0">
         <div class="metric static"><span>Active Plan</span><strong>${esc(b.plan?.name || '—')}</strong><small>${b.plan ? `${inr(b.plan.priceInr)}/mo + GST · ${esc(b.plan.status)}` : 'No subscription'}</small></div>
         <div class="metric static"><span>Credits Remaining</span><strong>${b.credits.balance}</strong><small>of ${b.plan?.includedCredits ?? '—'} this period</small></div>
         <div class="metric static"><span>Used This Period</span><strong>${b.credits.usedThisPeriod}</strong><small>${Object.entries(b.credits.byType || {}).map(([k, v]) => `${k.replace('_', ' ')} ${v}`).join(' · ') || '—'}</small></div>
         <div class="metric static"><span>Renews</span><strong style="font-size:1.1rem">${esc(b.plan?.periodEnd ? fmtDateTime(b.plan.periodEnd, { time: false }) : '—')}</strong><small>${b.razorpay ? 'Razorpay checkout enabled' : 'Invoiced (online checkout not configured)'}</small></div>
+      </div>
       </div>
       <div class="grid-2">
         <div class="card">
@@ -222,7 +229,7 @@ async function billingTab(head) {
         </div>
         <div class="card">
           <div class="card-head"><div><h2>Credit Ledger</h2></div></div>
-          ${b.ledger.map((l) => `<div class="list-item"><div><b>${esc(l.reason)}</b><span class="sub">${esc(fmtDateTime(l.at))} · ${esc(l.type.replace('_', ' '))}</span></div><span class="badge ${l.delta < 0 ? 'b-amber' : 'b-green'}">${l.delta > 0 ? '+' : ''}${l.delta}</span></div>`).join('') || '<p class="sub">No ledger entries.</p>'}
+          ${b.ledger.map((l) => `<div class="list-item" style="flex-wrap:nowrap"><div style="flex:1;min-width:0"><b>${esc(l.reason)}</b><span class="sub">${esc(fmtDateTime(l.at))} · ${esc(l.type.replace('_', ' '))}</span></div><span class="badge ${l.delta < 0 ? 'b-amber' : 'b-green'}">${l.delta > 0 ? '+' : ''}${l.delta}</span></div>`).join('') || '<p class="sub">No ledger entries.</p>'}
         </div>
       </div>
       <div class="card">
@@ -239,36 +246,38 @@ export async function alerts({ params, query }) {
   const tab = hiring ? (query.get('tab') || params[0] || 'inbox') : 'inbox';
   const head = `
     <div class="page-head">
-      <div><h1>${hiring ? 'Alerts & Multi-Channel Notifications' : 'Alerts'}</h1><p>${hiring ? 'In-app alerts plus Email (AWS SES), SMS and WhatsApp (Twilio) delivery.' : 'Interview assignments, reminders and feedback requests.'}</p></div>
-      ${hiring ? '<button type="button" class="btn btn-primary" id="sendComms">+ Send Email / SMS / WhatsApp</button>' : ''}
+      <div><h1>${hiring ? 'Alerts & Multi-Channel Notifications' : 'Alerts'}</h1><p>${hiring ? 'Real-time alerts plus Email (AWS SES), SMS, and WhatsApp (Twilio) communications.' : 'Interview assignments, reminders and feedback requests.'}</p></div>
     </div>
-    ${hiring ? tabs('#/alerts', [['inbox', 'Inbox'], ['rules', 'Email / SMS / WhatsApp Rules'], ['log', 'Delivery Log']], tab) : ''}`;
+    ${hiring ? tabs('#/alerts', [['inbox', 'Inbox'], ['rules', 'Email / SMS / WhatsApp'], ['log', 'Delivery Log']], tab) : ''}`;
+  const sendBtn = (label) => (hiring ? `<button type="button" class="btn btn-sm btn-primary" id="sendComms">${label}</button>` : '');
   let body = '';
   if (tab === 'rules') {
     const rules = await api('/notifications/rules');
     body = `<div class="card">
-      <div class="card-head"><div><h2>Notification Rules</h2><p>Choose which channels fire for each hiring event.${isAdmin() ? '' : ' Only organization admins can change these.'}</p></div></div>
-      <div class="table-wrap"><table><thead><tr><th>Hiring Trigger</th><th>Email (SES)</th><th>SMS (Twilio)</th><th>WhatsApp (Twilio)</th><th>In-App</th></tr></thead>
+      <div class="card-head"><div><h2>Multi-Channel Notification Rules</h2><p>Toggle Email (AWS SES), SMS & WhatsApp (Twilio), and In-App alerts per hiring event.${isAdmin() ? '' : ' Only organization admins can change these.'}</p></div>${sendBtn('+ Send Manual Alert')}</div>
+      <div class="table-wrap"><table><thead><tr><th>Hiring Trigger</th><th>Email (AWS SES)</th><th>SMS (Twilio)</th><th>WhatsApp (Twilio)</th><th>In-App</th></tr></thead>
       <tbody>${rules.map((r) => `<tr><td><b>${esc(r.trigger)}</b></td>${['email', 'sms', 'whatsapp', 'inApp'].map((ch) => `<td><button type="button" class="switch-pill ${r[ch] ? 'on' : ''}" data-rule="${esc(r.id)}" data-ch="${ch}" data-on="${r[ch] ? 1 : 0}" ${isAdmin() ? '' : 'disabled'}>${r[ch] ? 'ON' : 'OFF'}</button></td>`).join('')}</tr>`).join('')}</tbody></table></div>
     </div>`;
   } else if (tab === 'log') {
     const log = await api('/notifications/deliveries');
     body = `<div class="card">
-      <div class="card-head"><div><h2>Delivery Log (${log.length})</h2><p>${session.features.email ? '' : 'Email is not configured: messages go to the dev outbox (logged, not delivered). '}${session.features.sms ? '' : 'SMS/WhatsApp need Twilio credentials.'}</p></div></div>
+      <div class="card-head"><div><h2>Outbound Email, SMS & WhatsApp Delivery Log (${log.length})</h2><p>Verified dispatch status for invitations, OTPs, and reminders.</p></div>${sendBtn('+ Send Message')}</div>
       <div class="table-wrap"><table><thead><tr><th>Recipient</th><th>Channel</th><th>Message / Event</th><th>Provider</th><th>Time</th><th>Status</th></tr></thead>
-      <tbody>${log.map((l) => `<tr><td><b>${esc(l.to)}</b></td><td><span class="badge ${l.channelCode === 'email' ? 'b-blue' : l.channelCode === 'whatsapp' ? 'b-green' : 'b-amber'}">${esc(l.channel)}</span></td><td>${esc(l.event)}<span class="sub">${esc(l.trigger)}</span></td><td><span class="sub">${esc(l.provider)}</span></td><td>${esc(l.at)}</td><td>${statusBadge(l.status)}${l.error ? `<span class="sub" style="color:var(--danger)">${esc(l.error)}</span>` : ''}</td></tr>`).join('') || '<tr><td colspan="6">No messages yet.</td></tr>'}</tbody></table></div>
+      <tbody>${log.map((l) => `<tr><td><b>${esc(l.to)}</b></td><td><span class="badge ${l.channelCode === 'email' ? 'b-blue' : l.channelCode === 'whatsapp' ? 'b-green' : 'b-amber'}">${esc(l.channel)}</span></td><td>${esc(l.event)}${l.trigger !== l.event ? `<span class="sub">${esc(l.trigger)}</span>` : ''}</td><td><span class="sub">${esc(l.provider)}</span></td><td style="white-space:nowrap" title="${esc(l.atLabel)}">${esc(fmtWhen(l.at))}</td><td>${statusBadge(l.status)}${l.error ? `<span class="sub" style="color:var(--danger)">${esc(l.error)}</span>` : ''}</td></tr>`).join('') || '<tr><td colspan="6">No messages yet.</td></tr>'}</tbody></table></div>
+      ${session.features.email && session.features.sms ? '' : `<p class="sub" style="margin-top:10px">${session.features.email ? '' : 'Email is not configured: messages go to the dev outbox (logged, not delivered). '}${session.features.sms ? '' : 'SMS/WhatsApp need Twilio credentials.'}</p>`}
     </div>`;
   } else {
     const a = await api('/alerts');
     body = `<div class="card">
-      <div class="card-head"><div><h2>Live Alerts (${a.unread} unread)</h2><p>Scheduling conflicts, failed invites, liveness warnings, reports and queue handoffs.</p></div><button type="button" class="btn btn-sm" id="readAll" ${a.unread ? '' : 'disabled'}>Mark All Read</button></div>
+      <div class="card-head"><div><h2>Live Alerts & Notifications (${a.unread} unread)</h2><p>Operational alerts across scheduling conflicts, OTP verification, anti-spoofing, and queue handoffs.</p></div>
+        <div class="btn-row"><button type="button" class="btn btn-sm" id="readAll" ${a.unread ? '' : 'disabled'}>Mark All Read</button>${sendBtn('+ Send Email / SMS / WhatsApp')}</div></div>
       ${a.alerts.map((x) => `<div class="list-item ${x.read ? 'is-read' : 'is-unread'}">
         <div style="flex:1;min-width:220px">
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
             <span class="badge ${x.severity === 'Critical' ? 'b-red' : x.severity === 'Warning' ? 'b-amber' : 'b-blue'}">${esc(x.severity)}</span>
             <b>${esc(x.title)}</b><span class="badge b-gray">${esc(x.channel)}</span>
           </div>
-          <span class="sub" style="margin-top:3px">${esc(x.detail)} · ${esc(x.atLabel)}</span>
+          <span class="sub" style="margin-top:3px">${esc(x.detail)} · ${esc(fmtWhen(x.at))}</span>
         </div>
         <div class="btn-row">${alertLink(x)}${x.read ? '<span class="sub">Read</span>' : `<button type="button" class="btn btn-sm" data-read="${esc(x.id)}">Mark Read</button>`}</div>
       </div>`).join('') || '<p class="sub">No alerts yet.</p>'}
@@ -307,7 +316,7 @@ export async function history({ query }) {
   const qs = new URLSearchParams({ ...(user ? { user } : {}), ...(module ? { module } : {}) });
   const h = await api(`/history?${qs}`);
   const row = (a) => `<tr>
-    <td style="white-space:nowrap">${esc(a.atLabel)}</td>
+    <td style="white-space:nowrap" title="${esc(a.atLabel)}">${esc(fmtWhen(a.at))}</td>
     <td><b>${esc(a.actor)}</b></td>
     <td><span class="badge b-gray">${esc(a.actorRole || 'Member')}</span></td>
     <td><span class="badge b-blue">${esc(a.module)}</span>${a.source && !['web', 'ui'].includes(a.source) ? `<span class="sub">${esc(a.source.replace(/_/g, ' '))}</span>` : ''}</td>
@@ -317,7 +326,7 @@ export async function history({ query }) {
     crumb: 'Activity History',
     html: `
       <div class="page-head">
-        <div><h1>Activity History · Who Did What</h1><p>Append-only tenant audit log across jobs, candidates, rooms, queue, comms and settings.</p></div>
+        <div><h1>Activity History · Who Did What</h1><p>Immutable tenant audit log tracking every user action across jobs, candidates, rooms, queue, and alerts.</p></div>
         <a class="btn" href="/api/history.csv?${esc(qs.toString())}" download>Export Audit CSV</a>
       </div>
       <div class="search-bar">
