@@ -12,7 +12,7 @@ const verdictLabel = (v) => (v ? cap(v) : null);
 function spoofLabel(s) {
   if (!s) return { label: 'Not captured', status: 'pending' };
   if (s.is_spoof_detected) return { label: s.flag_reason || 'Flagged for review', status: 'flagged', score: s.liveness_score, simulated: s.simulated };
-  return { label: `Liveness ${Math.round(s.liveness_score)}%${s.simulated ? ' (simulated)' : ''}`, status: 'verified', score: s.liveness_score, simulated: s.simulated };
+  return { label: `${Math.round(s.liveness_score)}% liveness · No flags${s.simulated ? ' (simulated)' : ''}`, status: 'verified', score: s.liveness_score, simulated: s.simulated };
 }
 
 function reportScope(ctx) {

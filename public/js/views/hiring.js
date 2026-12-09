@@ -631,11 +631,17 @@ export async function queue({ query }) {
   const filter = query.get('filter') || 'Open';
   const list = await api(`/queue?filter=${encodeURIComponent(filter)}`);
   const me = session.me.user.id;
+  const actors = actingAsUsers();
   return {
     crumb: 'Work Queue',
     html: `
       <div class="page-head">
-        <div><h1>Shared Interview Work Queue</h1><p>Claim a task (only one person can hold it), resolve it, or hand it off with a note. Every step is audited.</p></div>
+        <div><h1>Shared Interview Work Queue</h1><p>Tenant-isolated operational queue — claim atomically, resolve, or hand off with full audit history.</p></div>
+        ${actors.length > 1 ? `
+          <div class="btn-row">
+            <label for="actorSelect" style="font-size:.8rem;color:var(--muted);font-weight:600">Acting as:</label>
+            <select id="actorSelect" class="input">${actors.map((u) => `<option value="${esc(u.id)}" ${u.id === me ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select>
+          </div>` : ''}
       </div>
       <div class="tabs">${['Open', 'Mine', 'Completed', 'All'].map((f) => `<a class="tab ${filter === f ? 'active' : ''}" href="#/queue?filter=${f}">${f}</a>`).join('')}</div>
       <div class="card">
@@ -667,6 +673,11 @@ export async function queue({ query }) {
         }).join('') || '<p class="sub">No tasks in this view.</p>'}
       </div>`,
     mount(root) {
+      $('#actorSelect', root)?.addEventListener('change', (e) => {
+        const u = actors.find((x) => x.id === e.target.value);
+        // Dev sign-in as the chosen teammate, staying on this queue view.
+        window.dispatchEvent(new CustomEvent('ic:dev-login', { detail: { body: { userId: u.id, tenantId: u.tenant_id }, hash: location.hash, toast: `Now acting as ${u.name}` } }));
+      });
       $$('[data-qact]', root).forEach((b) => b.addEventListener('click', () => {
         const id = b.dataset.qid;
         if (b.dataset.qact === 'handoff') return openHandoffModal(id);
@@ -678,6 +689,14 @@ export async function queue({ query }) {
       }));
     }
   };
+}
+
+/** Dev builds only: the workspace's own staff, for the prototype's "Acting as" switch. */
+function actingAsUsers() {
+  const me = session.me;
+  if (!session.dev || !me.tenant) return [];
+  const users = session.dev.users.filter((u) => u.tenant_id === me.tenant.id && ['recruiter', 'org_admin', 'internal_interviewer', 'ai_operator'].includes(u.role));
+  return users.some((u) => u.id === me.user.id) ? users : [];
 }
 
 async function openHandoffModal(taskId) {
@@ -712,18 +731,18 @@ export async function reports({ params, query }) {
     crumb: 'Reports',
     html: `
       <div class="page-head">
-        <div><h1>Reports & Candidate Leaderboard</h1><p>Evidence-linked scorecards, AI reports, transcripts and liveness signals. Ranks use each job's weighted scoreboard.</p></div>
+        <div><h1>Reports & Candidate Leaderboard</h1><p>Evidence-linked scorecards, AI anti-spoof signals, recordings, and transcripts.</p></div>
         ${jobsList.length ? `<select class="input" id="repJob"><option value="">All jobs</option>${jobsList.map((j) => `<option value="${esc(j.id)}" ${j.id === jobId ? 'selected' : ''}>${esc(j.title)}</option>`).join('')}</select>` : ''}
       </div>
       <div class="card"><div class="table-wrap"><table>
-        <thead><tr><th>Rank</th><th>Candidate</th><th>Role · Round</th><th>Score</th><th>AI Report</th><th>Liveness</th><th>Verdict</th><th></th></tr></thead>
+        <thead><tr><th>Rank</th><th>Candidate</th><th>Role</th><th>Score</th><th>AI Report</th><th>Anti-Spoof</th><th>Verdict</th><th></th></tr></thead>
         <tbody>${list.map((r) => `<tr>
           <td><b>${r.jobRank ? `#${r.jobRank}` : '—'}</b></td>
           <td><b>${esc(r.candidateName)}</b><span class="sub">${esc(r.date)}</span></td>
           <td>${esc(r.jobTitle)}<span class="sub">${esc(r.mode)}</span></td>
           <td><span class="badge b-blue">${r.score ?? '—'} / 100</span><span class="sub">${r.scoreSource === 'human' ? `${plural(r.scorecards, 'scorecard')}` : 'AI only'} · benchmark ${r.benchmark}</span></td>
           <td>${r.aiScore != null ? `${r.aiScore}/100` : '<span class="sub">—</span>'}</td>
-          <td>${r.antiSpoof ? `<span class="badge ${r.antiSpoof.status === 'verified' ? 'b-green' : r.antiSpoof.status === 'flagged' ? 'b-red' : 'b-gray'}" title="${r.antiSpoof.simulated ? 'Simulated — no liveness provider configured' : ''}">${esc(r.antiSpoof.label)}</span>` : '<span class="sub">—</span>'}</td>
+          <td>${r.antiSpoof ? `<span class="badge ${r.antiSpoof.status === 'verified' ? 'b-green' : r.antiSpoof.status === 'flagged' ? 'b-red' : 'b-gray'}" title="${esc(r.antiSpoof.label)}${r.antiSpoof.simulated ? ' — simulated, no liveness provider configured' : ''}">${esc(cap(r.antiSpoof.status))}</span>` : '<span class="sub">—</span>'}</td>
           <td>${statusBadge(r.verdict || 'Pending')}</td>
           <td><a class="btn btn-sm" href="#/reports/${esc(r.interviewId)}">View Evidence</a></td>
         </tr>`).join('') || '<tr><td colspan="8">Reports appear here after an interview is completed and scored.</td></tr>'}</tbody>
@@ -743,7 +762,7 @@ async function reportDetail(id) {
     html: `
       <div class="page-head">
         <div>
-          <a class="btn btn-sm" href="#/reports" style="margin-bottom:8px">← All Reports</a>
+          <a class="btn btn-sm" href="#/reports" style="margin-bottom:8px">← All Scorecards</a>
           <h1>${esc(r.candidateName)} · Evidence Report</h1>
           <p>${esc(r.jobTitle)} · ${esc(r.interview.roundTitle || r.interview.mode)} · ${esc(r.interview.date)} ${esc(r.interview.time)} ${esc(r.interview.tz)} · Human-reviewed decision support</p>
         </div>
@@ -756,7 +775,7 @@ async function reportDetail(id) {
         <div class="metric static"><span>Overall Score</span><strong>${r.score ?? '—'} / 100</strong><small>Benchmark ${r.benchmark}</small></div>
         <div class="metric static"><span>Recommendation</span><strong>${esc(r.verdict || 'Pending')}</strong><small>${r.scorecards.length ? `${plural(r.scorecards.length, 'scorecard')}` : 'Awaiting human review'}</small></div>
         <div class="metric static"><span>Job Scoreboard</span><strong>${r.scoreboard?.rank ? `#${r.scoreboard.rank}` : '—'}</strong><small>${r.scoreboard?.weighted != null ? `Weighted ${Math.round(r.scoreboard.weighted)} · ${plural(r.scoreboard.rounds || 0, 'round')}` : 'Not ranked yet'}</small></div>
-        <div class="metric static"><span>Liveness / Anti-Spoof</span><strong style="font-size:1.05rem;color:${spoof?.status === 'flagged' ? 'var(--danger)' : 'var(--ok)'}">${esc(spoof ? cap(spoof.status) : 'Not run')}</strong><small>${esc(spoof?.label || 'No signal recorded')}</small></div>
+        <div class="metric static"><span>AI Anti-Spoof Check</span><strong style="font-size:1.05rem;color:${spoof?.status === 'flagged' ? 'var(--danger)' : 'var(--ok)'}">${esc(spoof ? cap(spoof.status) : 'Not run')}</strong><small>${esc(spoof?.label || 'No signal recorded')}</small></div>
       </div>
       <div class="grid-2">
         <div>
@@ -777,7 +796,7 @@ async function reportDetail(id) {
         </div>
         <div>
           <div class="card">
-            <div class="card-head"><h2>Transcript (${r.transcript.length})</h2><span class="badge b-blue">${r.media?.some((m) => /recording|audio|video/.test(m.type)) ? 'With recording' : 'Live captions'}</span></div>
+            <div class="card-head"><h2>Transcript (${r.transcript.length})</h2><span class="badge b-blue">${r.media?.some((m) => /recording|audio|video/.test(m.type)) ? 'VideoSDK Recording' : 'Live captions'}</span></div>
             <div style="max-height:420px;overflow:auto">${r.transcript.map((t) => `<div class="list-item" style="display:block"><b>${esc(t.name)}</b> <span class="sub" style="display:inline">${fmtMs(t.atMs)}</span><div style="font-size:.86rem;color:#334155">${esc(t.text)}</div></div>`).join('') || '<p class="sub">No transcript captured.</p>'}</div>
           </div>
           <div class="card">

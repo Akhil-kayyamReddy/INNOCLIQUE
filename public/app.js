@@ -185,17 +185,9 @@ function renderSidebar(activeHead, activeHash) {
       <div class="foot-meta"><b>${esc(me.user.name)}</b><small>${esc(me.roleLabel || me.role)}</small></div>
       <button type="button" class="btn btn-sm" id="signOut" title="Sign out">Sign out</button>
     </div>`;
-  $('#roleSelect')?.addEventListener('change', async (e) => {
+  $('#roleSelect')?.addEventListener('change', (e) => {
     const t = previewTarget(e.target.value);
-    if (!t) return;
-    try {
-      await post('/auth/dev-login', t);
-      leaveRoom('');
-      await loadSession();
-      resetCopilot();
-      location.hash = homeRoute();
-      route();
-    } catch (err) { fail(err); }
+    if (t) devSwitch(t);
   });
   $('#wsSwitch')?.addEventListener('change', async (e) => {
     try {
@@ -213,6 +205,22 @@ function renderSidebar(activeHead, activeHash) {
     showLogin();
   });
 }
+
+/** Dev sign-in as another demo user, then land on `hash` if they may open it (else their home). */
+async function devSwitch(body, hash = null, message = '') {
+  try {
+    await post('/auth/dev-login', body);
+    leaveRoom('');
+    await loadSession();
+    resetCopilot();
+    const head = hash && parseHash(hash).head;
+    location.hash = head && allowed(head) ? hash : homeRoute();
+    route();
+    if (message) toast(message);
+  } catch (err) { fail(err); }
+}
+// Views (e.g. the work queue's "Acting as" switch) ask for a dev sign-in through this event.
+window.addEventListener('ic:dev-login', (e) => devSwitch(e.detail.body, e.detail.hash, e.detail.toast));
 
 /** Prototype role order for the dev "Preview Role" picker. */
 const PREVIEW_ROLES = [
