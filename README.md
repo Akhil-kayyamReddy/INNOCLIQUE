@@ -164,7 +164,7 @@ src/
                    experts, platform, copilot, ai (Claude), notify/providers (SES/Twilio),
                    webhooks, videosdk, storage (S3/local), realtime (SSE), scoreboard, events
 public/            web app (ES modules, no build step): app.js router, js/views/*, js/room.js, js/copilot.js
-db/migrations/     001 supplied schema · 002 app role + RLS hardening · 003 runtime columns · 004 payout line · 005 default voice · 006 document uploads · 007 candidate merge · 008 failed jobs console
+db/migrations/     001 supplied schema · 002 app role + RLS hardening · 003 runtime columns · 004 payout line · 005 default voice · 006 document uploads · 007 candidate merge · 008 failed jobs console · 009 realtime fan-out
 scripts/           migrate.js, seed.js, setup-local-db.sh
 test/              node:test API suite (runs against innoclique_test)
 ```
@@ -233,7 +233,24 @@ Job types:
 
 Room events (captions, presence, whiteboard strokes, notes, end of call) go
 over **Server-Sent Events** from the web process. Video goes over VideoSDK when
-configured. SSE subscribers are held in memory; see the limitations.
+configured.
+
+You can run several web instances behind a load balancer without sticky
+sessions. Each instance holds its own SSE connections and forwards room events
+to the others with PostgreSQL `LISTEN/NOTIFY`, so no Redis is needed:
+
+- An instance starts listening when its first participant connects, and
+  ignores its own messages.
+- `NOTIFY` payloads are capped at 8 KB. Bigger events, such as a long
+  whiteboard stroke or the whiteboard text, are parked for up to two minutes
+  in `realtime_spill` and sent by reference. Events keep their order.
+- Presence ("2 in room") is summed across instances. An instance that
+  crashes drops out of the count within a minute.
+- If the listening connection drops, it reconnects with backoff.
+
+`REALTIME_BUS=memory` keeps everything in one process. Behind PgBouncer, point
+`DATABASE_URL` at session pooling: transaction pooling does not support
+`LISTEN`.
 
 ---
 
@@ -288,7 +305,7 @@ const ok = crypto.createHmac('sha256', secret).update(`${t}.${rawBody}`).digest(
 npm test
 ```
 
-There are 75 API tests. They reset and seed `innoclique_test`, start the server
+There are 80 API tests. They reset and seed `innoclique_test`, start the server
 on port 3999 and run the worker synchronously. No external services are called:
 AI uses the rules engine, and messages go to the dev outbox. Override the
 connection with `TEST_DATABASE_URL` / `TEST_MIGRATION_DATABASE_URL`.
@@ -375,6 +392,14 @@ What the tests cover:
   - a job the worker gives up on appears, and can be dismissed with a note;
   - a replay whose original job row is gone queues a copy;
   - "run now" only works on a job waiting to retry.
+- **Realtime across instances** (several buses in one process, each acting
+  as a server):
+  - an event reaches the other instances, and its own subscribers only once;
+  - an event over the 8 KB NOTIFY limit arrives whole and in order, and
+    tenant sessions can't read it in transit;
+  - presence adds up across instances; one that leaves or crashes drops out;
+  - the listener reconnects after its connection is killed;
+  - `REALTIME_BUS=memory` stays in one process.
 - **Copilot (rules engine):** finds the candidate wherever the name sits in
   the command ("Schedule Anika for tomorrow at 3pm"); reads times, modes and
   interviewers; schedules end to end through the API.
@@ -454,9 +479,6 @@ These are stated plainly so nothing is mistaken for finished.
   content (PDF, Word .docx or UTF-8 text only), files are capped at 5 MB and
   always downloaded as attachments, never displayed inline. Scanned (image-only)
   PDFs are stored, but no text is read from them (there is no OCR).
-- **Realtime is single-instance.** SSE subscribers live in the web process's
-  memory. With more than one web instance, use sticky sessions per interview,
-  or swap `services/realtime.js` for Postgres `LISTEN/NOTIFY` or Redis pub/sub.
 - **Live captions and dictation** depend on the browser's Web Speech API. It
   is not available in Firefox, and Chrome sends the audio to Google for
   recognition.
@@ -497,6 +519,9 @@ These are stated plainly so nothing is mistaken for finished.
 - **008_failed_jobs_console.sql** records who replayed or dismissed a failed
   job (with a note), puts `job_dead_letters` under row-level security so only
   the worker and platform admins can read it, and indexes the open list.
+- **009_realtime_fanout.sql** adds `realtime_spill`, an unlogged table for
+  room events too big for a `NOTIFY` payload. Rows live for two minutes, and
+  only the system context can read them.
 
 Useful commands:
 

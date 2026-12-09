@@ -30,12 +30,13 @@ let mods;
 
 /** Resets + seeds the test DB, starts the server. Call from `before()`. */
 export async function startTestServer() {
-  const [{ migrate }, seedMod, serverMod, dbMod, workerMod] = await Promise.all([
+  const [{ migrate }, seedMod, serverMod, dbMod, workerMod, realtimeMod] = await Promise.all([
     import('../scripts/migrate.js'),
     import('../scripts/seed.js'),
     import('../src/server.js'),
     import('../src/db.js'),
-    import('../src/worker.js')
+    import('../src/worker.js'),
+    import('../src/services/realtime.js')
   ]);
   const quiet = () => {};
   await migrate({ reset: true, log: quiet });
@@ -45,7 +46,7 @@ export async function startTestServer() {
     server = app.listen(TEST_PORT, '127.0.0.1', resolve);
     server.on('error', reject);
   });
-  mods = { db: dbMod, worker: workerMod, seed: seedMod };
+  mods = { db: dbMod, worker: workerMod, seed: seedMod, realtime: realtimeMod };
   return mods;
 }
 
@@ -54,6 +55,7 @@ export async function stopTestServer() {
     server.closeAllConnections?.();
     await new Promise((r) => server.close(r));
   }
+  await mods?.realtime.stopRealtime({ silent: true });
   await mods?.db.pool.end();
   const { rm } = await import('node:fs/promises');
   await rm(new URL('../storage-test', import.meta.url), { recursive: true, force: true });
@@ -145,3 +147,4 @@ export const DEVICE = { camera: true, microphone: true, speaker: true, latencyMs
 export const seedId = (key) => mods.seed.sid(key);
 /** Direct DB access (app role, RLS enforced) for isolation tests. */
 export const db = () => mods.db;
+export const realtime = () => mods.realtime;

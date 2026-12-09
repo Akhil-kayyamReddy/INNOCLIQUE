@@ -12,6 +12,7 @@ import { authRouter, sessionMiddleware, exchangeInviteToken } from './auth.js';
 import { api } from './routes.js';
 import { ats, devSink } from './ats.js';
 import { startWorker, stopWorker } from './worker.js';
+import { stopRealtime } from './services/realtime.js';
 
 export function createApp() {
   const app = express();
@@ -131,7 +132,8 @@ if (process.argv[1] && import.meta.url === new URL(`file://${path.resolve(proces
   if (config.workerInline) startWorker();
   const stop = () => {
     stopWorker();
-    server.close(() => pool.end().then(() => process.exit(0)));
+    server.closeAllConnections?.(); // SSE streams would otherwise hold close() open
+    server.close(() => stopRealtime().then(() => pool.end()).then(() => process.exit(0)));
     setTimeout(() => process.exit(0), 5000).unref();
   };
   process.on('SIGTERM', stop);

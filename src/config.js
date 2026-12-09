@@ -34,6 +34,8 @@ export const config = {
   devLogin: !isProd && bool(env.DEV_LOGIN, true),
   devShowOtp: !isProd && bool(env.DEV_SHOW_OTP, true),
   workerInline: bool(env.WORKER_INLINE, !isProd),
+  // Room events cross app instances over PostgreSQL LISTEN/NOTIFY; 'memory' keeps them in one process.
+  realtime: { bus: env.REALTIME_BUS === 'memory' ? 'memory' : 'postgres' },
 
   ai: {
     apiKey: env.ANTHROPIC_API_KEY || '',
