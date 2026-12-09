@@ -142,7 +142,7 @@ export const ENTITY_LABEL = {
   job: 'Job', candidate: 'Candidate', interview: 'Interview', report: 'Report', work_queue: 'Work Queue',
   comms: 'Comms', compliance: 'Compliance', availability: 'Availability', team: 'Team', ats: 'ATS Engine',
   tenant: 'Tenant', billing: 'Billing', expert: 'Expert Onboarding', ai_console: 'AI Console',
-  consent: 'Consent', alert: 'Alert', settings: 'Settings'
+  consent: 'Consent', alert: 'Alert', settings: 'Settings', question_bank: 'Question Bank'
 };
 
 export const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];

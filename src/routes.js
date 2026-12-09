@@ -13,6 +13,7 @@ import * as reports from './services/reports.js';
 import * as settings from './services/settings.js';
 import * as experts from './services/experts.js';
 import * as platform from './services/platform.js';
+import * as bank from './services/questionBank.js';
 import { runCopilot } from './services/copilot.js';
 import { subscribe } from './services/realtime.js';
 import { getObject } from './services/storage.js';
@@ -48,6 +49,17 @@ api.patch('/jobs/:id', HIRING, tx((db, ctx, req) => jobs.updateJob(db, ctx, req.
 api.post('/jobs/:id/questions', HIRING, tx((db, ctx, req) => jobs.addQuestion(db, ctx, req.params.id, req.body)));
 api.post('/jobs/:id/questions/generate', HIRING, tx((db, ctx, req) => jobs.generateJobQuestions(db, ctx, req.params.id, req.body)));
 api.delete('/jobs/:id/questions/:qid', HIRING, tx((db, ctx, req) => jobs.deleteQuestion(db, ctx, req.params.id, req.params.qid)));
+api.get('/jobs/:id/bank-suggestions', HIRING, tx((db, ctx, req) => bank.suggestForJob(db, ctx, req.params.id, { search: req.query.q || '' })));
+api.post('/jobs/:id/questions/from-bank', HIRING, tx((db, ctx, req) => bank.addFromBank(db, ctx, req.params.id, req.body)));
+api.post('/jobs/:id/questions/:qid/save-to-bank', HIRING, tx((db, ctx, req) => bank.saveJobQuestionToBank(db, ctx, req.params.id, req.params.qid)));
+
+/* ------------------------------------------------------------------ question bank */
+const BANK = allow([...ROLES.HIRING, ...ROLES.PLATFORM]);
+api.get('/question-bank', BANK, tx((db, ctx, req) => bank.listBank(db, ctx, {
+  search: req.query.q || '', type: req.query.type || '', scope: req.query.scope || '', includeArchived: req.query.archived === '1'
+})));
+api.post('/question-bank', BANK, tx((db, ctx, req) => bank.createBankQuestion(db, ctx, req.body)));
+api.patch('/question-bank/:id', BANK, tx((db, ctx, req) => bank.updateBankQuestion(db, ctx, req.params.id, req.body)));
 
 /* ------------------------------------------------------------------ candidates */
 api.get('/candidates', HIRING, tx((db, ctx, req) => candidates.listCandidates(db, ctx, { search: req.query.q || '' })));

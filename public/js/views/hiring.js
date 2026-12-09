@@ -5,10 +5,12 @@ import {
   modeBadge, statusBadge, timelineCard, fmtDateTime, fmtMs, todayOffset, tzLabel, plural, session, isHiring, isCandidate,
   INTERVIEWER_ROLES
 } from '../core.js';
+import { openBankPicker } from './bank.js';
 
 const STAGES = ['applied', 'shortlisted', 'screening', 'interview', 'reviewed', 'offer', 'hired', 'rejected', 'withdrawn'];
 const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);
 const ROUND_TYPES = ['AI Voice + Human 1:1', 'AI Avatar + Human 1:1', 'AI Voice', 'AI Avatar', 'Human 1:1 Video'];
+const ORIGIN_LABEL = { ai_generated: 'AI generated', question_bank: 'From question bank', manual: 'Manual', jd_parsed: 'From JD', expert_contributed: 'Expert contributed' };
 const isEndedStatus = (code) => ['completed', 'cancelled', 'no_show', 'failed'].includes(code);
 
 /* ================================================================== overview */
@@ -177,6 +179,7 @@ async function jobDetail(id) {
           <div><h2>Interview Questions & AI Rubrics (${job.questions.length})</h2><p>Auto-generated or custom questions used in AI Voice/Avatar screening and Human 1:1 rooms.</p></div>
           <div class="btn-row">
             <button type="button" class="btn btn-sm" id="addQ">+ Add Question</button>
+            <button type="button" class="btn btn-sm" id="bankQ">From Question Bank</button>
             <button type="button" class="btn btn-sm btn-primary" id="genQ">✧ Generate AI Question</button>
           </div>
         </div>
@@ -185,9 +188,12 @@ async function jobDetail(id) {
             <div style="flex:1">
               <div style="font-weight:650;margin-bottom:4px">Q${i + 1}. ${esc(q.q)}</div>
               <div class="sub"><b>Sample answer / rubric:</b> ${esc(q.sample)}</div>
-              <div class="sub" style="margin-top:3px">${esc(q.roundTitle)} · ${esc((q.type || '').replace(/_/g, ' '))} · ${q.origin === 'ai_generated' ? 'AI generated' : 'Manual'}</div>
+              <div class="sub" style="margin-top:3px">${esc(q.roundTitle)} · ${esc((q.type || '').replace(/_/g, ' '))} · ${ORIGIN_LABEL[q.origin] || 'Manual'}</div>
             </div>
-            <button type="button" class="btn btn-sm btn-danger" data-del-q="${esc(q.id)}" aria-label="Remove question">Remove</button>
+            <div class="btn-row" style="flex-wrap:nowrap">
+              ${q.inBank ? '' : `<button type="button" class="btn btn-sm" data-save-bank="${esc(q.id)}" title="Reuse this question in other jobs">Save to Bank</button>`}
+              <button type="button" class="btn btn-sm btn-danger" data-del-q="${esc(q.id)}" aria-label="Remove question">Remove</button>
+            </div>
           </div>`).join('') || '<p class="sub">No questions yet. Generate one with AI or add your own.</p>'}
       </div>
       ${timelineCard('Job Activity Timeline', 'Chronological history of who did what on this role.', job.timeline)}`,
@@ -214,11 +220,17 @@ async function jobDetail(id) {
             <div class="field"><label>Round</label><select name="roundId" class="input">${job.rounds.map((r) => `<option value="${esc(r.id)}">${esc(r.title)}</option>`).join('')}</select></div>
             <div class="field"><label>Question</label><textarea name="q" class="input" rows="2" required minlength="5"></textarea></div>
             <div class="field"><label>Sample answer / rubric</label><textarea name="sample" class="input" rows="3" required minlength="3"></textarea></div>
-            <div class="field"><label>Type</label><select name="type" class="input">${['technical', 'behavioral', 'system_design', 'situational', 'culture'].map((t) => `<option value="${t}">${t.replace('_', ' ')}</option>`).join('')}</select></div>
+            <div class="field"><label>Type</label><select name="type" class="input">${['technical', 'behavioral', 'system_design', 'coding', 'standard'].map((t) => `<option value="${t}">${t.replace('_', ' ')}</option>`).join('')}</select></div>
             <button type="submit" class="btn btn-primary" style="width:100%">Add Question</button>
           </form>`);
         bindForm($('#qForm', box), async (d) => { await post(`/jobs/${job.id}/questions`, d); closeModal(); toast('Question added'); refresh(); });
       });
+      $('#bankQ', root).addEventListener('click', (e) => busy(e.currentTarget, () => openBankPicker(job)));
+      $$('[data-save-bank]', root).forEach((b) => b.addEventListener('click', () => busy(b, async () => {
+        await post(`/jobs/${job.id}/questions/${b.dataset.saveBank}/save-to-bank`);
+        toast('Saved to your question bank');
+        refresh();
+      })));
       $$('[data-del-q]', root).forEach((b) => b.addEventListener('click', async () => {
         if (!(await confirmModal('Remove question?', 'This question will no longer be asked in new interviews.', { confirmLabel: 'Remove', danger: true }))) return;
         try { await del(`/jobs/${job.id}/questions/${b.dataset.delQ}`); toast('Question removed'); refresh(); } catch (err) { fail(err); }

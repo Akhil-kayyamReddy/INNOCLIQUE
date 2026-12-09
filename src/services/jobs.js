@@ -60,12 +60,13 @@ export async function getJob(db, ctx, id) {
   if (!j) throw notFound('Job');
   const job = jobDto(j);
   const questions = await db.many(
-    `SELECT q.id, q.round_id, q.question_order, q.question_type, q.source_origin, q.question_text, q.sample_answer, r.title AS round_title, r.round_order
+    `SELECT q.id, q.round_id, q.question_order, q.question_type, q.source_origin, q.source_bank_id, q.question_text, q.sample_answer, r.title AS round_title, r.round_order
      FROM job_round_questions q JOIN job_rounds r ON r.id = q.round_id WHERE q.job_id = $1 ORDER BY r.round_order, q.question_order, q.created_at`,
     [id]
   );
   job.questions = questions.map((q) => ({
-    id: q.id, roundId: q.round_id, roundTitle: q.round_title, q: q.question_text, sample: q.sample_answer, type: q.question_type, origin: q.source_origin
+    id: q.id, roundId: q.round_id, roundTitle: q.round_title, q: q.question_text, sample: q.sample_answer, type: q.question_type, origin: q.source_origin,
+    inBank: Boolean(q.source_bank_id)
   }));
   const apps = await db.many(
     `SELECT a.id, a.stage, a.ai_match_score, a.ai_match_rationale, c.id AS candidate_id, c.full_name, c.email,

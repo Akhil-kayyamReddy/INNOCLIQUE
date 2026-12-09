@@ -5,6 +5,7 @@ import {
 } from './js/core.js';
 import * as hiring from './js/views/hiring.js';
 import * as admin from './js/views/admin.js';
+import { questionBank } from './js/views/bank.js';
 import { room, leaveRoom } from './js/room.js';
 import { initCopilot, toggleCopilot, resetCopilot } from './js/copilot.js';
 
@@ -24,6 +25,7 @@ const ROUTES = {
   settings: [admin.settings, ['org_admin']],
   alerts: [admin.alerts, STAFF],
   history: [admin.history, H],
+  'question-bank': [questionBank, [...H, 'platform_admin']],
   availability: [admin.availability, STAFF],
   expert: [admin.expert, ['external_expert']],
   earnings: [admin.earnings, ['external_expert']],

@@ -219,7 +219,7 @@ const HIRING_NAV = [
   ['Overview', '#/overview'], ['Jobs', '#/jobs'], ['Candidates', '#/candidates'], ['Interviews', '#/interviews'],
   ['Work Queue', '#/queue'], ['Reports', '#/reports']
 ];
-const HIRING_MORE = [['Alerts & Comms', '#/alerts'], ['Activity History', '#/history']];
+const HIRING_MORE = [['Question Bank', '#/question-bank'], ['Alerts & Comms', '#/alerts'], ['Activity History', '#/history']];
 
 export const ROLE_NAV = {
   recruiter: { main: HIRING_NAV, more: HIRING_MORE },
@@ -234,7 +234,7 @@ export const ROLE_NAV = {
     more: [['Alerts', '#/alerts']]
   },
   platform_admin: {
-    main: [['Overview', '#/overview'], ['Organizations', '#/platform/orgs'], ['Plans & Billing', '#/platform/plans'], ['AI Console', '#/platform/ai'], ['Expert Review', '#/platform/experts']],
+    main: [['Overview', '#/overview'], ['Organizations', '#/platform/orgs'], ['Plans & Billing', '#/platform/plans'], ['AI Console', '#/platform/ai'], ['Question Bank', '#/question-bank'], ['Expert Review', '#/platform/experts']],
     more: []
   },
   candidate: { main: [['My Interviews', '#/interviews'], ['Interview Room', '#/room'], ['My Profile', '#/profile']], more: [] }
