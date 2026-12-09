@@ -205,7 +205,7 @@ export async function completeStep(db, ctx, input) {
 export async function earnings(db, ctx) {
   const p = await expertProfile(db, ctx);
   const rows = await db.many(
-    `SELECT p.invoice_number, p.amount_inr, p.tds_inr, p.net_payable_inr, p.status, p.paid_at, p.created_at, j.title AS job_title
+    `SELECT p.invoice_number, p.description, p.amount_inr, p.tds_inr, p.net_payable_inr, p.status, p.paid_at, p.created_at, j.title AS job_title
      FROM expert_payouts p LEFT JOIN interviews i ON i.id = p.interview_id LEFT JOIN jobs j ON j.id = i.job_id
      WHERE p.expert_id = $1 ORDER BY p.created_at DESC`,
     [p.id]
@@ -218,8 +218,45 @@ export async function earnings(db, ctx) {
     processing: { amount: processing.reduce((s, r) => s + r.amount_inr, 0), count: processing.length },
     rateInr: p.payout_rate_inr,
     payouts: rows.map((r) => ({
-      invoice: r.invoice_number, title: r.job_title ? `${r.job_title} panel` : 'Interview panel', amount: r.amount_inr, tds: r.tds_inr, net: r.net_payable_inr,
+      invoice: r.invoice_number, title: payoutTitle(r), amount: r.amount_inr, tds: r.tds_inr, net: r.net_payable_inr,
       status: cap(r.status), date: (r.paid_at || r.created_at)
     }))
   };
+}
+
+const payoutTitle = (r) => r.description || (r.job_title ? `${r.job_title} panel` : 'Interview panel');
+const money = (n) => `INR ${Number(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const day = (d) => (d ? new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' }).format(new Date(d)) : '—');
+
+/** Plain-text payout invoice for one of the signed-in expert's own payouts. */
+export async function payoutInvoice(db, ctx, invoiceNumber) {
+  const p = await expertProfile(db, ctx);
+  const r = await db.one(
+    `SELECT p.*, j.title AS job_title, u.full_name, u.email
+     FROM expert_payouts p JOIN expert_profiles e ON e.id = p.expert_id JOIN users u ON u.id = e.user_id
+     LEFT JOIN interviews i ON i.id = p.interview_id LEFT JOIN jobs j ON j.id = i.job_id
+     WHERE p.expert_id = $1 AND p.invoice_number = $2`,
+    [p.id, invoiceNumber]
+  );
+  if (!r) throw notFound('Invoice');
+  const pan = p.pan_encrypted ? decrypt(p.pan_encrypted) : '';
+  const tdsPct = Number(r.amount_inr) ? Math.round((Number(r.tds_inr) / Number(r.amount_inr)) * 100) : 0;
+  const text = [
+    'INNOCLIQUE — EXPERT PAYOUT INVOICE',
+    '='.repeat(40),
+    `Invoice:        ${r.invoice_number}`,
+    `Date:           ${day(r.created_at)}`,
+    `Expert:         ${r.full_name} <${r.email}>`,
+    `PAN:            ${pan ? `${'X'.repeat(Math.max(pan.length - 4, 0))}${pan.slice(-4)}` : 'not on file'}`,
+    `Engagement:     ${payoutTitle(r)}`,
+    '',
+    `Interview fee:  ${money(r.amount_inr)}`,
+    `TDS (${tdsPct}%):      ${money(r.tds_inr)}`,
+    `Net payable:    ${money(r.net_payable_inr)}`,
+    '',
+    `Status:         ${cap(r.status)}${r.paid_at ? ` on ${day(r.paid_at)}` : ''}`,
+    '',
+    'Amounts in Indian Rupees. TDS is deducted under section 194J and shown on Form 26AS.'
+  ].join('\n');
+  return { invoice: r.invoice_number, text };
 }

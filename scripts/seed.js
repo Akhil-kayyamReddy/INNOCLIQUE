@@ -314,9 +314,9 @@ export async function seed({ url = config.migrationDatabaseUrl, log = console.lo
       ['INV-2045', 'Platform Panel', 'paid', -5], ['INV-2044', 'API Design Panel', 'paid', -6], ['INV-2043', 'Cloud Panel', 'paid', -6],
       ['INV-2042', 'Product Design Review', 'processing', -1], ['INV-2041', 'Senior Full-Stack Panel', 'processing', 0]
     ];
-    for (const [inv, , status, day] of payouts) {
+    for (const [inv, description, status, day] of payouts) {
       const when = new Date(Math.max(at(day, '12:00').getTime(), monthStart.getTime() + 3600000));
-      await ins('expert_payouts', { expert_id: sid('exp-alex'), invoice_number: inv, amount_inr: 2400, tds_inr: 240, net_payable_inr: 2160, status,
+      await ins('expert_payouts', { expert_id: sid('exp-alex'), invoice_number: inv, description, amount_inr: 2400, tds_inr: 240, net_payable_inr: 2160, status,
         paid_at: status === 'paid' ? when : null, created_at: when });
     }
 

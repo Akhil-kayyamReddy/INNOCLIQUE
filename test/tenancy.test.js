@@ -74,3 +74,21 @@ test('a candidate session only sees their own interviews', async () => {
   assert.ok([403, 404].includes(other.status), `got ${other.status}`);
   assert.equal((await maya.get(`/api/interviews/${seedId('int-2')}/room`)).status === 200, false);
 });
+
+test('an expert downloads invoices for their own payouts only', async () => {
+  const alex = await signIn('Alex Morgan');
+  const earnings = await alex.get('/api/expert/earnings');
+  assert.equal(earnings.status, 200);
+  const paid = earnings.body.payouts.find((p) => p.invoice === 'INV-2048');
+  assert.equal(paid.title, 'Senior Full-Stack Panel');
+  const inv = await alex.get('/api/expert/earnings/INV-2048/invoice.txt');
+  assert.equal(inv.status, 200);
+  assert.match(inv.headers.get('content-disposition'), /attachment; filename="?innoclique-inv-2048\.txt"?/);
+  assert.match(inv.body, /Invoice:\s+INV-2048/);
+  assert.match(inv.body, /Net payable:\s+INR 2,160\.00/);
+  assert.match(inv.body, /PAN:\s+X{6}234F/);
+  assert.ok(!inv.body.includes('ABCDE1234F'), 'full PAN is never printed');
+  assert.equal((await alex.get('/api/expert/earnings/INV-9999/invoice.txt')).status, 404);
+  const jordan = await signIn('Jordan Lee');
+  assert.equal((await jordan.get('/api/expert/earnings/INV-2048/invoice.txt')).status, 403);
+});

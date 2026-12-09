@@ -449,9 +449,10 @@ export async function submitScorecard(db, ctx, interviewId, input) {
       const tds = Math.round(exp.payout_rate_inr * 0.1 * 100) / 100;
       const n = Number(await db.val('SELECT COUNT(*) FROM expert_payouts')) + 2049;
       await db.query(
-        `INSERT INTO expert_payouts (expert_id, interview_id, invoice_number, amount_inr, tds_inr, net_payable_inr) VALUES ($1,$2,$3,$4,$5,$6)
+        `INSERT INTO expert_payouts (expert_id, interview_id, invoice_number, amount_inr, tds_inr, net_payable_inr, description)
+         VALUES ($1,$2,$3,$4,$5,$6,(SELECT title || ' panel' FROM jobs WHERE id = $7))
          ON CONFLICT (invoice_number) DO NOTHING`,
-        [exp.id, interviewId, `INV-${n}`, exp.payout_rate_inr, tds, exp.payout_rate_inr - tds]
+        [exp.id, interviewId, `INV-${n}`, exp.payout_rate_inr, tds, exp.payout_rate_inr - tds, iv.job_id]
       );
     }
   }

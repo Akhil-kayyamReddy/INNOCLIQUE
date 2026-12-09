@@ -2,7 +2,7 @@
 // expert onboarding/earnings, platform console and the candidate profile.
 import {
   api, post, patch, del, esc, $, $$, toast, fail, openModal, closeModal, bindForm, busy, confirmModal, go, refresh,
-  statusBadge, fmtDateTime, inr, plural, session, isAdmin, isHiring
+  statusBadge, fmtDateTime, inr, plural, session, isAdmin, isHiring, tzLabel
 } from '../core.js';
 import { openSendCommsModal } from './hiring.js';
 
@@ -358,19 +358,19 @@ export async function availability({ query }) {
     crumb: 'Availability',
     html: `
       <div class="page-head">
-        <div><h1>Weekly Availability</h1><p>Recurring windows when you can interview. Schedulers see a warning when they book outside them.</p></div>
+        <div><h1>Weekly Availability</h1><p>Manage interview slots and calendar sync (${esc(a.windows[0]?.tz || tzLabel())}).</p></div>
         <button type="button" class="btn btn-primary" id="addSlot">+ Add Window</button>
       </div>
       ${calMsg ? `<div class="card notice">${esc(calMsg)}</div>` : ''}
       <div class="grid-2">
         <div class="card">
-          <div class="card-head"><h2>Active Interview Windows (${a.windows.length})</h2></div>
+          <div class="card-head"><h2>Active Interview Windows</h2></div>
           ${a.windows.map((w) => `<div class="list-item"><div><b>${esc(w.day)}</b><span class="sub">${esc(w.start)} – ${esc(w.end)} ${esc(w.tz)}</span></div><button type="button" class="btn btn-sm btn-danger" data-rem="${esc(w.id)}">Remove</button></div>`).join('') || '<p class="sub">No availability windows set.</p>'}
         </div>
         <div class="card">
-          <div class="card-head"><h2>Calendar Sync</h2>${a.calendar.connected ? '<span class="badge b-green">Connected</span>' : '<span class="badge b-gray">Not connected</span>'}</div>
+          <div class="card-head"><h2>Calendar Sync</h2>${a.calendar.connected ? '<span class="badge b-green">Connected</span>' : '<span class="badge b-gray">Disconnected</span>'}</div>
           ${a.calendar.connected
-            ? `<p class="sub" style="margin-bottom:12px">${esc(a.calendar.provider)} · ${esc(a.calendar.account || '')}. Busy times are checked when someone schedules you.</p><button type="button" class="btn" id="disconnectCal">Disconnect Calendar</button>`
+            ? `<p class="sub" style="margin-bottom:12px">Syncs busy times via ${esc(a.calendar.provider)} Calendar${a.calendar.account ? ` (${esc(a.calendar.account)})` : ''}, so nobody books you over another meeting.</p><button type="button" class="btn" id="disconnectCal">Disconnect Calendar</button>`
             : a.calendarAvailable
               ? '<p class="sub" style="margin-bottom:12px">Connect Google Calendar so busy times are checked when interviews are scheduled (read-only free/busy access).</p><a class="btn btn-primary" href="/api/calendar/google/start">Connect Google Calendar</a>'
               : '<p class="sub">Calendar sync is not configured on this server (it needs GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET). Your weekly windows still apply.</p>'}
@@ -419,24 +419,30 @@ export async function expert() {
         <div class="field"><label>Bank account number</label><input name="bankAccount" class="input" inputmode="numeric" ${o.profile.hasBank ? 'placeholder="Saved — enter to replace"' : 'required'}></div>
         <p class="sub" style="margin-bottom:10px">PAN and bank details are encrypted at rest (AES-256-GCM) and only used for payouts and TDS.</p>
         <button type="submit" class="btn btn-primary">Submit KYC</button></form>`;
-    if (cur === 3) return `<p class="sub" style="margin-bottom:10px">You have ${plural(o.availabilityWindows, 'weekly window')} set.</p>
-        <div class="btn-row"><a class="btn" href="#/availability">Manage Availability</a><button type="button" class="btn btn-primary" id="stepBtn" ${o.availabilityWindows ? '' : 'disabled'}>Confirm Availability</button></div>`;
-    if (cur === 4) return `<p class="sub" style="margin-bottom:10px">The Innoclique panel team runs a short recorded verification interview, then approves your profile.</p>
-        <button type="button" class="btn btn-primary" id="stepBtn">Request Verification Interview</button>`;
+    if (cur === 3) return `<p class="sub">You have ${plural(o.availabilityWindows, 'weekly window')} set${o.availabilityWindows ? '' : ' — add at least one first'}. <a href="#/availability">Manage availability</a></p>`;
+    if (cur === 4) return '<p class="sub">The Innoclique panel team runs a short recorded verification interview, then approves your profile.</p>';
     return '';
+  };
+  // Steps 4 and 5 need no form: they finish with a single button, as in the prototype.
+  const action = (i) => {
+    if (i < cur) return '<span class="badge b-green">Done</span>';
+    if (i > cur) return '<span class="badge b-gray">Pending</span>';
+    if (cur === 3) return `<button type="button" class="btn btn-sm btn-primary" id="stepBtn" ${o.availabilityWindows ? '' : 'disabled'}>Complete Step</button>`;
+    if (cur === 4) return '<button type="button" class="btn btn-sm btn-primary" id="stepBtn">Request Verification Interview</button>';
+    return '<span class="badge b-blue">Current</span>';
   };
   return {
     crumb: 'Onboarding & KYC',
     html: `
-      <div class="page-head"><div><h1>External Expert Onboarding & KYC</h1><p>Complete your profile, KYC, weekly availability and a recorded verification to join the interview panel.</p></div>${statusBadge(o.approval)}</div>
+      <div class="page-head"><div><h1>External Expert Onboarding & KYC</h1><p>Complete your profile, KYC, weekly availability, and recorded verification to join the panel.</p></div>${statusBadge(o.approval)}</div>
       <div class="card">
         <div class="card-head"><h2>Progress: ${Math.min(cur, o.steps.length)} of ${o.steps.length} complete</h2></div>
         ${o.steps.map((s, i) => `<div class="list-item" style="display:block">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:10px">
             <div><b>Step ${i + 1}: ${esc(s)}</b><span class="sub">${i < cur ? 'Completed' : i === cur ? 'Ready to complete' : 'Upcoming'}</span></div>
-            ${i < cur ? '<span class="badge b-green">Done</span>' : i === cur ? '<span class="badge b-blue">Current</span>' : '<span class="badge b-gray">Locked</span>'}
+            ${action(i)}
           </div>
-          ${i === cur ? `<div style="margin-top:12px">${form()}</div>` : ''}
+          ${i === cur && form() ? `<div style="margin-top:${cur >= 3 ? 6 : 12}px">${form()}</div>` : ''}
         </div>`).join('')}
       </div>
       ${o.kyc.length ? `<div class="card"><div class="card-head"><h2>KYC Documents</h2></div>${o.kyc.map((k) => `<div class="list-item"><div><b>${esc(k.type.replace('_', ' ').toUpperCase())}</b><span class="sub">${esc(fmtDateTime(k.at))}</span></div>${statusBadge(k.status)}</div>`).join('')}</div>` : ''}`,
@@ -466,15 +472,20 @@ export async function earnings() {
   return {
     crumb: 'Earnings',
     html: `
-      <div class="page-head"><div><h1>Expert Earnings & Payouts (INR)</h1><p>Payouts for completed interviews, net of 10% TDS. Rate: ${inr(e.rateInr)} per interview.</p></div></div>
+      <div class="page-head"><div><h1>Expert Earnings & Payouts (INR)</h1><p>Track completed interview payouts and downloadable invoices in INR.</p></div></div>
       <div class="metrics" style="grid-template-columns:repeat(2,minmax(0,1fr))">
-        <div class="metric static"><span>Paid This Month</span><strong>${inr(e.paidThisMonth.amount)}</strong><small>${plural(e.paidThisMonth.count, 'interview')}</small></div>
+        <div class="metric static"><span>Paid This Month</span><strong>${inr(e.paidThisMonth.amount)}</strong><small>${plural(e.paidThisMonth.count, 'completed interview')}</small></div>
         <div class="metric static"><span>Processing</span><strong>${inr(e.processing.amount)}</strong><small>${plural(e.processing.count, 'interview')} pending payout</small></div>
       </div>
       <div class="card">
-        <div class="card-head"><h2>Payouts</h2></div>
-        <div class="table-wrap"><table><thead><tr><th>Invoice</th><th>Interview</th><th>Gross</th><th>TDS</th><th>Net</th><th>Status</th></tr></thead>
-        <tbody>${e.payouts.map((p) => `<tr><td><b>${esc(p.invoice)}</b><span class="sub">${esc(fmtDateTime(p.date, { time: false }))}</span></td><td>${esc(p.title)}</td><td>${inr(p.amount)}</td><td>${inr(p.tds)}</td><td><b>${inr(p.net)}</b></td><td>${statusBadge(p.status)}</td></tr>`).join('') || '<tr><td colspan="6">No payouts yet.</td></tr>'}</tbody></table></div>
+        <div class="card-head"><h2>Recent Payouts</h2><span class="sub">${inr(e.rateInr)} per interview · 10% TDS deducted</span></div>
+        ${e.payouts.map((p) => `<div class="list-item">
+          <div><b>${esc(p.invoice)} · ${esc(p.title)}</b><span class="sub">${esc(fmtDateTime(p.date, { time: false }))} · Net ${inr(p.net)} after ${inr(p.tds)} TDS</span></div>
+          <div class="btn-row">
+            <span class="badge ${p.status === 'Paid' ? 'b-green' : p.status === 'Failed' ? 'b-red' : 'b-amber'}">${inr(p.amount)} · ${esc(p.status)}</span>
+            <a class="btn btn-sm" href="/api/expert/earnings/${encodeURIComponent(p.invoice)}/invoice.txt" download>Invoice</a>
+          </div>
+        </div>`).join('') || '<p class="sub">No payouts yet.</p>'}
       </div>`
   };
 }

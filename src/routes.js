@@ -188,6 +188,10 @@ api.get('/history.csv', HIRING, tx(async (db, ctx, req, res) => {
 api.get('/expert/onboarding', allow('external_expert'), tx((db, ctx) => experts.getOnboarding(db, ctx)));
 api.post('/expert/onboarding/step', allow('external_expert'), tx((db, ctx, req) => experts.completeStep(db, ctx, req.body)));
 api.get('/expert/earnings', allow('external_expert'), tx((db, ctx) => experts.earnings(db, ctx)));
+api.get('/expert/earnings/:invoice/invoice.txt', allow('external_expert'), tx(async (db, ctx, req, res) => {
+  const inv = await experts.payoutInvoice(db, ctx, req.params.invoice);
+  res.type('text/plain; charset=utf-8').attachment(`innoclique-${inv.invoice.toLowerCase()}.txt`).send(inv.text);
+}));
 
 /* ------------------------------------------------------------------ platform superadmin */
 api.get('/platform/orgs', PLATFORM, tx((db, ctx) => platform.listOrgs(db, ctx)));
