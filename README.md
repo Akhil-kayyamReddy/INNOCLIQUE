@@ -151,7 +151,7 @@ src/
                    experts, platform, copilot, ai (Claude), notify/providers (SES/Twilio),
                    webhooks, videosdk, storage (S3/local), realtime (SSE), scoreboard, events
 public/            web app (ES modules, no build step): app.js router, js/views/*, js/room.js, js/copilot.js
-db/migrations/     001 supplied schema · 002 app role + RLS hardening · 003 runtime columns · 004 payout line
+db/migrations/     001 supplied schema · 002 app role + RLS hardening · 003 runtime columns · 004 payout line · 005 default voice
 scripts/           migrate.js, seed.js, setup-local-db.sh
 test/              node:test API suite (runs against innoclique_test)
 ```
@@ -428,6 +428,8 @@ These are stated plainly so nothing is mistaken for finished.
 - **004_payout_description.sql** adds `expert_payouts.description`, the
   line shown on an expert's earnings page and on the payout invoice they can
   download (`GET /api/expert/earnings/:invoice/invoice.txt`).
+- **005_platform_default_voice.sql** adds `ai_voice_profiles.is_platform_default`
+  (one at most), set from the AI Console; newly provisioned tenants start with it.
 
 Useful commands:
 

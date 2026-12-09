@@ -505,10 +505,10 @@ export async function platformOrgs({ query }) {
   return {
     crumb: 'Organizations',
     html: `
-      <div class="page-head"><div><h1>Customer Organizations</h1><p>Provision isolated tenants. Each gets its own admin, settings, notification rules and credit ledger.</p></div><button type="button" class="btn btn-primary" id="addOrg">+ Provision Tenant</button></div>
+      <div class="page-head"><div><h1>Customer Organizations</h1><p>Provision isolated multi-tenant workspaces in India (ap-south-1). Each gets its own admin, settings, notification rules and credit ledger.</p></div><button type="button" class="btn btn-primary" id="addOrg">+ Provision Tenant</button></div>
       <div class="card"><div class="table-wrap"><table>
-        <thead><tr><th>Organization</th><th>Region</th><th>Plan</th><th>This Month</th><th>Credits Used</th><th>Status</th></tr></thead>
-        <tbody>${orgs.map((o) => `<tr><td><b>${esc(o.name)}</b></td><td>${esc(o.region)}</td><td>${esc(o.plan || '—')}</td><td>${o.monthInterviews}</td><td>${o.interviewsUsed} / ${o.quota ?? '—'}</td>
+        <thead><tr><th>Organization</th><th>Region</th><th>Plan</th><th>Usage</th><th>Status</th></tr></thead>
+        <tbody>${orgs.map((o) => `<tr><td><b>${esc(o.name)}</b></td><td>${esc(o.region)}</td><td>${esc(o.plan || '—')}</td><td>${plural(o.monthInterviews, 'interview')}<span class="sub">this month · ${o.interviewsUsed} / ${o.quota ?? '—'} credits used</span></td>
           <td><select class="input input-sm" data-org="${esc(o.id)}">${['active', 'suspended', 'offboarding', 'archived'].map((s) => `<option value="${s}" ${s === String(o.status).toLowerCase() ? 'selected' : ''}>${s[0].toUpperCase() + s.slice(1)}</option>`).join('')}</select></td></tr>`).join('')}</tbody>
       </table></div></div>`,
     async mount(root) {
@@ -560,9 +560,13 @@ export async function platformPlans() {
     crumb: 'Plans & Billing',
     html: `
       <div class="page-head"><div><h1>Plans & Billing (INR)</h1><p>Subscription plans, credit packs and coupons. Invoices include 18% GST.</p></div></div>
-      <div class="metrics" style="grid-template-columns:repeat(2,minmax(0,1fr))">
-        <div class="metric static"><span>Invoiced This Month</span><strong>${inr(p.revenue.month)}</strong><small>Incl. GST</small></div>
-        <div class="metric static"><span>Pending Collection</span><strong>${inr(p.revenue.pending)}</strong><small>Unpaid invoices</small></div>
+      <div class="card">
+        <div class="card-head"><div><h2>Plans & Credits (INR)</h2><p>Monthly plans with interview credits, coupons and GST-ready invoices.</p></div><span class="badge b-blue">INR Billing</span></div>
+        <div class="metrics" style="grid-template-columns:repeat(3,minmax(0,1fr));margin-bottom:0">
+          <div class="metric static"><span>Invoiced This Month</span><strong>${inr(p.revenue.month)}</strong><small>Incl. GST</small></div>
+          <div class="metric static"><span>Pending Collection</span><strong>${inr(p.revenue.pending)}</strong><small>Unpaid invoices</small></div>
+          <div class="metric static"><span>Currency</span><strong>INR (₹)</strong><small>GST invoicing ready (18%)</small></div>
+        </div>
       </div>
       <div class="card">
         <div class="card-head"><h2>Plans</h2></div>
@@ -616,7 +620,7 @@ export async function platformAi() {
   return {
     crumb: 'AI Console',
     html: `
-      <div class="page-head"><div><h1>Conversational AI Console</h1><p>AI interviewer voices, model status and usage telemetry across tenants.</p></div><button type="button" class="btn btn-primary" id="addVoice">+ Add Voice</button></div>
+      <div class="page-head"><div><h1>Conversational AI Management Console</h1><p>Manage AI voice profiles, model status, and call usage telemetry.</p></div><button type="button" class="btn btn-primary" id="addVoice">+ Add Voice</button></div>
       <div class="metrics">
         <div class="metric static"><span>AI Engine</span><strong style="font-size:1.05rem">${u.ai.enabled ? 'Claude' : 'Rules fallback'}</strong><small>${u.ai.enabled ? esc(u.ai.model) : 'Set ANTHROPIC_API_KEY to enable'}</small></div>
         <div class="metric static"><span>Media</span><strong style="font-size:1.05rem">${u.videosdk ? 'VideoSDK' : 'Local dev room'}</strong><small>${u.videosdk ? 'Live media relay' : 'Set VIDEOSDK_API_KEY/SECRET'}</small></div>
@@ -625,8 +629,18 @@ export async function platformAi() {
       </div>
       <div class="grid-2">
         <div class="card">
+          <div class="card-head"><div><h2>Default AI Voice Profile</h2><p>New tenants start with this voice; each tenant can change it in Settings.</p></div></div>
+          <div class="field" style="margin-bottom:0"><label for="defaultVoice">Voice Model</label><select id="defaultVoice" class="input">${voices.filter((v) => v.active).map((v) => `<option value="${esc(v.id)}" ${v.platformDefault ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>Capacity Estimate</h2></div>
+          <p class="sub">${u.capacity.interviews.toLocaleString('en-IN')} interviews/month across active tenant quotas · AI screening ~30 min (${u.capacity.aiSessionMinutes.toLocaleString('en-IN')} session-min) · Human 1:1 ~60 min (${u.capacity.humanParticipantMinutes.toLocaleString('en-IN')} participant-min).</p>
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="card">
           <div class="card-head"><h2>Voice Profiles</h2></div>
-          ${voices.map((v) => `<div class="list-item"><div><b>${esc(v.name)}</b><span class="sub">${esc(v.provider)} · ${esc(v.voiceId)} · ${esc(v.locale)}${v.notes ? ` · ${esc(v.notes)}` : ''} · ${plural(v.tenants, 'tenant')}</span></div><div class="btn-row">${v.active ? '<span class="badge b-green">Active</span>' : '<span class="badge b-gray">Off</span>'}<button type="button" class="btn btn-sm" data-voice="${esc(v.id)}">Edit</button></div></div>`).join('')}
+          ${voices.map((v) => `<div class="list-item"><div><b>${esc(v.name)}</b><span class="sub">${esc(v.provider)} · ${esc(v.voiceId)} · ${esc(v.locale)}${v.notes ? ` · ${esc(v.notes)}` : ''} · ${plural(v.tenants, 'tenant')}</span></div><div class="btn-row">${v.platformDefault ? '<span class="badge b-blue">Default</span>' : ''}${v.active ? '<span class="badge b-green">Active</span>' : '<span class="badge b-gray">Off</span>'}<button type="button" class="btn btn-sm" data-voice="${esc(v.id)}">Edit</button></div></div>`).join('')}
         </div>
         <div class="card">
           <div class="card-head"><h2>Usage by Tenant</h2></div>
@@ -636,6 +650,13 @@ export async function platformAi() {
       </div>`,
     mount(root) {
       $('#addVoice', root).addEventListener('click', () => voiceModal(null));
+      $('#defaultVoice', root)?.addEventListener('change', async (e) => {
+        try {
+          const r = await post('/platform/voices/default', { id: e.target.value });
+          toast(`Default voice set to ${r.name} — new tenants start with it`);
+          refresh();
+        } catch (err) { fail(err); refresh(); }
+      });
       $$('[data-voice]', root).forEach((b) => b.addEventListener('click', () => voiceModal(voices.find((v) => v.id === b.dataset.voice))));
     }
   };

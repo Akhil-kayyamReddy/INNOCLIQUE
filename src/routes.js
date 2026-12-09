@@ -201,6 +201,7 @@ api.get('/platform/plans', PLATFORM, tx((db, ctx) => platform.listPlans(db, ctx)
 api.patch('/platform/plans/:id', PLATFORM, tx((db, ctx, req) => platform.updatePlan(db, ctx, req.params.id, req.body)));
 api.get('/platform/voices', allow([...ROLES.STAFF, ...ROLES.PLATFORM]), tx((db, ctx) => platform.voiceProfiles(db, ctx)));
 api.post('/platform/voices', PLATFORM, tx((db, ctx, req) => platform.saveVoiceProfile(db, ctx, req.body)));
+api.post('/platform/voices/default', PLATFORM, tx((db, ctx, req) => platform.setDefaultVoice(db, ctx, req.body)));
 api.get('/platform/usage', PLATFORM, tx((db, ctx) => platform.usage(db, ctx)));
 api.get('/platform/experts', PLATFORM, tx((db, ctx) => platform.listExperts(db, ctx)));
 api.post('/platform/experts/:id/review', PLATFORM, tx((db, ctx, req) => platform.reviewExpert(db, ctx, req.params.id, req.body)));

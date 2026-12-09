@@ -36,7 +36,7 @@ export async function provisionOrg(db, ctx, input) {
     `INSERT INTO organizations (name, slug, industry, billing_email, gstin, monthly_quota, status) VALUES ($1,$2,$3,$4,$5,$6,'active') RETURNING id`,
     [d.name, slug, d.industry || null, d.billingEmail || d.adminEmail, d.gstin || null, d.monthlyQuota || plan.included_credits || 500]
   );
-  const voice = await db.val('SELECT id FROM ai_voice_profiles WHERE is_active ORDER BY created_at LIMIT 1');
+  const voice = await db.val('SELECT id FROM ai_voice_profiles WHERE is_active ORDER BY is_platform_default DESC, created_at LIMIT 1');
   await db.query('INSERT INTO tenant_settings (tenant_id, default_voice_profile_id) VALUES ($1,$2)', [org.id, voice]);
   for (const [t, e, s, w, a] of DEFAULT_RULES) {
     await db.query(`INSERT INTO notification_rules (tenant_id, trigger_event, email_enabled, sms_enabled, whatsapp_enabled, in_app_enabled) VALUES ($1,$2,$3,$4,$5,$6)`, [org.id, t, e, s, w, a]);
@@ -109,7 +109,23 @@ export async function voiceProfiles(db, ctx) {
   const rows = await db.many(
     `SELECT v.*, (SELECT COUNT(*) FROM tenant_settings s WHERE s.default_voice_profile_id = v.id)::int AS tenants FROM ai_voice_profiles v ORDER BY v.name`
   );
-  return rows.map((v) => ({ id: v.id, name: v.name, provider: v.provider, voiceId: v.provider_voice_id, locale: v.locale, notes: v.style_notes, active: v.is_active, tenants: v.tenants }));
+  return rows.map((v) => ({
+    id: v.id, name: v.name, provider: v.provider, voiceId: v.provider_voice_id, locale: v.locale, notes: v.style_notes, active: v.is_active, tenants: v.tenants,
+    platformDefault: v.is_platform_default
+  }));
+}
+
+/** Platform default voice: new tenants start with it. Existing tenants keep their own choice. */
+export async function setDefaultVoice(db, ctx, input) {
+  platformOnly(ctx);
+  const d = parse(z.object({ id: z.string().uuid() }), input);
+  const v = await db.one('SELECT id, name, is_active FROM ai_voice_profiles WHERE id = $1', [d.id]);
+  if (!v) throw notFound('Voice profile');
+  if (!v.is_active) throw badRequest('Activate this voice before making it the default.');
+  // Two statements: the unique index allows only one default at any moment.
+  await db.query('UPDATE ai_voice_profiles SET is_platform_default = false WHERE is_platform_default AND id <> $1', [d.id]);
+  await db.query('UPDATE ai_voice_profiles SET is_platform_default = true WHERE id = $1', [d.id]);
+  return { id: v.id, name: v.name };
 }
 
 export async function saveVoiceProfile(db, ctx, input) {
@@ -144,7 +160,10 @@ export async function usage(db, ctx) {
             COUNT(*) FILTER (WHERE status = 'completed')::int AS completed
      FROM interviews WHERE actual_ended_at > date_trunc('month', NOW())`
   );
+  // Capacity: active tenants' monthly interview quotas. AI screening ~30 min; human 1:1 ~60 min with two participants.
+  const quota = Number(await db.val(`SELECT COALESCE(SUM(monthly_quota), 0) FROM organizations WHERE status = 'active'`));
   return {
+    capacity: { interviews: quota, aiSessionMinutes: quota * 30, humanParticipantMinutes: quota * 60 * 2 },
     rows: rows.map((r) => ({ org: r.org, category: r.service_category, unit: r.usage_unit, quantity: Number(r.qty), costInr: Math.round(Number(r.cost || 0) * 100) / 100 })),
     totals: { costInr: Math.round(rows.reduce((s, r) => s + Number(r.cost || 0), 0) * 100) / 100, aiMinutes: Math.round(Number(minutes.ai_minutes)), humanMinutes: Math.round(Number(minutes.human_minutes)), completed: minutes.completed },
     ai: { enabled: config.ai.enabled, model: config.ai.model },

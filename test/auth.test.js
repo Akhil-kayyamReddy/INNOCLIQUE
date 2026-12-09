@@ -98,3 +98,26 @@ test('security headers are set', async () => {
   assert.equal(r.headers.get('x-powered-by'), null);
   assert.ok(r.headers.get('x-request-id'));
 });
+
+test('platform default voice: superadmin only, active voices only, one default at a time', async () => {
+  const platform = await signIn('Morgan Hale');
+  const voices = (await platform.get('/api/platform/voices')).body;
+  const byName = (list, n) => list.find((v) => v.name.startsWith(n));
+  assert.equal(byName(voices, 'Mira').platformDefault, true, 'seed default is Mira');
+
+  const recruiter = await signIn('Jordan Lee');
+  assert.equal((await recruiter.post('/api/platform/voices/default', { id: byName(voices, 'Arjun').id })).status, 403);
+
+  const set = await platform.post('/api/platform/voices/default', { id: byName(voices, 'Arjun').id });
+  assert.equal(set.status, 200);
+  const after = (await platform.get('/api/platform/voices')).body;
+  assert.deepEqual(after.filter((v) => v.platformDefault).map((v) => v.name), [byName(voices, 'Arjun').name]);
+
+  const created = await platform.post('/api/platform/voices', { name: 'Test Voice (off)', provider: 'videosdk-tts', voiceId: 'test-off', locale: 'en-IN' });
+  await platform.post('/api/platform/voices', { id: created.body.id, name: 'Test Voice (off)', provider: 'videosdk-tts', voiceId: 'test-off', locale: 'en-IN', active: false });
+  const off = await platform.post('/api/platform/voices/default', { id: created.body.id });
+  assert.equal(off.status, 400);
+  assert.match(off.body.error, /Activate this voice/);
+
+  assert.equal((await platform.post('/api/platform/voices/default', { id: byName(voices, 'Mira').id })).status, 200);
+});

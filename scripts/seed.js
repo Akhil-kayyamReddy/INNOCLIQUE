@@ -46,7 +46,7 @@ export async function seed({ url = config.migrationDatabaseUrl, log = console.lo
       ['voice-rhea', 'Rhea (Global English · Warm)', 'videosdk-tts', 'rhea-en', 'en-GB', 'Friendly, global accent']
     ];
     for (const [k, name, provider, pv, locale, notes] of voices) {
-      await ins('ai_voice_profiles', { id: sid(k), name, provider, provider_voice_id: pv, locale, style_notes: notes });
+      await ins('ai_voice_profiles', { id: sid(k), name, provider, provider_voice_id: pv, locale, style_notes: notes, is_platform_default: k === 'voice-mira' });
     }
 
     await ins('plans', { id: sid('plan-launch'), code: 'launch', name: 'Launch', monthly_price_inr: 75000, included_credits: 500,
