@@ -51,6 +51,9 @@ export function fmtDateTime(iso, { time = true } = {}) {
   return d.toLocaleString('en-IN', { timeZone: zone(), day: '2-digit', month: 'short', year: 'numeric', ...(time ? HM : {}) });
 }
 
+/** Short name of the workspace time zone, e.g. "IST". */
+export const tzLabel = () => new Date().toLocaleTimeString('en-IN', { timeZone: zone(), timeZoneName: 'short' }).split(' ').pop();
+
 /** Timeline label, as in the prototype: "Today, 09:50 IST", "Yesterday, 16:30 IST" or "08 Dec 2026, 16:30 IST". */
 export function fmtWhen(iso) {
   if (!iso) return '—';

@@ -155,7 +155,7 @@ export async function seed({ url = config.migrationDatabaseUrl, log = console.lo
     /* ---------------- jobs, rounds, questions ---------------- */
     const jobs = [
       { k: 'job-1', title: 'Senior Full-Stack Engineer', department: 'Engineering', specialty: 'Full-Stack', benchmark: 75, positions: 2,
-        rounds: [['ai_voice', 'AI Voice Screening', 30, null], ['human_video', 'Human 1:1 Technical', 60, 'internal']],
+        rounds: [['ai_voice', 'AI Screening', 30, null], ['human_video', 'Human 1:1 Technical', 60, 'internal']],
         jd: 'Build multi-tenant AWS Serverless APIs and React frontends with strong focus on performance, security, and clean architecture.',
         skills: ['node.js', 'typescript', 'aws lambda', 'react', 'postgresql'], nice: ['dynamodb', 'system design'],
         qs: [

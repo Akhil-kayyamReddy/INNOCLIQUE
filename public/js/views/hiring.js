@@ -2,7 +2,7 @@
 // reports, plus their modals. Markup and classes follow the prototype.
 import {
   api, post, patch, del, esc, $, $$, toast, fail, openModal, closeModal, bindForm, busy, confirmModal, go, refresh,
-  modeBadge, statusBadge, timelineCard, fmtDateTime, fmtMs, todayOffset, plural, session, isHiring, isCandidate,
+  modeBadge, statusBadge, timelineCard, fmtDateTime, fmtMs, todayOffset, tzLabel, plural, session, isHiring, isCandidate,
   INTERVIEWER_ROLES
 } from '../core.js';
 
@@ -454,20 +454,17 @@ export async function interviews({ query }) {
     if (!ended) out.push(`<a class="btn btn-sm btn-primary" href="#/room/${esc(i.id)}">${cand ? 'Join Room' : 'Launch Room'}</a>`);
     if (cand && ['scheduled', 'invited'].includes(i.statusCode)) out.push(`<button type="button" class="btn btn-sm" data-req-resched="${esc(i.id)}">Request New Time</button>`);
     if (cand && i.statusCode === 'completed') out.push(`<a class="btn btn-sm" href="#/room/${esc(i.id)}">Rate Experience</a>`);
-    if (!cand && (i.statusCode === 'completed' || i.statusCode === 'in_progress') && i.modeCode === 'human_video') out.push(`<a class="btn btn-sm" href="#/room/${esc(i.id)}/feedback">${i.hasScorecard ? 'Edit Feedback' : 'Give Feedback'}</a>`);
+    // Feedback once the call has happened (a scorecard on a scheduled interview would close it).
+    if (!cand && (i.statusCode === 'completed' || (i.statusCode === 'in_progress' && i.modeCode === 'human_video'))) out.push(`<a class="btn btn-sm" href="#/room/${esc(i.id)}/feedback">${i.hasScorecard ? 'Edit Feedback' : 'Give Feedback'}</a>`);
     if (!cand && i.statusCode === 'completed') out.push(`<a class="btn btn-sm" href="#/reports/${esc(i.id)}">View Evidence</a>`);
-    if (hiring && !ended) {
-      out.push(`<button type="button" class="btn btn-sm" data-resched="${esc(i.id)}">Reschedule</button>`);
-      if (i.statusCode !== 'in_progress') out.push(`<button type="button" class="btn btn-sm" data-resend="${esc(i.id)}">Resend Invite</button>`);
-      out.push(`<button type="button" class="btn btn-sm btn-danger" data-cancel="${esc(i.id)}">Cancel</button>`);
-    }
+    if (hiring && !ended) out.push(`<button type="button" class="btn btn-sm" data-manage="${esc(i.id)}">Manage ▾</button>`);
     return out.join('');
   };
   return {
-    crumb: title,
+    crumb: hiring ? 'Interviews' : title,
     html: `
       <div class="page-head">
-        <div><h1>${esc(title)}</h1><p>${cand ? 'Join on time from this page or your invite link. You will verify your email and give consent before entering.' : 'Unified rooms for AI Voice, AI Avatar and Human 1:1 interviews.'}</p></div>
+        <div><h1>${esc(title)}</h1><p>${cand ? 'Join on time from this page or your invite link. You will verify your email and give consent before entering.' : 'Unified VideoSDK rooms for AI Voice, AI Avatar, and Human 1:1 interviews.'}</p></div>
         ${hiring ? '<button type="button" class="btn btn-primary" id="openSchedule">+ Schedule Interview</button>' : ''}
       </div>
       <div class="tabs">${['All', 'Scheduled', 'Completed', 'Cancelled'].map((t) => `<a class="tab ${filter === t ? 'active' : ''}" href="#/interviews?status=${t}">${t}</a>`).join('')}</div>
@@ -484,19 +481,33 @@ export async function interviews({ query }) {
       </table></div></div>`,
     mount(root) {
       $('#openSchedule', root)?.addEventListener('click', () => openScheduleModal({}));
-      $$('[data-resched]', root).forEach((b) => b.addEventListener('click', () => openRescheduleModal(b.dataset.resched)));
       $$('[data-req-resched]', root).forEach((b) => b.addEventListener('click', () => openRequestRescheduleModal(b.dataset.reqResched)));
-      $$('[data-resend]', root).forEach((b) => b.addEventListener('click', () => busy(b, async () => {
-        const r = await post(`/interviews/${b.dataset.resend}/resend-invite`, {});
-        toast(`Invite re-sent${r.channels?.length ? ` via ${r.channels.join(', ')}` : ''}`);
-      })));
-      $$('[data-cancel]', root).forEach((b) => b.addEventListener('click', async () => {
-        const ok = await confirmModal('Cancel interview?', 'The candidate and interviewer are notified and the room is closed.', { confirmLabel: 'Cancel Interview', danger: true, withReason: true });
-        if (!ok) return;
-        try { await post(`/interviews/${b.dataset.cancel}/cancel`, { reason: ok.reason || undefined }); toast('Interview cancelled'); refresh(); } catch (err) { fail(err); }
-      }));
+      $$('[data-manage]', root).forEach((b) => b.addEventListener('click', () => openManageModal(list.find((i) => i.id === b.dataset.manage))));
     }
   };
+}
+
+/** Reschedule / resend / cancel for one interview, kept out of the table row. */
+function openManageModal(i) {
+  if (!i) return;
+  const box = openModal('Manage Interview', `
+    <div class="list-item" style="margin-bottom:12px"><div><b>${esc(i.candidateName)}</b><span class="sub">${esc(i.jobTitle)} · ${esc(i.mode)} · ${esc(i.date)} · ${esc(i.time)} ${esc(i.tz)} · ${esc(i.interviewer)}</span></div>${statusBadge(i.status)}</div>
+    <div class="manage-list">
+      <button type="button" class="btn" data-m="resched"><b>Reschedule</b><span class="sub">Pick a new slot; the candidate and interviewer get updated invites.</span></button>
+      ${i.statusCode !== 'in_progress' ? '<button type="button" class="btn" data-m="resend"><b>Resend Invite</b><span class="sub">Send the join link again on the enabled channels.</span></button>' : ''}
+      <button type="button" class="btn btn-danger" data-m="cancel"><b>Cancel Interview</b><span class="sub">Notifies everyone and closes the room.</span></button>
+    </div>`);
+  $('[data-m="resched"]', box).addEventListener('click', () => { closeModal(); openRescheduleModal(i.id); });
+  $('[data-m="resend"]', box)?.addEventListener('click', (e) => busy(e.currentTarget, async () => {
+    const r = await post(`/interviews/${i.id}/resend-invite`, {});
+    closeModal();
+    toast(`Invite re-sent${r.channels?.length ? ` via ${r.channels.join(', ')}` : ''}`);
+  }));
+  $('[data-m="cancel"]', box).addEventListener('click', async () => {
+    const ok = await confirmModal('Cancel interview?', 'The candidate and interviewer are notified and the room is closed.', { confirmLabel: 'Cancel Interview', danger: true, withReason: true });
+    if (!ok) return;
+    try { await post(`/interviews/${i.id}/cancel`, { reason: ok.reason || undefined }); toast('Interview cancelled'); refresh(); } catch (err) { fail(err); }
+  });
 }
 
 async function interviewerOptions(selectedId) {
@@ -513,19 +524,19 @@ export async function openScheduleModal({ candidateId = '', jobId = '' } = {}) {
     ivOpts = await interviewerOptions();
   } catch (err) { return fail(err); }
   if (!cands.length) return toast('Add a candidate first.', 'error');
-  const box = openModal('Schedule Interview', `
+  const box = openModal('Schedule Interview (VideoSDK)', `
     <form id="schedForm">
       <div class="field-row">
         <div class="field"><label>Candidate</label><select name="candidateId" class="input">${cands.map((c) => `<option value="${esc(c.id)}" data-job="${esc(c.jobId || '')}" ${c.id === candidateId ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></div>
         <div class="field"><label>Job</label><select name="jobId" class="input">${jobsList.map((j) => `<option value="${esc(j.id)}">${esc(j.title)}</option>`).join('')}</select></div>
       </div>
       <div class="field-row">
-        <div class="field"><label>Round</label><select name="roundId" class="input" id="roundSel"></select></div>
+        <div class="field"><label>Round & Interview Format</label><select name="roundId" class="input" id="roundSel"></select></div>
         <div class="field" id="ivField"><label>Interviewer</label><select name="interviewerUserId" class="input">${ivOpts}</select></div>
       </div>
       <div class="field-row">
         <div class="field"><label>Date</label><input name="date" type="date" class="input" value="${todayOffset(1)}" required></div>
-        <div class="field"><label>Time (${esc(Intl.DateTimeFormat().resolvedOptions().timeZone === 'Asia/Calcutta' || Intl.DateTimeFormat().resolvedOptions().timeZone === 'Asia/Kolkata' ? 'IST' : 'organization time zone')})</label><input name="time" type="time" class="input" value="11:30" required></div>
+        <div class="field"><label>Time (${esc(tzLabel())})</label><input name="time" type="time" class="input" value="11:30" required></div>
       </div>
       <p class="sub" id="roundHint" style="margin-bottom:12px"></p>
       <button type="submit" class="btn btn-primary" style="width:100%">Schedule & Send Invite</button>
