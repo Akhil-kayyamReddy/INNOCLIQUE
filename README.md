@@ -104,6 +104,7 @@ Neither the dev sign-in nor the on-screen OTP exists in production
 | **Interviews** | Schedule, reschedule, cancel and resend invites. Overlaps are refused for both the interviewer and the candidate, including under concurrent requests (enforced by a database exclusion constraint). Candidates can ask for a new time. |
 | **Interview room** | Lobby: device check, email OTP, recorded consents (DPDP policy `dpdp-2026.1`), simulated liveness check. Stage: camera tiles, live captions (browser speech recognition), shared whiteboard with snapshots, shared notes, bookmarks, presence and an end call. **AI rounds**: the AI interviewer asks questions and follow-ups by voice; the candidate answers by voice or text. |
 | **Feedback & reports** | AI-drafted scorecard (editable, voice dictation), scorecard submission, candidate experience rating. Report with AI summary, transcript, bookmarks, consents, evidence images, ranking and a text export. |
+| **Job labels** | Coloured, per-organization labels ("Urgent", "Campus 2027"). Tag jobs from the job page, filter the jobs list by label, and rename, recolour or delete labels in one dialog. |
 | **Question bank** | Platform standard questions, curated by platform admins and shared read-only with every organization, plus each organization's own questions with sample answers, rubrics, difficulty, skills and expected minutes. Add questions to a job's kit from a picker that ranks them by the job's must-have skills; save any job question back to the bank; archive and restore. |
 | **Work queue** | Shared tasks (reschedule requests, failed invites, overdue feedback, ATS conflicts). Atomic claim: if two people click at once, exactly one wins. Handoff with notes, complete, full history. |
 | **Copilot** (⌘K) | Natural-language or voice commands that act on real data: create a job, add a candidate, schedule, claim/hand off/complete tasks, add availability, open a room, send a message, submit feedback, navigate. |
@@ -282,7 +283,7 @@ const ok = crypto.createHmac('sha256', secret).update(`${t}.${rawBody}`).digest(
 npm test
 ```
 
-There are 50 API tests. They reset and seed `innoclique_test`, start the server
+There are 54 API tests. They reset and seed `innoclique_test`, start the server
 on port 3999 and run the worker synchronously. No external services are called:
 AI uses the rules engine, and messages go to the dev outbox. Override the
 connection with `TEST_DATABASE_URL` / `TEST_MIGRATION_DATABASE_URL`.
@@ -339,6 +340,9 @@ What the tests cover:
   - duplicates rejected; edits and archiving keep untouched fields;
   - job suggestions ranked by must-have skills; no question added twice;
   - saving a job's question back to the bank.
+- **Job labels:** per-organization labels with job counts; case-insensitive
+  duplicate names and bad colours rejected; tagging and filtering jobs;
+  labels never cross organizations; rename and delete keep the jobs.
 - **Copilot (rules engine):** finds the candidate wherever the name sits in
   the command ("Schedule Anika for tomorrow at 3pm"); reads times, modes and
   interviewers; schedules end to end through the API.

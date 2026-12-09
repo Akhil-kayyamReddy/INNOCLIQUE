@@ -196,6 +196,11 @@ export async function seed({ url = config.migrationDatabaseUrl, log = console.lo
         await ins('entity_skill_links', { tenant_id: T1, entity_type: 'job', entity_id: sid(j.k), skill_id: sid(`skill-${s}`), requirement_level: 'must_have' });
       }
     }
+    await ins('job_labels', { id: sid('label-urgent'), tenant_id: T1, label_name: 'Urgent', color_hex: '#DC2626' });
+    await ins('job_labels', { id: sid('label-remote'), tenant_id: T1, label_name: 'Remote-friendly', color_hex: '#0891B2' });
+    for (const [label, job] of [['label-urgent', 'job-1'], ['label-remote', 'job-1'], ['label-remote', 'job-3']]) {
+      await ins('job_label_links', { tenant_id: T1, job_id: sid(job), label_id: sid(label) });
+    }
     await ins('question_bank', { id: sid('qb-ns-1'), tenant_id: T1, scope: 'tenant_custom', question_type: 'technical', difficulty: 'medium',
       skill_tags: ['aws lambda', 'node.js'], question_text: 'How do you keep cold starts low for latency-sensitive Lambda APIs?',
       sample_answer: 'Provisioned concurrency, smaller bundles, lazy init, keep-alive connections, and measuring p95/p99.', created_by: U('u-jordan') });

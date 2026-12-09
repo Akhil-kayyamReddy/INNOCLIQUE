@@ -14,6 +14,7 @@ import * as settings from './services/settings.js';
 import * as experts from './services/experts.js';
 import * as platform from './services/platform.js';
 import * as bank from './services/questionBank.js';
+import * as labels from './services/labels.js';
 import { runCopilot } from './services/copilot.js';
 import { subscribe } from './services/realtime.js';
 import { getObject } from './services/storage.js';
@@ -41,11 +42,16 @@ api.get('/overview', allow([...ROLES.STAFF, ...ROLES.PLATFORM]), tx((db, ctx) =>
 api.get('/nav-counts', allow([...ROLES.STAFF, ...ROLES.PLATFORM]), tx((db, ctx) => reports.navCounts(db, ctx)));
 
 /* ------------------------------------------------------------------ jobs */
-api.get('/jobs', HIRING, tx((db, ctx, req) => jobs.listJobs(db, ctx, { search: req.query.q || '' })));
+api.get('/jobs', HIRING, tx((db, ctx, req) => jobs.listJobs(db, ctx, { search: req.query.q || '', label: req.query.label || null })));
+api.get('/job-labels', HIRING, tx((db, ctx) => labels.listLabels(db, ctx)));
+api.post('/job-labels', HIRING, tx((db, ctx, req) => labels.createLabel(db, ctx, req.body)));
+api.patch('/job-labels/:id', HIRING, tx((db, ctx, req) => labels.updateLabel(db, ctx, req.params.id, req.body)));
+api.delete('/job-labels/:id', HIRING, tx((db, ctx, req) => labels.deleteLabel(db, ctx, req.params.id)));
 api.post('/jobs', HIRING, tx((db, ctx, req) => jobs.createJob(db, ctx, req.body)));
 api.post('/jobs/preview-questions', HIRING, tx((db, ctx, req) => jobs.previewQuestions(db, ctx, req.body)));
 api.get('/jobs/:id', HIRING, tx((db, ctx, req) => jobs.getJob(db, ctx, req.params.id)));
 api.patch('/jobs/:id', HIRING, tx((db, ctx, req) => jobs.updateJob(db, ctx, req.params.id, req.body)));
+api.put('/jobs/:id/labels', HIRING, tx((db, ctx, req) => labels.setJobLabels(db, ctx, req.params.id, req.body)));
 api.post('/jobs/:id/questions', HIRING, tx((db, ctx, req) => jobs.addQuestion(db, ctx, req.params.id, req.body)));
 api.post('/jobs/:id/questions/generate', HIRING, tx((db, ctx, req) => jobs.generateJobQuestions(db, ctx, req.params.id, req.body)));
 api.delete('/jobs/:id/questions/:qid', HIRING, tx((db, ctx, req) => jobs.deleteQuestion(db, ctx, req.params.id, req.params.qid)));

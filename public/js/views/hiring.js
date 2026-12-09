@@ -6,6 +6,7 @@ import {
   INTERVIEWER_ROLES
 } from '../core.js';
 import { openBankPicker } from './bank.js';
+import { labelChip, labelChips, openManageLabels, openJobLabels } from './labels.js';
 
 const STAGES = ['applied', 'shortlisted', 'screening', 'interview', 'reviewed', 'offer', 'hired', 'rejected', 'withdrawn'];
 const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);
@@ -94,11 +95,12 @@ function platformOverview(o) {
 }
 
 /* ================================================================== jobs */
-export async function jobs({ params }) {
+export async function jobs({ params, query }) {
   if (params[0]) return jobDetail(params[0]);
-  const list = await api('/jobs');
+  const [list, { labels }] = await Promise.all([api('/jobs'), api('/job-labels')]);
+  let label = labels.some((l) => l.id === query.get('label')) ? query.get('label') : '';
   const rows = (items) => items.map((j) => `<tr>
-    <td><b>${esc(j.title)}</b><span class="sub">${esc(j.department)} · Benchmark ${j.benchmark}%</span></td>
+    <td><b>${esc(j.title)}</b><span class="sub">${esc(j.department)} · Benchmark ${j.benchmark}%</span>${labelChips(j.labels)}</td>
     <td><span class="badge b-blue">${esc(j.roundType)}</span></td>
     <td>${plural(j.questionCount, 'question')}</td>
     <td>${plural(j.candidateCount, 'candidate')}</td>
@@ -112,16 +114,28 @@ export async function jobs({ params }) {
         <div><h1>Jobs & AI Question Setup</h1><p>Create roles manually or from a JD file, auto-generate questions and sample answers, and pick interview rounds.</p></div>
         <button type="button" class="btn btn-primary" id="openCreateJob">+ Create Job</button>
       </div>
-      <div class="search-bar"><input type="search" class="input" id="jobSearch" placeholder="Search jobs by title or department..." style="min-width:260px"></div>
+      <div class="search-bar">
+        <input type="search" class="input" id="jobSearch" placeholder="Search jobs by title or department..." style="min-width:260px">
+        <label class="inline-label">Label: <select id="jobLabel" class="input"><option value="">All jobs</option>${labels.map((l) => `<option value="${esc(l.id)}" ${l.id === label ? 'selected' : ''}>${esc(l.name)} (${l.jobs})</option>`).join('')}</select></label>
+        <button type="button" class="btn" id="manageLabels">Manage Labels</button>
+      </div>
       <div class="card"><div class="table-wrap"><table>
         <thead><tr><th>Role</th><th>Round Setup</th><th>Questions</th><th>Candidates</th><th>Status</th><th></th></tr></thead>
-        <tbody id="jobRows">${rows(list)}</tbody>
+        <tbody id="jobRows">${rows(list.filter((j) => !label || j.labels.some((l) => l.id === label)))}</tbody>
       </table></div></div>`,
     mount(root) {
       $('#openCreateJob', root).addEventListener('click', openCreateJobModal);
-      $('#jobSearch', root).addEventListener('input', (e) => {
-        const q = e.target.value.toLowerCase();
-        $('#jobRows', root).innerHTML = rows(list.filter((j) => `${j.title} ${j.department}`.toLowerCase().includes(q)));
+      $('#manageLabels', root).addEventListener('click', (e) => busy(e.currentTarget, openManageLabels));
+      const apply = () => {
+        const q = $('#jobSearch', root).value.toLowerCase();
+        const shown = list.filter((j) => `${j.title} ${j.department}`.toLowerCase().includes(q) && (!label || j.labels.some((l) => l.id === label)));
+        $('#jobRows', root).innerHTML = rows(shown) || '<tr><td colspan="6">No jobs match these filters.</td></tr>';
+      };
+      $('#jobSearch', root).addEventListener('input', apply);
+      $('#jobLabel', root).addEventListener('change', (e) => {
+        label = e.target.value;
+        history.replaceState(null, '', `#/jobs${label ? `?label=${encodeURIComponent(label)}` : ''}`);
+        apply();
       });
     }
   };
@@ -151,6 +165,7 @@ async function jobDetail(id) {
           <a class="btn btn-sm" href="#/jobs" style="margin-bottom:8px">← Back to Jobs</a>
           <h1>${esc(job.title)}</h1>
           <p>${esc(job.department)} · ${esc(job.roundType)} · Benchmark ${job.benchmark}/100 · ${plural(job.positions, 'open position')}</p>
+          <div class="label-chips" style="margin-top:8px">${job.labels.map(labelChip).join('')}<button type="button" class="btn btn-sm" id="editLabels">${job.labels.length ? 'Edit Labels' : '+ Add Labels'}</button></div>
         </div>
         <div class="btn-row">
           <select class="input" id="jobStatus" aria-label="Job status">${['draft', 'open', 'paused', 'filled', 'closed'].map((s) => `<option value="${s}" ${cap(s) === job.status ? 'selected' : ''}>${cap(s)}</option>`).join('')}</select>
@@ -199,6 +214,7 @@ async function jobDetail(id) {
       ${timelineCard('Job Activity Timeline', 'Chronological history of who did what on this role.', job.timeline)}`,
     mount(root) {
       $('#addCandToJob', root).addEventListener('click', () => openAddCandidateModal(job.id));
+      $('#editLabels', root).addEventListener('click', (e) => busy(e.currentTarget, () => openJobLabels(job)));
       $('#importToJob', root).addEventListener('click', () => openImportModal(job.id));
       $('#jobStatus', root).addEventListener('change', async (e) => {
         try { await patch(`/jobs/${job.id}`, { status: e.target.value }); toast(`Job marked ${e.target.value}`); refresh(); } catch (err) { fail(err); }

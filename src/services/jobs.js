@@ -33,7 +33,8 @@ function jobDto(j) {
     status: cap(j.status), benchmark: j.benchmark_score, positions: j.positions_target, description: j.jd_raw_text,
     mustHaveSkills: j.must_have_skills, niceToHaveSkills: j.nice_to_have_skills, urgency: j.urgency,
     rounds, roundType: rounds.length ? roundSetupLabel(rounds.map((r) => ({ interview_mode: r.mode }))) : '—',
-    questionCount: Number(j.question_count || 0), candidateCount: Number(j.candidate_count || 0), createdAt: j.created_at
+    questionCount: Number(j.question_count || 0), candidateCount: Number(j.candidate_count || 0), createdAt: j.created_at,
+    labels: j.labels || []
   };
 }
 
@@ -44,13 +45,18 @@ const JOB_SELECT = `
     (SELECT COALESCE(json_agg(json_build_object('id', r.id, 'order', r.round_order, 'title', r.title, 'mode', r.interview_mode,
        'modeLabel', CASE r.interview_mode WHEN 'human_video' THEN 'Human 1:1 Video' WHEN 'ai_voice' THEN 'AI Voice' ELSE 'AI Avatar' END,
        'duration', r.duration_minutes, 'passingScore', r.passing_score, 'kitStatus', r.kit_status) ORDER BY r.round_order), '[]')
-     FROM job_rounds r WHERE r.job_id = j.id) AS rounds
+     FROM job_rounds r WHERE r.job_id = j.id) AS rounds,
+    (SELECT COALESCE(json_agg(json_build_object('id', l.id, 'name', l.label_name, 'color', l.color_hex) ORDER BY lower(l.label_name)), '[]')
+     FROM job_label_links jl JOIN job_labels l ON l.id = jl.label_id WHERE jl.job_id = j.id) AS labels
   FROM jobs j`;
 
-export async function listJobs(db, ctx, { search = '' } = {}) {
+export async function listJobs(db, ctx, { search = '', label = null } = {}) {
+  const labelId = /^[0-9a-f-]{36}$/i.test(label || '') ? label : null;
   const rows = await db.many(
-    `${JOB_SELECT} WHERE j.deleted_at IS NULL AND (j.title || ' ' || COALESCE(j.department, '')) ILIKE $1 ORDER BY j.created_at DESC`,
-    [`%${search}%`]
+    `${JOB_SELECT} WHERE j.deleted_at IS NULL AND (j.title || ' ' || COALESCE(j.department, '')) ILIKE $1
+       AND ($2::uuid IS NULL OR EXISTS (SELECT 1 FROM job_label_links jl WHERE jl.job_id = j.id AND jl.label_id = $2))
+     ORDER BY j.created_at DESC`,
+    [`%${search}%`, labelId]
   );
   return rows.map(jobDto);
 }
