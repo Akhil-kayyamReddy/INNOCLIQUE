@@ -1,0 +1,5 @@
+# Shell scripts run inside Linux containers (scripts/setup-local-db.sh is the
+# Postgres init script in docker-compose.yml). Keep LF line endings even on
+# Windows checkouts, where core.autocrlf would otherwise turn them into CRLF and
+# the script fails with "bash\r: No such file or directory".
+*.sh text eol=lf
