@@ -102,6 +102,7 @@ Neither the dev sign-in nor the on-screen OTP exists in production
 | **Jobs** | Create jobs with interview rounds (Human video / AI voice / AI avatar), typing the description or uploading a JD file (PDF, Word or text) that pre-fills the form and stays attached to the job. Preview and generate questions. Change the job's status. Move applicants between stages. See the per-job scoreboard and timeline. |
 | **Candidates** | Add a candidate (resume scored against the job's must-have skills). Upload resumes, portfolios and ID proof (PDF, Word or text, up to 5 MB): the text is extracted, a new resume re-scores every application, downloads are audited, and files are deleted after the retention period. Import a CSV, with duplicate and invalid-row reporting. Message a candidate (email/SMS/WhatsApp). View the full timeline. |
 | **Interviews** | Schedule, reschedule, cancel and resend invites. Overlaps are refused for both the interviewer and the candidate, including under concurrent requests (enforced by a database exclusion constraint). Candidates can ask for a new time. |
+| **Interviewer accept/decline** | Each human interview waits for its interviewer to **Accept** or **Decline** (with a reason) from Assigned Interviews. Booking yourself counts as accepted; moving the time or assigning someone new asks again. A decline takes the interviewer off the interview and frees their slot, keeps the time without telling the candidate, alerts and emails whoever booked it, and opens a "Find a new interviewer" task. The task closes when someone is assigned (Interviews → Assign Interviewer) or the interview is cancelled. Candidates never see the response or the reason. |
 | **Interview room** | Lobby: device check, email OTP, recorded consents (DPDP policy `dpdp-2026.1`), simulated liveness check. Stage: camera tiles, live captions (browser speech recognition), shared whiteboard with snapshots, shared notes, bookmarks, presence and an end call. **AI rounds**: the AI interviewer asks questions and follow-ups by voice; the candidate answers by voice or text. |
 | **Feedback & reports** | AI-drafted scorecard (editable, voice dictation), scorecard submission, candidate experience rating. Report with AI summary, transcript, bookmarks, consents, evidence images, ranking and a text export. |
 | **Duplicate candidates** | Likely duplicates are flagged on the Candidates page and on each profile: the same email ignoring +tags and Gmail dots, the same last 10 phone digits, or the same full name in any order (a name shared by more than five profiles is too common to suggest). Merge two profiles (or pick any two from a profile): applications, interviews, scorecards and files move to the profile you keep, the stronger application wins when both applied to the same job, empty details are filled in, and the other profile is snapshotted and removed from lists. Old links open the combined profile. Pairs can be marked "not the same person". Recruiters and admins only. |
@@ -305,7 +306,7 @@ const ok = crypto.createHmac('sha256', secret).update(`${t}.${rawBody}`).digest(
 npm test
 ```
 
-There are 80 API tests. They reset and seed `innoclique_test`, start the server
+There are 90 API tests. They reset and seed `innoclique_test`, start the server
 on port 3999 and run the worker synchronously. No external services are called:
 AI uses the rules engine, and messages go to the dev outbox. Override the
 connection with `TEST_DATABASE_URL` / `TEST_MIGRATION_DATABASE_URL`.
@@ -330,6 +331,18 @@ What the tests cover:
   - the exclusion constraint itself;
   - reschedule, cancel (frees the slot, kills the invite link), past dates;
   - notifications queued.
+- **Interviewer accept/decline:**
+  - new assignments wait for a response; booking yourself counts as accepted;
+  - only the assigned interviewer can respond (other staff 403, candidates 403,
+    other organizations 404); accepting twice changes nothing;
+  - a decline needs a reason, takes the interviewer off (no access, slot
+    free), opens a recruiter task, alerts and emails the booker, and is
+    audited; the candidate is not re-invited and never sees the reason;
+  - reassigning requires a real member of the organization, asks the new
+    interviewer, closes the task and keeps the decline in the history;
+  - moving the time asks the interviewer again; cancelled interviews take no
+    responses and close the task;
+  - two declines at the same moment: exactly one goes through.
 - **Work queue:**
   - concurrent claims, where exactly one wins;
   - owner-only actions;
