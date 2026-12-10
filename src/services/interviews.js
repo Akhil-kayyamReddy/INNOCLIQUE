@@ -12,28 +12,54 @@ import { googleBusy } from './experts.js';
 import { ROLES, can } from '../auth.js';
 
 const ACTIVE = ['scheduled', 'in_progress'];
+/** Interview statuses in which the assigned interviewer can still accept or decline. */
+const AWAITING_CALL = ['invited', 'scheduled', 'reschedule_requested'];
 
+// The latest assignment is the current one: a decline clears interviews.interviewer_user_id
+// but its assignment row (who declined, and why) stays the latest until someone is reassigned.
 export const IV_SELECT = `
   SELECT i.*, c.full_name AS candidate_name, c.email AS candidate_email, c.phone_e164 AS candidate_phone,
     j.title AS job_title, r.title AS round_title, u.full_name AS interviewer_name, u.email AS interviewer_email,
-    EXISTS (SELECT 1 FROM scorecards s WHERE s.interview_id = i.id) AS has_scorecard
+    EXISTS (SELECT 1 FROM scorecards s WHERE s.interview_id = i.id) AS has_scorecard,
+    asg.status AS assignment_status, asg.decline_reason AS assignment_decline_reason,
+    asg.responded_at AS assignment_responded_at, asg.user_name AS assignment_user_name, asg.interviewer_user_id AS assignment_user_id
   FROM interviews i
   JOIN candidates c ON c.id = i.candidate_id
   JOIN jobs j ON j.id = i.job_id
   LEFT JOIN job_rounds r ON r.id = i.round_id
-  LEFT JOIN users u ON u.id = i.interviewer_user_id`;
+  LEFT JOIN users u ON u.id = i.interviewer_user_id
+  LEFT JOIN LATERAL (
+    SELECT a.status, a.decline_reason, a.responded_at, a.interviewer_user_id, au.full_name AS user_name
+    FROM interview_assignments a JOIN users au ON au.id = a.interviewer_user_id
+    WHERE a.interview_id = i.id
+    ORDER BY a.created_at DESC, (a.status IN ('pending','accepted')) DESC LIMIT 1
+  ) asg ON TRUE`;
 
-export function interviewDto(i) {
+const ASSIGNMENT_LABEL = { pending: 'Awaiting response', accepted: 'Accepted', declined: 'Declined', reassigned: 'Reassigned' };
+
+/**
+ * API shape of an interview. Pass the caller's ctx: the interviewer's response
+ * (including a decline reason) is internal and only included for staff.
+ */
+export function interviewDto(i, ctx = null) {
   const { date, time } = localParts(i.scheduled_start_at, i.timezone);
+  const human = i.interview_mode === 'human_video';
   return {
     id: i.id, candidateId: i.candidate_id, candidateName: i.candidate_name, jobId: i.job_id, jobTitle: i.job_title,
     applicationId: i.application_id, roundId: i.round_id, roundTitle: i.round_title,
     mode: MODE_LABEL[i.interview_mode], modeCode: i.interview_mode, date, time, tz: tzShort(i.timezone), timezone: i.timezone,
     startAt: i.scheduled_start_at, endAt: i.scheduled_end_at, deadline: i.completion_deadline_at,
-    interviewer: i.interviewer_name || `${MODE_LABEL[i.interview_mode]} Agent`, interviewerUserId: i.interviewer_user_id,
+    interviewer: i.interviewer_name || (human ? 'Interviewer to be confirmed' : `${MODE_LABEL[i.interview_mode]} Agent`), interviewerUserId: i.interviewer_user_id,
     status: statusLabel(i.status), statusCode: i.status,
     provider: String(i.provider_room_id || '').startsWith('local-') ? 'Local dev room' : i.media_provider === 'videosdk' ? 'VideoSDK' : cap(i.media_provider),
-    hasScorecard: Boolean(i.has_scorecard), startedAt: i.actual_started_at, endedAt: i.actual_ended_at, durationSeconds: i.duration_seconds
+    hasScorecard: Boolean(i.has_scorecard), startedAt: i.actual_started_at, endedAt: i.actual_ended_at, durationSeconds: i.duration_seconds,
+    ...(ctx?.kind === 'staff' && human ? {
+      needsInterviewer: !i.interviewer_user_id && AWAITING_CALL.includes(i.status),
+      assignment: i.assignment_status ? {
+        status: i.assignment_status, label: ASSIGNMENT_LABEL[i.assignment_status], interviewerUserId: i.assignment_user_id, interviewerName: i.assignment_user_name,
+        respondedAt: i.assignment_responded_at, declineReason: i.assignment_decline_reason
+      } : null
+    } : {})
   };
 }
 const statusLabel = (s) => ({ reschedule_requested: 'Reschedule requested', in_progress: 'In progress', no_show: 'No show' }[s] || cap(s));
@@ -65,7 +91,7 @@ export async function listInterviews(db, ctx, { status = 'All' } = {}) {
      ORDER BY (i.status IN ('scheduled','in_progress','reschedule_requested')) DESC, i.scheduled_start_at ASC`,
     params
   );
-  return rows.map(interviewDto);
+  return rows.map((r) => interviewDto(r, ctx));
 }
 
 const ScheduleInput = z.object({
@@ -180,12 +206,34 @@ async function scheduleReminder(db, iv) {
   });
 }
 
+/** Assigns an interviewer. Someone who books themselves has already agreed, so theirs starts accepted. */
+async function assign(db, ctx, interviewId, userId) {
+  const self = ctx.kind === 'staff' && userId === ctx.userId;
+  await db.query(
+    `INSERT INTO interview_assignments (tenant_id, interview_id, interviewer_user_id, status, responded_at) VALUES ($1,$2,$3,$4,$5)`,
+    [ctx.tenantId, interviewId, userId, self ? 'accepted' : 'pending', self ? new Date() : null]
+  );
+}
+
+async function alertAssigned(db, tenantId, userId, iv, title = 'New interview assigned') {
+  await createAlert(db, tenantId, {
+    recipientUserId: userId, title,
+    detail: `${iv.candidate_name} · ${iv.job_title} · ${fmtStart(iv.scheduled_start_at, iv.timezone)}. Accept or decline it under Assigned Interviews.`,
+    entityType: 'interview', entityId: iv.id
+  });
+}
+
+/** Row lock so a reschedule and the interviewer's accept/decline of the same interview happen one after the other. */
+async function lockInterview(db, id) {
+  if (!(await db.one('SELECT id FROM interviews WHERE id = $1 FOR UPDATE', [id]))) throw notFound('Interview');
+}
+
 export async function scheduleInterview(db, ctx, input) {
   if (!can(ctx, ROLES.HIRING) && ctx.kind !== 'ats') throw forbidden();
   const d = parse(ScheduleInput, input);
   if (d.idempotencyKey) {
     const prev = await db.one('SELECT id FROM interviews WHERE idempotency_key = $1', [d.idempotencyKey]);
-    if (prev) return { interview: interviewDto(await loadInterview(db, prev.id)), idempotent: true, warnings: [] };
+    if (prev) return { interview: interviewDto(await loadInterview(db, prev.id), ctx), idempotent: true, warnings: [] };
   }
   const cand = await db.one('SELECT id, full_name FROM candidates WHERE id = $1 AND deleted_at IS NULL', [d.candidateId]);
   if (!cand) throw notFound('Candidate');
@@ -235,7 +283,7 @@ export async function scheduleInterview(db, ctx, input) {
       `INSERT INTO interview_participants (tenant_id, interview_id, participant_type, user_id, room_role, can_end_for_all) VALUES ($1,$2,'interviewer',$3,'host',TRUE)`,
       [ctx.tenantId, created.id, interviewer.id]
     );
-    await db.query(`INSERT INTO interview_assignments (tenant_id, interview_id, interviewer_user_id) VALUES ($1,$2,$3)`, [ctx.tenantId, created.id, interviewer.id]);
+    await assign(db, ctx, created.id, interviewer.id);
   } else {
     await db.query(
       `INSERT INTO interview_participants (tenant_id, interview_id, participant_type, room_role, can_end_for_all) VALUES ($1,$2,'ai_agent','ai_agent',TRUE)`,
@@ -251,12 +299,7 @@ export async function scheduleInterview(db, ctx, input) {
   const iv = await loadInterview(db, created.id);
   await sendInvite(db, ctx, iv, joinUrl);
   await scheduleReminder(db, iv);
-  if (interviewer && interviewer.id !== ctx.userId) {
-    await createAlert(db, ctx.tenantId, {
-      recipientUserId: interviewer.id, title: 'New interview assigned',
-      detail: `${cand.full_name} · ${iv.job_title} · ${fmtStart(start, tz)}`, entityType: 'interview', entityId: iv.id
-    });
-  }
+  if (interviewer && interviewer.id !== ctx.userId) await alertAssigned(db, ctx.tenantId, interviewer.id, iv);
   await emitEvent(db, ctx.tenantId, {
     aggregateType: 'interview', aggregateId: iv.id, eventName: 'interview.scheduled',
     payload: { interview_id: iv.id, candidate_id: cand.id, job_id: app.job_id, mode, start_at: start.toISOString(), end_at: end.toISOString(), interviewer: interviewer?.full_name || null }
@@ -266,7 +309,7 @@ export async function scheduleInterview(db, ctx, input) {
     summary: `Scheduled ${MODE_LABEL[mode]} for ${cand.full_name} (${iv.job_title}) on ${fmtStart(start, tz)}${interviewer ? ` with ${interviewer.full_name}` : ''}`,
     refs: { candidate_id: cand.id, job_id: app.job_id, interview_id: iv.id }
   });
-  return { interview: interviewDto(iv), joinUrl, warnings };
+  return { interview: interviewDto(iv, ctx), joinUrl, warnings };
 }
 
 export async function rescheduleInterview(db, ctx, id, input) {
@@ -275,12 +318,21 @@ export async function rescheduleInterview(db, ctx, id, input) {
     date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), time: z.string().regex(/^\d{2}:\d{2}$/),
     interviewerUserId: z.string().uuid().optional(), reason: z.string().max(500).optional()
   }), input);
+  await lockInterview(db, id);
   const iv = await loadInterview(db, id);
   if (['completed', 'cancelled'].includes(iv.status)) throw conflict(`This interview is already ${iv.status}.`);
+  const human = iv.interview_mode === 'human_video';
+  const newInterviewer = human && d.interviewerUserId && d.interviewerUserId !== iv.interviewer_user_id
+    ? await resolveInterviewer(db, ctx, { interviewerUserId: d.interviewerUserId }, 'human_video')
+    : null;
+  const interviewerId = newInterviewer?.id || iv.interviewer_user_id;
+  if (human && !interviewerId) {
+    throw badRequest(`Choose an interviewer: ${iv.assignment_status === 'declined' ? `${iv.assignment_user_name} declined this interview` : 'nobody is assigned to this interview'}.`);
+  }
   const start = zonedToUtc(d.date, d.time, iv.timezone);
   if (start.getTime() < Date.now() - 5 * 60_000) throw badRequest('Choose a time in the future.');
   const end = new Date(start.getTime() + (new Date(iv.scheduled_end_at) - new Date(iv.scheduled_start_at)));
-  const interviewerId = d.interviewerUserId || iv.interviewer_user_id;
+  const moved = start.getTime() !== new Date(iv.scheduled_start_at).getTime();
   const overlap = await findOverlap(db, { start, end, candidateId: iv.candidate_id, interviewerUserId: interviewerId, excludeId: id });
   if (overlap) throw conflict(overlapMessage(overlap));
   await db.query(
@@ -288,10 +340,16 @@ export async function rescheduleInterview(db, ctx, id, input) {
        completion_deadline_at = CASE WHEN interview_mode = 'human_video' THEN NULL ELSE $3::timestamptz + INTERVAL '2 days' END WHERE id=$1`,
     [id, start, end, interviewerId]
   );
-  if (d.interviewerUserId && d.interviewerUserId !== iv.interviewer_user_id) {
-    await db.query(`UPDATE interview_participants SET user_id = $2 WHERE interview_id = $1 AND room_role = 'host'`, [id, d.interviewerUserId]);
+  if (newInterviewer) {
+    await db.query(`UPDATE interview_participants SET user_id = $2 WHERE interview_id = $1 AND room_role = 'host'`, [id, newInterviewer.id]);
     await db.query(`UPDATE interview_assignments SET status = 'reassigned' WHERE interview_id = $1 AND status IN ('pending','accepted')`, [id]);
-    await db.query(`INSERT INTO interview_assignments (tenant_id, interview_id, interviewer_user_id) VALUES ($1,$2,$3)`, [ctx.tenantId, id, d.interviewerUserId]);
+    await assign(db, ctx, id, newInterviewer.id);
+  } else if (human && moved && interviewerId !== ctx.userId) {
+    // They agreed to the old time, not this one: ask them again.
+    await db.query(
+      `UPDATE interview_assignments SET status = 'pending', responded_at = NULL WHERE interview_id = $1 AND interviewer_user_id = $2 AND status = 'accepted'`,
+      [id, interviewerId]
+    );
   }
   await db.query(
     `INSERT INTO interview_reschedule_logs (tenant_id, interview_id, requested_by_role, requested_by_id, old_start_at, new_start_at, reason)
@@ -300,16 +358,22 @@ export async function rescheduleInterview(db, ctx, id, input) {
   );
   const updated = await loadInterview(db, id);
   const joinUrl = await inviteLink(db, ctx.tenantId, id, iv.candidate_id);
-  await sendInvite(db, ctx, updated, joinUrl);
+  // Only swapping the interviewer changes nothing for the candidate, so they get no new invite.
+  if (moved || iv.status !== 'scheduled') await sendInvite(db, ctx, updated, joinUrl);
   await scheduleReminder(db, updated);
-  await completeTasksFor(db, ctx, { interviewId: id, categories: ['scheduling_conflict'], note: 'Resolved by rescheduling' });
+  await completeTasksFor(db, ctx, {
+    interviewId: id, categories: ['scheduling_conflict'], note: newInterviewer ? `${newInterviewer.full_name} assigned` : 'Resolved by rescheduling'
+  });
+  if (interviewerId && interviewerId !== ctx.userId && (newInterviewer || moved)) {
+    await alertAssigned(db, ctx.tenantId, interviewerId, updated, newInterviewer ? 'New interview assigned' : 'Interview time changed');
+  }
   await emitEvent(db, ctx.tenantId, { aggregateType: 'interview', aggregateId: id, eventName: 'interview.rescheduled', payload: { interview_id: id, start_at: start.toISOString() } });
   await audit(db, ctx, {
     entityType: 'interview', entityId: id, action: 'rescheduled',
-    summary: `Rescheduled ${iv.candidate_name}'s ${MODE_LABEL[iv.interview_mode]} to ${fmtStart(start, iv.timezone)}`,
+    summary: `Rescheduled ${iv.candidate_name}'s ${MODE_LABEL[iv.interview_mode]} to ${fmtStart(start, iv.timezone)}${newInterviewer ? ` with ${newInterviewer.full_name}` : ''}`,
     refs: { candidate_id: iv.candidate_id, job_id: iv.job_id, interview_id: id }
   });
-  return { interview: interviewDto(updated), joinUrl };
+  return { interview: interviewDto(updated, ctx), joinUrl };
 }
 
 export async function requestReschedule(db, ctx, id, input = {}) {
@@ -340,12 +404,90 @@ export async function requestReschedule(db, ctx, id, input = {}) {
   return { ok: true };
 }
 
+/** The interview and the caller's open (pending or accepted) assignment on it, locked. */
+async function openAssignment(db, ctx, id) {
+  if (ctx.kind !== 'staff') throw forbidden();
+  await lockInterview(db, id);
+  const iv = await loadInterview(db, id);
+  if (iv.interviewer_user_id !== ctx.userId) {
+    if (iv.assignment_status === 'declined' && iv.assignment_user_id === ctx.userId) {
+      throw conflict('You already declined this interview. Ask the hiring team if you want it back.');
+    }
+    throw forbidden('Only the assigned interviewer can accept or decline this interview.');
+  }
+  if (!AWAITING_CALL.includes(iv.status)) throw conflict(`This interview is already ${statusLabel(iv.status).toLowerCase()}.`);
+  const assignment = await db.one(
+    `SELECT id, status FROM interview_assignments WHERE interview_id = $1 AND interviewer_user_id = $2 AND status IN ('pending','accepted')
+     ORDER BY created_at DESC LIMIT 1`,
+    [id, ctx.userId]
+  );
+  if (!assignment) throw conflict('You have no open assignment on this interview.');
+  return { iv, assignment };
+}
+
+/** The assigned interviewer confirms they will take the interview. Accepting twice is a no-op. */
+export async function acceptAssignment(db, ctx, id) {
+  const { iv, assignment } = await openAssignment(db, ctx, id);
+  if (assignment.status === 'pending') {
+    await db.query(`UPDATE interview_assignments SET status = 'accepted', responded_at = NOW() WHERE id = $1`, [assignment.id]);
+    await audit(db, ctx, {
+      entityType: 'interview', entityId: id, action: 'interviewer_accepted',
+      summary: `${ctx.name} accepted ${iv.candidate_name}'s ${MODE_LABEL[iv.interview_mode]} on ${fmtStart(iv.scheduled_start_at, iv.timezone)}`,
+      refs: { candidate_id: iv.candidate_id, job_id: iv.job_id, interview_id: id }
+    });
+  }
+  return { interview: interviewDto(await loadInterview(db, id), ctx) };
+}
+
+const DeclineInput = z.object({ reason: z.string().trim().min(3, 'Tell the hiring team why you can\'t take this interview.').max(500) });
+
+/**
+ * The assigned interviewer turns the interview down. They come off it (their slot
+ * frees up and they lose access), and the hiring team gets a task to assign someone
+ * else. The interview keeps its time; the candidate is not told.
+ */
+export async function declineAssignment(db, ctx, id, input = {}) {
+  const { reason } = parse(DeclineInput, input);
+  const { iv, assignment } = await openAssignment(db, ctx, id);
+  await db.query(`UPDATE interview_assignments SET status = 'declined', decline_reason = $2, responded_at = NOW() WHERE id = $1`, [assignment.id, reason]);
+  await db.query(`UPDATE interviews SET interviewer_user_id = NULL, version = version + 1 WHERE id = $1`, [id]);
+  await db.query(`UPDATE interview_participants SET user_id = NULL WHERE interview_id = $1 AND room_role = 'host' AND user_id = $2`, [id, ctx.userId]);
+
+  const when = fmtStart(iv.scheduled_start_at, iv.timezone);
+  const start = new Date(iv.scheduled_start_at).getTime();
+  await createTask(db, ctx.tenantId, {
+    category: 'scheduling_conflict', title: 'Find a new interviewer',
+    detail: `${iv.candidate_name} · ${iv.job_title} · ${when}. ${ctx.name} declined: ${reason}`,
+    jobId: iv.job_id, candidateId: iv.candidate_id, interviewId: id,
+    // A day to sort it out, but no later than an hour before the call.
+    dueAt: new Date(Math.max(Date.now(), Math.min(Date.now() + 86400_000, start - 3600_000))),
+    createdNote: `${ctx.name} declined the interview: ${reason}`
+  });
+  // Whoever booked it (or the job's owner, for ATS bookings) hears about it; otherwise the whole hiring team.
+  const owner = await db.one('SELECT id, email FROM users WHERE id = COALESCE($1::uuid, (SELECT created_by FROM jobs WHERE id = $2))', [iv.created_by, iv.job_id]);
+  await notifyEvent(db, ctx.tenantId, 'scheduling_conflict', {
+    users: [owner && owner.id !== ctx.userId ? owner : { id: null }],
+    vars: {
+      subject: `${ctx.name} declined ${iv.candidate_name}'s interview`,
+      detail: `${iv.job_title} · ${when}. Reason: ${reason}. Assign another interviewer from the Interviews page.`
+    },
+    severity: 'warning', entityType: 'interview', entityId: id
+  });
+  await audit(db, ctx, {
+    entityType: 'interview', entityId: id, action: 'interviewer_declined',
+    summary: `${ctx.name} declined ${iv.candidate_name}'s ${MODE_LABEL[iv.interview_mode]} on ${when}: ${reason}`,
+    refs: { candidate_id: iv.candidate_id, job_id: iv.job_id, interview_id: id }
+  });
+  return { ok: true };
+}
+
 export async function cancelInterview(db, ctx, id, input = {}) {
   if (!can(ctx, ROLES.HIRING)) throw forbidden();
   const { reason } = parse(z.object({ reason: z.string().max(500).optional() }), input);
   const iv = await loadInterview(db, id);
   if (['completed', 'cancelled'].includes(iv.status)) throw conflict(`This interview is already ${iv.status}.`);
   await db.query(`UPDATE interviews SET status = 'cancelled' WHERE id = $1`, [id]);
+  await completeTasksFor(db, ctx, { interviewId: id, categories: ['scheduling_conflict'], note: 'Interview cancelled' });
   await emitEvent(db, ctx.tenantId, { aggregateType: 'interview', aggregateId: id, eventName: 'interview.cancelled', payload: { interview_id: id, reason: reason || null } });
   await audit(db, ctx, {
     entityType: 'interview', entityId: id, action: 'cancelled', summary: `Cancelled ${iv.candidate_name}'s ${MODE_LABEL[iv.interview_mode]}${reason ? `: ${reason}` : ''}`,

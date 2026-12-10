@@ -21,6 +21,8 @@ const uploadMessage = (r, prefix = 'Uploaded') => {
 };
 const DOC_TYPE_OPTIONS = [['resume', 'Resume'], ['portfolio', 'Portfolio'], ['id_proof', 'ID proof'], ['other', 'Other']];
 const isEndedStatus = (code) => ['completed', 'cancelled', 'no_show', 'failed'].includes(code);
+/** Statuses in which an assigned interviewer can still accept or decline (matches the API). */
+const AWAITING_CALL = ['invited', 'scheduled', 'reschedule_requested'];
 
 /* ================================================================== overview */
 export async function overview() {
@@ -578,11 +580,29 @@ export async function interviews({ query }) {
   const list = await api(`/interviews?status=${encodeURIComponent(filter)}`);
   const cand = isCandidate();
   const hiring = isHiring();
+  const me = session.me?.user?.id;
   const title = cand ? 'My Interviews' : hiring ? 'Interviews & Scheduling' : 'Assigned Interviews';
+  // Interviews waiting for this person to accept or decline.
+  const awaitingMe = (i) => i.assignment?.status === 'pending' && i.interviewerUserId === me && AWAITING_CALL.includes(i.statusCode);
+  const mine = list.filter(awaitingMe);
+  const unstaffed = hiring ? list.filter((i) => i.needsInterviewer) : [];
+  const interviewerCell = (i) => {
+    const a = i.assignment;
+    if (i.needsInterviewer) {
+      return `<span class="badge b-red">Needs interviewer</span>${a?.status === 'declined' ? `<span class="sub">${esc(a.interviewerName)} declined${a.declineReason ? `: ${esc(a.declineReason)}` : ''}</span>` : ''}`;
+    }
+    const response = a && AWAITING_CALL.includes(i.statusCode) && (a.status === 'pending' ? (awaitingMe(i) ? 'Waiting for your response' : 'Awaiting response') : a.status === 'accepted' ? 'Accepted' : '');
+    return `${esc(i.interviewer)}${response ? `<span class="sub">${esc(response)}</span>` : ''}`;
+  };
   const actions = (i) => {
     const ended = isEndedStatus(i.statusCode);
     const out = [];
-    if (!ended) out.push(`<a class="btn btn-sm btn-primary" href="#/room/${esc(i.id)}">${cand ? 'Join Room' : 'Launch Room'}</a>`);
+    if (awaitingMe(i)) {
+      out.push(`<button type="button" class="btn btn-sm btn-primary" data-accept="${esc(i.id)}">Accept</button>`);
+      out.push(`<button type="button" class="btn btn-sm" data-decline="${esc(i.id)}">Decline</button>`);
+    }
+    if (hiring && i.needsInterviewer) out.push(`<button type="button" class="btn btn-sm btn-primary" data-assign="${esc(i.id)}">Assign Interviewer</button>`);
+    if (!ended) out.push(`<a class="btn btn-sm ${awaitingMe(i) || i.needsInterviewer ? '' : 'btn-primary'}" href="#/room/${esc(i.id)}">${cand ? 'Join Room' : 'Launch Room'}</a>`);
     if (cand && ['scheduled', 'invited'].includes(i.statusCode)) out.push(`<button type="button" class="btn btn-sm" data-req-resched="${esc(i.id)}">Request New Time</button>`);
     if (cand && i.statusCode === 'completed') out.push(`<a class="btn btn-sm" href="#/room/${esc(i.id)}">Rate Experience</a>`);
     // Feedback once the call has happened (a scorecard on a scheduled interview would close it).
@@ -598,6 +618,8 @@ export async function interviews({ query }) {
         <div><h1>${esc(title)}</h1><p>${cand ? 'Join on time from this page or your invite link. You will verify your email and give consent before entering.' : 'Unified VideoSDK rooms for AI Voice, AI Avatar, and Human 1:1 interviews.'}</p></div>
         ${hiring ? '<button type="button" class="btn btn-primary" id="openSchedule">+ Schedule Interview</button>' : ''}
       </div>
+      ${mine.length ? `<div class="card notice dup-banner"><span>${plural(mine.length, 'interview')} ${mine.length === 1 ? 'is' : 'are'} waiting for your response. Accept to confirm, or decline so the hiring team can find someone else.</span></div>` : ''}
+      ${unstaffed.length ? `<div class="card notice dup-banner"><span>${plural(unstaffed.length, 'interview')} ${unstaffed.length === 1 ? 'needs' : 'need'} a new interviewer after a decline. The candidate has not been told; the time is kept until you change it.</span></div>` : ''}
       <div class="tabs">${['All', 'Scheduled', 'Completed', 'Cancelled'].map((t) => `<a class="tab ${filter === t ? 'active' : ''}" href="#/interviews?status=${t}">${t}</a>`).join('')}</div>
       <div class="card"><div class="table-wrap"><table>
         <thead><tr><th>${cand ? 'Role' : 'Candidate & Role'}</th><th>Format</th><th>Date & Time</th><th>Interviewer</th><th>Status</th><th>Action</th></tr></thead>
@@ -605,7 +627,7 @@ export async function interviews({ query }) {
           <td>${cand ? `<b>${esc(i.jobTitle)}</b><span class="sub">${esc(i.roundTitle || '')}</span>` : `<b>${hiring ? `<a href="#/candidates/${esc(i.candidateId)}">${esc(i.candidateName)}</a>` : esc(i.candidateName)}</b><span class="sub">${esc(i.jobTitle)} · ${esc(i.roundTitle || '')}</span>`}</td>
           <td>${modeBadge(i.mode)}</td>
           <td>${esc(i.date)} · ${esc(i.time)} ${esc(i.tz)}${i.deadline && i.modeCode !== 'human_video' && !isEndedStatus(i.statusCode) ? `<span class="sub">Complete by ${esc(fmtDateTime(i.deadline))}</span>` : ''}</td>
-          <td>${esc(i.interviewer)}</td>
+          <td>${interviewerCell(i)}</td>
           <td>${statusBadge(i.status)}</td>
           <td><div class="btn-row">${actions(i)}</div></td>
         </tr>`).join('') || '<tr><td colspan="6">No interviews in this filter.</td></tr>'}</tbody>
@@ -614,8 +636,33 @@ export async function interviews({ query }) {
       $('#openSchedule', root)?.addEventListener('click', () => openScheduleModal({}));
       $$('[data-req-resched]', root).forEach((b) => b.addEventListener('click', () => openRequestRescheduleModal(b.dataset.reqResched)));
       $$('[data-manage]', root).forEach((b) => b.addEventListener('click', () => openManageModal(list.find((i) => i.id === b.dataset.manage))));
+      $$('[data-assign]', root).forEach((b) => b.addEventListener('click', () => openRescheduleModal(b.dataset.assign)));
+      $$('[data-accept]', root).forEach((b) => b.addEventListener('click', (e) => busy(e.currentTarget, async () => {
+        await post(`/interviews/${b.dataset.accept}/accept`);
+        toast('Interview accepted');
+        refresh();
+      })));
+      $$('[data-decline]', root).forEach((b) => b.addEventListener('click', () => openDeclineModal(list.find((i) => i.id === b.dataset.decline))));
     }
   };
+}
+
+function openDeclineModal(i) {
+  if (!i) return;
+  const box = openModal('Decline Interview', `
+    <form id="declineForm">
+      <p class="sub" style="margin-bottom:10px">${esc(i.candidateName)} · ${esc(i.jobTitle)} · ${esc(i.date)} ${esc(i.time)} ${esc(i.tz)}</p>
+      <div class="field"><label for="declineReason">Why can't you take it? (seen by the hiring team, not the candidate)</label>
+        <textarea id="declineReason" name="reason" class="input" rows="3" required minlength="3" maxlength="500" placeholder="e.g. On leave that week"></textarea></div>
+      <p class="sub" style="margin-bottom:12px">You'll be taken off this interview and the hiring team will assign someone else.</p>
+      <button type="submit" class="btn btn-danger" style="width:100%">Decline Interview</button>
+    </form>`);
+  bindForm($('#declineForm', box), async (d) => {
+    await post(`/interviews/${i.id}/decline`, d);
+    closeModal();
+    toast('Declined. The hiring team has been told.');
+    refresh();
+  });
 }
 
 /** Reschedule / resend / cancel for one interview, kept out of the table row. */
@@ -624,7 +671,7 @@ function openManageModal(i) {
   const box = openModal('Manage Interview', `
     <div class="list-item" style="margin-bottom:12px"><div><b>${esc(i.candidateName)}</b><span class="sub">${esc(i.jobTitle)} · ${esc(i.mode)} · ${esc(i.date)} · ${esc(i.time)} ${esc(i.tz)} · ${esc(i.interviewer)}</span></div>${statusBadge(i.status)}</div>
     <div class="manage-list">
-      <button type="button" class="btn" data-m="resched"><b>Reschedule</b><span class="sub">Pick a new slot; the candidate and interviewer get updated invites.</span></button>
+      <button type="button" class="btn" data-m="resched"><b>${i.needsInterviewer ? 'Assign Interviewer' : 'Reschedule'}</b><span class="sub">${i.needsInterviewer ? 'Choose who takes this interview, and change the time if you need to.' : 'Pick a new slot; the candidate and interviewer get updated invites.'}</span></button>
       ${i.statusCode !== 'in_progress' ? '<button type="button" class="btn" data-m="resend"><b>Resend Invite</b><span class="sub">Send the join link again on the enabled channels.</span></button>' : ''}
       <button type="button" class="btn btn-danger" data-m="cancel"><b>Cancel Interview</b><span class="sub">Notifies everyone and closes the room.</span></button>
     </div>`);
@@ -641,10 +688,10 @@ function openManageModal(i) {
   });
 }
 
-async function interviewerOptions(selectedId) {
+async function interviewerOptions(selectedId, { empty = 'Auto-assign', declinedId = null } = {}) {
   const team = await api('/team');
   const people = team.filter((m) => INTERVIEWER_ROLES.includes(m.roleCode) && m.status === 'Active');
-  return `<option value="">Auto-assign</option>${people.map((m) => `<option value="${esc(m.userId)}" ${m.userId === selectedId ? 'selected' : ''}>${esc(m.name)} · ${esc(m.role)}</option>`).join('')}`;
+  return `<option value="">${esc(empty)}</option>${people.map((m) => `<option value="${esc(m.userId)}" ${m.userId === selectedId ? 'selected' : ''}>${esc(m.name)} · ${esc(m.role)}${m.userId === declinedId ? ' (declined)' : ''}</option>`).join('')}`;
 }
 
 export async function openScheduleModal({ candidateId = '', jobId = '' } = {}) {
@@ -719,17 +766,24 @@ function showScheduled(r) {
 
 export async function openRescheduleModal(interviewId) {
   let iv, ivOpts;
-  try { iv = await api(`/interviews/${interviewId}`); ivOpts = await interviewerOptions(iv.interviewerUserId); } catch (err) { return fail(err); }
-  const box = openModal('Reschedule Interview', `
+  try { iv = await api(`/interviews/${interviewId}`); } catch (err) { return fail(err); }
+  const assigning = Boolean(iv.needsInterviewer);
+  const declined = iv.assignment?.status === 'declined' ? iv.assignment : null;
+  try {
+    ivOpts = await interviewerOptions(iv.interviewerUserId, { empty: assigning ? 'Choose an interviewer' : 'Keep current interviewer', declinedId: declined?.interviewerUserId });
+  } catch (err) { return fail(err); }
+  const box = openModal(assigning ? 'Assign Interviewer' : 'Reschedule Interview', `
     <form id="reschedForm">
       <p class="sub" style="margin-bottom:10px">${esc(iv.candidateName)} · ${esc(iv.mode)} · currently ${esc(iv.date)} ${esc(iv.time)} ${esc(iv.tz)}</p>
+      ${declined && assigning ? `<p class="sub" style="color:#991B1B;background:var(--danger-soft);padding:6px 8px;border-radius:8px;margin-bottom:10px">${esc(declined.interviewerName)} declined${declined.declineReason ? `: ${esc(declined.declineReason)}` : ''}</p>` : ''}
+      ${iv.modeCode === 'human_video' ? `<div class="field"><label>Interviewer</label><select name="interviewerUserId" class="input" ${assigning ? 'required' : ''}>${ivOpts}</select></div>` : ''}
       <div class="field-row">
-        <div class="field"><label>New Date</label><input name="date" type="date" class="input" value="${esc(iv.date)}" required></div>
-        <div class="field"><label>New Time (${esc(iv.tz)})</label><input name="time" type="time" class="input" value="${esc(iv.time)}" required></div>
+        <div class="field"><label>${assigning ? 'Date' : 'New Date'}</label><input name="date" type="date" class="input" value="${esc(iv.date)}" required></div>
+        <div class="field"><label>${assigning ? 'Time' : 'New Time'} (${esc(iv.tz)})</label><input name="time" type="time" class="input" value="${esc(iv.time)}" required></div>
       </div>
-      ${iv.modeCode === 'human_video' ? `<div class="field"><label>Interviewer</label><select name="interviewerUserId" class="input">${ivOpts}</select></div>` : ''}
-      <div class="field"><label>Reason (shared with the candidate)</label><input name="reason" class="input" maxlength="500"></div>
-      <button type="submit" class="btn btn-primary" style="width:100%">Reschedule & Notify</button>
+      <div class="field"><label>Reason (shared with the candidate if the time changes)</label><input name="reason" class="input" maxlength="500"></div>
+      ${iv.modeCode === 'human_video' ? '<p class="sub" style="margin-bottom:12px">The interviewer is asked to accept a new assignment or a new time.</p>' : ''}
+      <button type="submit" class="btn btn-primary" style="width:100%">${assigning ? 'Assign & Notify' : 'Reschedule & Notify'}</button>
     </form>`);
   bindForm($('#reschedForm', box), async (d) => {
     const body = { date: d.date, time: d.time };
@@ -737,7 +791,7 @@ export async function openRescheduleModal(interviewId) {
     if (d.reason) body.reason = d.reason;
     await post(`/interviews/${interviewId}/reschedule`, body);
     closeModal();
-    toast('Interview rescheduled and participants notified');
+    toast(assigning ? 'Interviewer assigned and asked to accept' : 'Interview rescheduled and participants notified');
     refresh();
   });
 }

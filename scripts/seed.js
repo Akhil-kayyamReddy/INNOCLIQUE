@@ -251,7 +251,8 @@ export async function seed({ url = config.migrationDatabaseUrl, log = console.lo
       if (interviewer) {
         await ins('interview_participants', { id: sid(`${k}-p-host`), tenant_id: T1, interview_id: sid(k), participant_type: 'interviewer', user_id: U(interviewer),
           room_role: 'host', can_end_for_all: true });
-        await ins('interview_assignments', { tenant_id: T1, interview_id: sid(k), interviewer_user_id: U(interviewer), status: 'accepted', responded_at: at(0, '09:40') });
+        // Left pending so Avery's Assigned Interviews shows Accept / Decline.
+        await ins('interview_assignments', { tenant_id: T1, interview_id: sid(k), interviewer_user_id: U(interviewer), status: 'pending' });
       } else {
         await ins('interview_participants', { id: sid(`${k}-p-ai`), tenant_id: T1, interview_id: sid(k), participant_type: 'ai_agent', room_role: 'ai_agent', can_end_for_all: true });
       }
