@@ -58,6 +58,29 @@ export async function completeTasksFor(db, ctx, { interviewId, categories, note 
   return rows.length;
 }
 
+/** Completes one open/claimed task because the work it stands for is done. */
+export async function finishTask(db, ctx, taskId, note) {
+  const t = await db.one(
+    `UPDATE work_queue_tasks SET status = 'completed', completed_at = NOW(), completed_by = $2, version = version + 1
+     WHERE id = $1 AND status IN ('open','claimed') RETURNING id`, [taskId, ctx.userId]);
+  if (t) await logEvent(db, ctx.tenantId, t.id, 'completed', { actor: ctx.userId, note });
+}
+
+const openKitReview = (db, task) => (task.category === 'question_review'
+  ? db.one('SELECT id, round_id, requested_by FROM job_kit_reviews WHERE task_id = $1 AND outcome IS NULL', [task.id])
+  : null);
+
+/**
+ * Whoever holds a question_review task is the reviewer, so the round's kit status
+ * follows claims, releases and hand-offs. Nobody reviews a kit they submitted.
+ */
+async function followKitReview(db, task, holderId) {
+  const k = await openKitReview(db, task);
+  if (!k) return;
+  if (holderId && holderId === k.requested_by) throw conflict('Whoever asked for a question review cannot also do it. Choose someone else.');
+  await db.query('UPDATE job_rounds SET kit_status = $2 WHERE id = $1', [k.round_id, holderId ? 'in_review' : 'expert_requested']);
+}
+
 function taskDto(t, events, tz) {
   const due = t.due_at ? localParts(t.due_at, tz) : null;
   return {
@@ -66,7 +89,7 @@ function taskDto(t, events, tz) {
     owner: t.owner_name || '', ownerId: t.claimed_by_user_id, claimedAt: t.claimed_at, version: t.version,
     due: due ? `${due.date}${t.due_at && due.time !== '00:00' ? ` ${due.time} ${tzShort(tz)}` : ''}` : '—', dueAt: t.due_at,
     overdue: Boolean(t.due_at && new Date(t.due_at) < new Date() && t.status !== 'completed'),
-    jobId: t.job_id, candidateId: t.candidate_id, interviewId: t.interview_id, completedAt: t.completed_at,
+    jobId: t.job_id, candidateId: t.candidate_id, interviewId: t.interview_id, kitReviewId: t.kit_review_id || null, completedAt: t.completed_at,
     history: events.map((e) => eventText(e))
   };
 }
@@ -91,7 +114,8 @@ export async function listTasks(db, ctx, { filter = 'Open' } = {}) {
   else if (filter === 'Mine') where.push(`t.status = 'claimed' AND t.claimed_by_user_id = $2`);
   else if (filter === 'Completed') where.push(`t.status IN ('completed','cancelled')`);
   const tasks = await db.many(
-    `SELECT t.*, u.full_name AS owner_name FROM work_queue_tasks t LEFT JOIN users u ON u.id = t.claimed_by_user_id
+    `SELECT t.*, u.full_name AS owner_name, (SELECT k.id FROM job_kit_reviews k WHERE k.task_id = t.id LIMIT 1) AS kit_review_id
+     FROM work_queue_tasks t LEFT JOIN users u ON u.id = t.claimed_by_user_id
      WHERE ${where.join(' AND ')}
      ORDER BY (t.status IN ('open','claimed')) DESC, t.due_at NULLS LAST, t.created_at DESC LIMIT 200`,
     [teams, ctx.userId]
@@ -127,12 +151,15 @@ export async function claimTask(db, ctx, id) {
     if (t.claimed_by_user_id === ctx.userId) return { ok: true, already: true };
     throw conflict(t.status === 'completed' ? 'This task is already completed.' : `Already claimed by ${t.owner_name || 'someone else'}.`, { owner: t.owner_name });
   }
+  await followKitReview(db, won, ctx.userId);
   await logEvent(db, ctx.tenantId, id, 'claimed', { actor: ctx.userId, to: ctx.userId });
   await audit(db, ctx, { entityType: 'work_queue', entityId: id, action: 'claimed', summary: `${ctx.name} claimed "${won.title}"`, refs: taskRefs(won) });
   return { ok: true };
 }
 
 async function requireOwner(db, ctx, id) {
+  // Locked first, so a release or hand-off cannot reopen a task that is being completed.
+  await db.query('SELECT 1 FROM work_queue_tasks WHERE id = $1 FOR UPDATE', [id]);
   const t = await loadTask(db, id);
   if (t.status !== 'claimed') throw conflict(t.status === 'completed' ? 'This task is already completed.' : 'Claim this task first.');
   if (t.claimed_by_user_id !== ctx.userId && !can(ctx, ROLES.ADMIN)) throw forbidden(`Only ${t.owner_name} (or an admin) can do that.`);
@@ -142,6 +169,7 @@ async function requireOwner(db, ctx, id) {
 export async function releaseTask(db, ctx, id) {
   const t = await requireOwner(db, ctx, id);
   await db.query(`UPDATE work_queue_tasks SET status = 'open', claimed_by_user_id = NULL, claimed_at = NULL, version = version + 1 WHERE id = $1`, [id]);
+  await followKitReview(db, t, null);
   await logEvent(db, ctx.tenantId, id, 'released', { actor: ctx.userId, from: t.claimed_by_user_id });
   await audit(db, ctx, { entityType: 'work_queue', entityId: id, action: 'released', summary: `${ctx.name} released "${t.title}"`, refs: taskRefs(t) });
   return { ok: true };
@@ -150,6 +178,7 @@ export async function releaseTask(db, ctx, id) {
 export async function completeTask(db, ctx, id, input = {}) {
   const { note } = parse(z.object({ note: z.string().max(1000).optional() }), input);
   const t = await requireOwner(db, ctx, id);
+  if (await openKitReview(db, t)) throw conflict('Open the review and approve the questions or ask for changes. That completes this task.');
   await db.query(`UPDATE work_queue_tasks SET status = 'completed', completed_at = NOW(), completed_by = $2, version = version + 1 WHERE id = $1`, [id, ctx.userId]);
   await logEvent(db, ctx.tenantId, id, 'completed', { actor: ctx.userId, note });
   await audit(db, ctx, { entityType: 'work_queue', entityId: id, action: 'completed', summary: `${ctx.name} completed "${t.title}"`, refs: taskRefs(t) });
@@ -173,6 +202,7 @@ export async function handoffTask(db, ctx, id, input) {
   } else if (d.toTeam) {
     await db.query(`UPDATE work_queue_tasks SET status = 'open', claimed_by_user_id = NULL, claimed_at = NULL, queue_team = $2, version = version + 1 WHERE id = $1`, [id, d.toTeam]);
   } else throw badRequest('Choose a person or team to hand off to.');
+  await followKitReview(db, t, to?.id || null);
   await logEvent(db, ctx.tenantId, id, 'handed_off', { actor: ctx.userId, from: t.claimed_by_user_id, to: to?.id, toTeam: d.toTeam, note: d.note });
   await audit(db, ctx, {
     entityType: 'work_queue', entityId: id, action: 'handed_off', summary: `Handed off "${t.title}" to ${to?.full_name || `${d.toTeam} team`}: ${d.note}`, refs: taskRefs(t)

@@ -108,7 +108,8 @@ Neither the dev sign-in nor the on-screen OTP exists in production
 | **Duplicate candidates** | Likely duplicates are flagged on the Candidates page and on each profile: the same email ignoring +tags and Gmail dots, the same last 10 phone digits, or the same full name in any order (a name shared by more than five profiles is too common to suggest). Merge two profiles (or pick any two from a profile): applications, interviews, scorecards and files move to the profile you keep, the stronger application wins when both applied to the same job, empty details are filled in, and the other profile is snapshotted and removed from lists. Old links open the combined profile. Pairs can be marked "not the same person". Recruiters and admins only. |
 | **Job labels** | Coloured, per-organization labels ("Urgent", "Campus 2027"). Tag jobs from the job page, filter the jobs list by label, and rename, recolour or delete labels in one dialog. |
 | **Question bank** | Platform standard questions, curated by platform admins and shared read-only with every organization, plus each organization's own questions with sample answers, rubrics, difficulty, skills and expected minutes. Add questions to a job's kit from a picker that ranks them by the job's must-have skills; save any job question back to the bank; archive and restore. |
-| **Work queue** | Shared tasks (reschedule requests, failed invites, overdue feedback, ATS conflicts). Atomic claim: if two people click at once, exactly one wins. Handoff with notes, complete, full history. |
+| **Question kit review** | Ask a colleague, or any interviewer through the work queue, to check a round's questions before interviews use them (job page → Request Review). The reviewer sees the role and the questions without needing access to the job, can add questions of their own, and approves the kit or sends it back with a note; whoever asked is alerted and cannot review it themselves. Claiming, releasing or handing off the task moves the review with it. Changing the questions ends an approval, and nobody can approve a version they have not seen. Scheduling warns while a kit is in review or was sent back, but is never blocked. |
+| **Work queue** | Shared tasks (reschedule requests, failed invites, overdue feedback, question reviews, ATS conflicts). Atomic claim: if two people click at once, exactly one wins. Handoff with notes, complete, full history. |
 | **Copilot** (⌘K) | Natural-language or voice commands that act on real data: create a job, add a candidate, schedule, claim/hand off/complete tasks, add availability, open a room, send a message, submit feedback, navigate. |
 | **Alerts & comms** | In-app alerts, per-trigger channel rules, delivery log. |
 | **History** | Tenant audit log with user/module filters and CSV export. |
@@ -165,7 +166,7 @@ src/
                    experts, platform, copilot, ai (Claude), notify/providers (SES/Twilio),
                    webhooks, videosdk, storage (S3/local), realtime (SSE), scoreboard, events
 public/            web app (ES modules, no build step): app.js router, js/views/*, js/room.js, js/copilot.js
-db/migrations/     001 supplied schema · 002 app role + RLS hardening · 003 runtime columns · 004 payout line · 005 default voice · 006 document uploads · 007 candidate merge · 008 failed jobs console · 009 realtime fan-out
+db/migrations/     001 supplied schema · 002 app role + RLS hardening · 003 runtime columns · 004 payout line · 005 default voice · 006 document uploads · 007 candidate merge · 008 failed jobs console · 009 realtime fan-out · 010 question kit reviews
 scripts/           migrate.js, seed.js, setup-local-db.sh
 test/              node:test API suite (runs against innoclique_test)
 ```
@@ -306,7 +307,7 @@ const ok = crypto.createHmac('sha256', secret).update(`${t}.${rawBody}`).digest(
 npm test
 ```
 
-There are 90 API tests. They reset and seed `innoclique_test`, start the server
+There are 102 API tests. They reset and seed `innoclique_test`, start the server
 on port 3999 and run the worker synchronously. No external services are called:
 AI uses the rules engine, and messages go to the dev outbox. Override the
 connection with `TEST_DATABASE_URL` / `TEST_MIGRATION_DATABASE_URL`.
@@ -375,6 +376,19 @@ What the tests cover:
   - duplicates rejected; edits and archiving keep untouched fields;
   - job suggestions ranked by must-have skills; no question added twice;
   - saving a job's question back to the bank.
+- **Question kit review:**
+  - a named reviewer, or whoever claims the task, can approve the questions or
+    send them back with a note; whoever asked is alerted and can't review;
+  - claim, release and hand-off move the review; the task can't be completed
+    without a decision;
+  - adding, generating, picking from the bank or removing a question ends an
+    approval;
+  - deciding on questions that changed since the reviewer loaded them → 409;
+  - a decision and a release or hand-off at the same moment: exactly one goes
+    through;
+  - one open review per round; reviewers see only their own reviews, and other
+    organizations get 404;
+  - scheduling warns about unsettled questions and still books.
 - **Job labels:** per-organization labels with job counts; case-insensitive
   duplicate names and bad colours rejected; tagging and filtering jobs;
   labels never cross organizations; rename and delete keep the jobs.
@@ -535,6 +549,10 @@ These are stated plainly so nothing is mistaken for finished.
 - **009_realtime_fanout.sql** adds `realtime_spill`, an unlogged table for
   room events too big for a `NOTIFY` payload. Rows live for two minutes, and
   only the system context can read them.
+- **010_question_kit_reviews.sql** adds `job_kit_reviews` (under tenant RLS):
+  who asked for a review of a round's questions, the outcome and the notes,
+  with at most one open review per round. The status itself stays in the
+  original `job_rounds.kit_status`.
 
 Useful commands:
 

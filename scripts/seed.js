@@ -186,7 +186,7 @@ export async function seed({ url = config.migrationDatabaseUrl, log = console.lo
       await ins('job_scoreboard_configs', { job_id: sid(j.k), tenant_id: T1, min_pass_score: j.benchmark });
       for (const [i, [mode, title, dur, pool]] of j.rounds.entries()) {
         await ins('job_rounds', { id: sid(`${j.k}-r${i + 1}`), tenant_id: T1, job_id: sid(j.k), round_order: i + 1, title, interview_mode: mode,
-          interviewer_pool: pool, duration_minutes: dur, kit_status: 'approved' });
+          interviewer_pool: pool, duration_minutes: dur, kit_status: j.k === 'job-2' && i === 0 ? 'in_review' : 'approved' });
       }
       for (const [i, [text, sample, type]] of j.qs.entries()) {
         await ins('job_round_questions', { tenant_id: T1, job_id: sid(j.k), round_id: sid(`${j.k}-r1`), question_order: i + 1, question_type: type,
@@ -307,6 +307,14 @@ export async function seed({ url = config.migrationDatabaseUrl, log = console.lo
         await ins('work_queue_events', { tenant_id: T1, task_id: sid(k), event_type: type, actor_user_id: actor ? U(actor) : null, note, created_at: at(0, `10:${10 + i * 20}`) });
       }
     }
+
+    // Product Designer's screening questions are with Avery for review (question kit review demo).
+    await ins('work_queue_tasks', { id: sid('tsk-4'), tenant_id: T1, queue_team: 'interviewer', category: 'question_review', title: 'Review interview questions',
+      detail: 'Product Designer · AI Avatar Screening · 2 questions', job_id: sid('job-2'), status: 'claimed', claimed_by_user_id: U('u-avery'), claimed_at: at(0, '10:05'),
+      due_at: at(2, '18:00'), created_at: at(0, '10:05') });
+    await ins('work_queue_events', { tenant_id: T1, task_id: sid('tsk-4'), event_type: 'created', note: 'Requested by Jordan Lee: Are these right for a senior designer?', created_at: at(0, '10:05') });
+    await ins('job_kit_reviews', { id: sid('kit-1'), tenant_id: T1, job_id: sid('job-2'), round_id: sid('job-2-r1'), task_id: sid('tsk-4'), requested_by: U('u-jordan'),
+      request_note: 'Are these right for a senior designer?', requested_at: at(0, '10:05') });
 
     /* ---------------- availability, calendar, expert ---------------- */
     for (const [i, [day, s, e]] of [[1, '10:00', '13:00'], [3, '14:00', '17:00'], [5, '11:00', '13:00']].entries()) {

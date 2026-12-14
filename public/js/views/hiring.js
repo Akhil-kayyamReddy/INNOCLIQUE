@@ -6,6 +6,7 @@ import {
   INTERVIEWER_ROLES, uploadFile, fmtSize, DOC_ACCEPT
 } from '../core.js';
 import { openBankPicker } from './bank.js';
+import { kitPanel, mountKitPanel } from './kitReview.js';
 import { labelChip, labelChips, openManageLabels, openJobLabels } from './labels.js';
 import { duplicatesPage, canMerge, openMergePicker, profileDuplicates, mergedProfilesCard, mountProfileDuplicates } from './duplicates.js';
 
@@ -214,6 +215,7 @@ async function jobDetail(id) {
             <button type="button" class="btn btn-sm btn-primary" id="genQ">✧ Generate AI Question</button>
           </div>
         </div>
+        ${kitPanel(job)}
         ${job.questions.map((q, i) => `
           <div class="list-item" style="align-items:flex-start">
             <div style="flex:1">
@@ -266,6 +268,7 @@ async function jobDetail(id) {
           </form>`);
         bindForm($('#qForm', box), async (d) => { await post(`/jobs/${job.id}/questions`, d); closeModal(); toast('Question added'); refresh(); });
       });
+      mountKitPanel(root, job);
       $('#bankQ', root).addEventListener('click', (e) => busy(e.currentTarget, () => openBankPicker(job)));
       $$('[data-save-bank]', root).forEach((b) => b.addEventListener('click', () => busy(b, async () => {
         await post(`/jobs/${job.id}/questions/${b.dataset.saveBank}/save-to-bank`);
@@ -832,7 +835,7 @@ export async function queue({ query }) {
       <div class="card">
         ${list.map((t) => {
           const mine = t.ownerId === me;
-          const links = [t.candidateId && isHiring() ? `<a href="#/candidates/${esc(t.candidateId)}">Candidate</a>` : '', t.interviewId ? `<a href="#/room/${esc(t.interviewId)}${t.categoryCode === 'overdue_feedback' ? '/feedback' : ''}">${t.categoryCode === 'overdue_feedback' ? 'Give feedback' : 'Interview'}</a>` : '', t.jobId && isHiring() ? `<a href="#/jobs/${esc(t.jobId)}">Job</a>` : ''].filter(Boolean).join(' · ');
+          const links = [t.candidateId && isHiring() ? `<a href="#/candidates/${esc(t.candidateId)}">Candidate</a>` : '', t.interviewId ? `<a href="#/room/${esc(t.interviewId)}${t.categoryCode === 'overdue_feedback' ? '/feedback' : ''}">${t.categoryCode === 'overdue_feedback' ? 'Give feedback' : 'Interview'}</a>` : '', t.jobId && isHiring() ? `<a href="#/jobs/${esc(t.jobId)}">Job</a>` : '', t.kitReviewId && (isHiring() || mine || (!t.owner && !t.done)) ? `<a href="#/kit-review/${esc(t.kitReviewId)}">Questions</a>` : ''].filter(Boolean).join(' · ');
           return `
           <div class="list-item" style="align-items:flex-start">
             <div style="flex:1;min-width:220px">
@@ -850,7 +853,7 @@ export async function queue({ query }) {
             </div>
             <div class="btn-row">
               ${t.done ? '' : !t.owner ? `<button type="button" class="btn btn-sm btn-primary" data-qact="claim" data-qid="${esc(t.id)}">Claim</button>` : mine ? `
-                <button type="button" class="btn btn-sm btn-primary" data-qact="complete" data-qid="${esc(t.id)}">Complete</button>
+                ${t.kitReviewId ? `<a class="btn btn-sm btn-primary" href="#/kit-review/${esc(t.kitReviewId)}">Open Review</a>` : `<button type="button" class="btn btn-sm btn-primary" data-qact="complete" data-qid="${esc(t.id)}">Complete</button>`}
                 <button type="button" class="btn btn-sm" data-qact="handoff" data-qid="${esc(t.id)}">Hand Off</button>
                 <button type="button" class="btn btn-sm" data-qact="release" data-qid="${esc(t.id)}">Release</button>` : `<span class="sub">Claimed by ${esc(t.owner)}</span>`}
             </div>
