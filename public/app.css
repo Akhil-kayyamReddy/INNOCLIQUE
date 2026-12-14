@@ -136,3 +136,8 @@ code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#F1F5F9;
 .job-error code{font-size:.78rem;color:#991B1B;background:#FEF2F2;border-radius:6px;padding:2px 6px;word-break:break-word}
 .link-btn{background:none;border:0;padding:0;color:var(--brand);font:inherit;font-size:.78rem;font-weight:600;cursor:pointer;text-decoration:underline}
 .modal-sub{font-size:.86rem;margin:10px 0 6px}
+
+/* question kit review (job page panel) */
+.kit-panel{border:1px solid var(--line);border-radius:10px;background:#F8FAFC;margin-bottom:14px}
+.kit-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 14px}
+.kit-row+.kit-row{border-top:1px solid var(--line)}

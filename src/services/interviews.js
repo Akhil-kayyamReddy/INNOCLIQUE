@@ -9,6 +9,7 @@ import { createRoom } from './videosdk.js';
 import { draftFeedback as aiDraftFeedback } from './ai.js';
 import { createTask, completeTasksFor } from './queue.js';
 import { googleBusy } from './experts.js';
+import { kitWarning } from './kitReviews.js';
 import { ROLES, can } from '../auth.js';
 
 const ACTIVE = ['scheduled', 'in_progress'];
@@ -265,6 +266,8 @@ export async function scheduleInterview(db, ctx, input) {
   const warnings = [];
   const avail = await availabilityWarning(db, interviewer?.id, start, end);
   if (avail) warnings.push(avail);
+  const kit = await kitWarning(db, round);
+  if (kit) warnings.push(kit);
 
   const media = (await db.val('SELECT default_media_provider FROM tenant_settings WHERE tenant_id = $1', [ctx.tenantId])) || 'videosdk';
   const created = await db.one(

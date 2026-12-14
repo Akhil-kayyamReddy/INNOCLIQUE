@@ -7,9 +7,9 @@
 import { z } from 'zod';
 import { parse, notFound, forbidden, conflict, cap } from '../lib/util.js';
 import { audit } from './events.js';
+import { QUESTION_TYPES, lockRound, kitChanged } from './kitReviews.js';
 import { ROLES, can } from '../auth.js';
 
-export const QUESTION_TYPES = ['standard', 'technical', 'behavioral', 'coding', 'system_design', 'custom'];
 const DIFFICULTIES = ['easy', 'medium', 'hard'];
 
 const isPlatform = (ctx) => ctx.role === 'platform_admin';
@@ -163,10 +163,7 @@ export async function addFromBank(db, ctx, jobId, input) {
   const d = parse(z.object({ ids: z.array(z.string().uuid()).min(1, 'Pick at least one question.').max(20), roundId: z.string().uuid().optional() }), input);
   const job = await db.one('SELECT id, title FROM jobs WHERE id = $1 AND deleted_at IS NULL', [jobId]);
   if (!job) throw notFound('Job');
-  const round = d.roundId
-    ? await db.one('SELECT id, title FROM job_rounds WHERE id = $1 AND job_id = $2', [d.roundId, jobId])
-    : await db.one('SELECT id, title FROM job_rounds WHERE job_id = $1 ORDER BY round_order LIMIT 1', [jobId]);
-  if (!round) throw notFound('Interview round');
+  const round = await lockRound(db, jobId, d.roundId || await db.val('SELECT id FROM job_rounds WHERE job_id = $1 ORDER BY round_order LIMIT 1', [jobId]));
   const picked = await db.many('SELECT * FROM question_bank WHERE id = ANY($1::uuid[]) AND is_active', [d.ids]);
   if (picked.length !== new Set(d.ids).size) throw notFound('Question');
   let added = 0;
@@ -182,6 +179,7 @@ export async function addFromBank(db, ctx, jobId, input) {
     added += 1;
   }
   if (added) {
+    await kitChanged(db, ctx, jobId, round);
     await audit(db, ctx, {
       entityType: 'job', entityId: jobId, action: 'question_added',
       summary: `Added ${added} question${added === 1 ? '' : 's'} from the question bank to ${job.title} (${round.title})`, refs: { job_id: jobId }

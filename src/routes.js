@@ -17,6 +17,7 @@ import * as experts from './services/experts.js';
 import * as platform from './services/platform.js';
 import * as bank from './services/questionBank.js';
 import * as labels from './services/labels.js';
+import * as kits from './services/kitReviews.js';
 import * as docs from './services/documents.js';
 import { MAX_UPLOAD_BYTES } from './lib/extract.js';
 import { runCopilot } from './services/copilot.js';
@@ -76,6 +77,13 @@ api.delete('/jobs/:id/questions/:qid', HIRING, tx((db, ctx, req) => jobs.deleteQ
 api.get('/jobs/:id/bank-suggestions', HIRING, tx((db, ctx, req) => bank.suggestForJob(db, ctx, req.params.id, { search: req.query.q || '' })));
 api.post('/jobs/:id/questions/from-bank', HIRING, tx((db, ctx, req) => bank.addFromBank(db, ctx, req.params.id, req.body)));
 api.post('/jobs/:id/questions/:qid/save-to-bank', HIRING, tx((db, ctx, req) => bank.saveJobQuestionToBank(db, ctx, req.params.id, req.params.qid)));
+
+/* ------------------------------------------------------------------ question kit review */
+api.post('/jobs/:id/rounds/:roundId/review', HIRING, tx((db, ctx, req) => kits.requestReview(db, ctx, req.params.id, req.params.roundId, req.body)));
+api.get('/kit-reviews/:id', STAFF, tx((db, ctx, req) => kits.getReview(db, ctx, req.params.id)));
+api.post('/kit-reviews/:id/questions', STAFF, tx((db, ctx, req) => kits.addReviewerQuestion(db, ctx, req.params.id, req.body)));
+api.post('/kit-reviews/:id/decision', STAFF, tx((db, ctx, req) => kits.decideReview(db, ctx, req.params.id, req.body)));
+api.post('/kit-reviews/:id/withdraw', HIRING, tx((db, ctx, req) => kits.withdrawReview(db, ctx, req.params.id)));
 
 /* ------------------------------------------------------------------ question bank */
 const BANK = allow([...ROLES.HIRING, ...ROLES.PLATFORM]);

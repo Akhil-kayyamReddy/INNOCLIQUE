@@ -7,6 +7,7 @@ import * as hiring from './js/views/hiring.js';
 import * as admin from './js/views/admin.js';
 import { questionBank } from './js/views/bank.js';
 import { platformJobs } from './js/views/jobsConsole.js';
+import { kitReview } from './js/views/kitReview.js';
 import { room, leaveRoom } from './js/room.js';
 import { initCopilot, toggleCopilot, resetCopilot } from './js/copilot.js';
 
@@ -22,6 +23,7 @@ const ROUTES = {
   interviews: [hiring.interviews, [...STAFF, 'candidate']],
   room: [room, [...STAFF, 'candidate']],
   queue: [hiring.queue, STAFF],
+  'kit-review': [kitReview, STAFF],
   reports: [hiring.reports, STAFF],
   settings: [admin.settings, ['org_admin']],
   alerts: [admin.alerts, STAFF],

@@ -4,6 +4,7 @@ import { audit } from './events.js';
 import { generateQuestions, extractSkills } from './ai.js';
 import { ensureScoreboardConfig } from './scoreboard.js';
 import { listJobDocuments } from './documents.js';
+import { jobKits, lockRound, kitChanged } from './kitReviews.js';
 import { ROLES, can } from '../auth.js';
 
 const assertHiring = (ctx) => { if (!can(ctx, ROLES.HIRING)) throw forbidden(); };
@@ -99,6 +100,7 @@ export async function getJob(db, ctx, id) {
     } : null,
     scoreboard: { total: a.weighted_total_score, rank: a.rank_position, antiSpoof: a.anti_spoof_status, verdict: a.final_verdict, rounds: a.rounds_completed }
   }));
+  job.kits = await jobKits(db, id);
   job.documents = await listJobDocuments(db, id);
   job.timeline = await timeline(db, id);
   return job;
@@ -208,11 +210,13 @@ export async function addQuestion(db, ctx, jobId, input) {
   const job = await db.one('SELECT title FROM jobs WHERE id = $1', [jobId]);
   if (!job) throw notFound('Job');
   const roundId = await resolveRound(db, jobId, d.roundId);
+  const round = await lockRound(db, jobId, roundId);
   await db.query(
     `INSERT INTO job_round_questions (tenant_id, job_id, round_id, question_order, question_type, source_origin, question_text, sample_answer)
      VALUES ($1,$2,$3,(SELECT COALESCE(MAX(question_order),0)+1 FROM job_round_questions WHERE round_id = $3),$4,'manual',$5,$6)`,
     [ctx.tenantId, jobId, roundId, normalizeType(d.type), d.q, d.sample]
   );
+  await kitChanged(db, ctx, jobId, round);
   await audit(db, ctx, { entityType: 'job', entityId: jobId, action: 'question_added', summary: `Added custom question to ${job.title}`, refs: { job_id: jobId } });
   return getJob(db, ctx, jobId);
 }
@@ -225,6 +229,7 @@ export async function generateJobQuestions(db, ctx, jobId, input = {}) {
   const roundId = await resolveRound(db, jobId, d.roundId);
   const existing = (await db.many('SELECT question_text FROM job_round_questions WHERE job_id = $1', [jobId])).map((r) => r.question_text);
   const gen = await generateQuestions({ title: job.title, department: job.department, description: job.jd_raw_text, skills: job.must_have_skills, count: d.count, existing, db, tenantId: ctx.tenantId });
+  const round = await lockRound(db, jobId, roundId); // after generating: that can take seconds
   for (const q of gen.questions) {
     await db.query(
       `INSERT INTO job_round_questions (tenant_id, job_id, round_id, question_order, question_type, source_origin, question_text, sample_answer)
@@ -232,14 +237,19 @@ export async function generateJobQuestions(db, ctx, jobId, input = {}) {
       [ctx.tenantId, jobId, roundId, normalizeType(q.type), q.q, q.sample]
     );
   }
+  if (gen.questions.length) await kitChanged(db, ctx, jobId, round);
   await audit(db, ctx, { entityType: 'job', entityId: jobId, action: 'question_generated', summary: `Generated ${gen.questions.length} AI question(s) for ${job.title}`, refs: { job_id: jobId } });
   return { ...(await getJob(db, ctx, jobId)), questionEngine: gen.engine, added: gen.questions.length };
 }
 
 export async function deleteQuestion(db, ctx, jobId, questionId) {
   assertHiring(ctx);
+  const roundId = await db.val('SELECT round_id FROM job_round_questions WHERE id = $1 AND job_id = $2', [questionId, jobId]);
+  if (!roundId) throw notFound('Question');
+  const round = await lockRound(db, jobId, roundId);
   const q = await db.one('DELETE FROM job_round_questions WHERE id = $1 AND job_id = $2 RETURNING question_text', [questionId, jobId]);
   if (!q) throw notFound('Question');
+  await kitChanged(db, ctx, jobId, round);
   await audit(db, ctx, { entityType: 'job', entityId: jobId, action: 'question_removed', summary: `Removed question: ${q.question_text.slice(0, 80)}`, refs: { job_id: jobId } });
   return getJob(db, ctx, jobId);
 }
