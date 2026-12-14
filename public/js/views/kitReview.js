@@ -19,6 +19,7 @@ function kitNote(k) {
   if (k.status === 'expert_requested') return 'Waiting in the interviewers’ work queue';
   if (k.changesRequested) return `${r.reviewer}: ${r.decisionNote}`;
   if (k.status === 'approved') return r?.outcome === 'approved' ? `By ${r.reviewer}${r.decisionNote ? `: ${r.decisionNote}` : ''}. Changing the questions puts the kit back to draft.` : 'Changing the questions puts the kit back to draft.';
+  if (r?.outcome === 'withdrawn') return 'The last review request was withdrawn';
   return r?.outcome === 'approved' ? 'Changed since it was last approved' : 'Not reviewed yet';
 }
 
