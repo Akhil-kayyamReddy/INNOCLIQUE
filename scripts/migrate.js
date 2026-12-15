@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { pathToFileURL } from 'node:url';
 import pg from 'pg';
 import { config } from '../src/config.js';
 
@@ -50,6 +51,6 @@ export async function migrate({ reset = false, url = config.migrationDatabaseUrl
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   migrate({ reset: process.argv.includes('--reset') }).catch((e) => { console.error(e.message); process.exit(1); });
 }

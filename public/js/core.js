@@ -217,7 +217,7 @@ export const sourceLabel = (s) => ({ copilot_chat: 'Copilot', copilot_voice: 'Co
 export const CONSENT_LABEL = {
   recording_transcription: ['Recording & Transcription', 'I consent to session recording and live captions for this interview.'],
   data_processing_dpdp: ['Data Processing (DPDP Act 2023)', 'I consent to my interview data being processed for this hiring decision and retained per the employer\'s policy.'],
-  ai_face_anti_spoof: ['AI Face Verification & Anti-Spoofing', 'I consent to liveness verification during this interview.']
+  ai_face_anti_spoof: ['Camera motion check', 'I consent to a blink and head-turn check on this device. Only the outcome is saved. This check does not verify identity.']
 };
 
 /* ------------------------------------------------------------------ navigation */

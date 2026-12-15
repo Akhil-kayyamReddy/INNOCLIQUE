@@ -3,7 +3,7 @@
 import express from 'express';
 import { withTx } from './db.js';
 import { HttpError, forbidden, notFound } from './lib/util.js';
-import { ROLES, allow, requireAuth } from './auth.js';
+import { ROLES, allow, requireAuth, checkOtpAttempt } from './auth.js';
 import * as jobs from './services/jobs.js';
 import * as candidates from './services/candidates.js';
 import * as merge from './services/merge.js';
@@ -117,7 +117,7 @@ api.get('/me/profile', allow('candidate'), tx(async (db, ctx) => {
      WHERE subject_type = 'candidate' AND subject_id = ANY($1::uuid[]) ORDER BY consent_type, recorded_at DESC`,
     [[ctx.candidateId, ...(await merge.mergedIds(db, ctx.candidateId))]]);
   return {
-    name: c.name, email: c.email, phone: c.phone, location: c.location, resume: c.resume, otpVerified: c.otpVerified || consents.length > 0,
+    name: c.name, email: c.email, phone: c.phone, location: c.location, resume: c.resume, otpVerified: c.otpVerified,
     applications: c.applications.map((a) => ({ jobTitle: a.jobTitle, stage: a.stage })), interviews: c.interviews.map(({ hasScorecard, ...i }) => i),
     consents: consents.map((x) => ({ type: x.consent_type, granted: x.granted, policy: x.policy_version, at: x.recorded_at })), org: ctx.tenantName
   };
@@ -149,8 +149,9 @@ const ROOM = allow([...ROLES.STAFF, 'candidate']);
 api.get('/interviews/:id/room', ROOM, tx((db, ctx, req) => room.getRoom(db, ctx, req.params.id)));
 api.post('/interviews/:id/room/otp', ROOM, tx((db, ctx, req) => room.sendRoomOtp(db, ctx, req.params.id)));
 api.post('/interviews/:id/room/join', ROOM, async (req, res) => {
-  // The OTP check commits on its own so failed attempts count toward the limit.
-  if (req.ctx.kind === 'candidate' && req.body?.code) await withTx(req.ctx, (db) => room.verifyRoomOtp(db, req.ctx, req.params.id, req.body.code));
+  if (req.ctx.kind === 'candidate' && req.body?.code) {
+    await checkOtpAttempt(req.ctx, (db) => room.verifyRoomOtp(db, req.ctx, req.params.id, req.body.code));
+  }
   res.json(await withTx(req.ctx, (db) => room.joinRoom(db, req.ctx, req.params.id, { ...req.body, userAgent: req.get('user-agent') })));
 });
 api.get('/interviews/:id/room/events', ROOM, async (req, res) => {
@@ -180,6 +181,13 @@ api.post('/queue/:id/handoff', TENANT_STAFF, tx((db, ctx, req) => queue.handoffT
 /* ------------------------------------------------------------------ reports */
 api.get('/reports', STAFF, tx((db, ctx, req) => reports.listReports(db, ctx, { jobId: req.query.jobId || null })));
 api.get('/reports/:id', STAFF, tx((db, ctx, req) => reports.getReport(db, ctx, req.params.id)));
+api.get('/reports/:id/transcript.vtt', STAFF, tx(async (db, ctx, req, res) => {
+  const report = await reports.getReport(db, ctx, req.params.id);
+  const { audit } = await import('./services/events.js');
+  await audit(db, ctx, { entityType: 'report', entityId: report.id, action: 'exported',
+    summary: 'Exported interview captions', refs: { interview_id: report.id, candidate_id: report.candidateId } });
+  res.set('Cache-Control', 'no-store').attachment('interview.vtt').type('text/vtt').send(reports.toWebVtt(report.transcript));
+}));
 api.get('/reports/:id/export.txt', STAFF, tx(async (db, ctx, req, res) => {
   const r = await reports.getReport(db, ctx, req.params.id);
   const { audit } = await import('./services/events.js');

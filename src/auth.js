@@ -11,7 +11,7 @@ import { z } from 'zod';
 import { config } from './config.js';
 import { withSystem, withTx } from './db.js';
 import { HttpError, forbidden, parse, otpCode, hashOtp, safeEqual, sha256, ROLE_LABEL, notFound } from './lib/util.js';
-import { sendOtpNow } from './services/notify.js';
+import { requireOtpDelivery, sendOtpNow } from './services/notify.js';
 
 const COOKIE = 'ic_session';
 
@@ -159,9 +159,10 @@ authRouter.get('/me', async (req, res) => {
 });
 
 authRouter.post('/login/request', otpLimiter, async (req, res) => {
+  requireOtpDelivery(); // Give the same response for known and unknown addresses.
   const { email } = parse(z.object({ email: z.string().trim().email() }), req.body);
   const out = await withSystem(async (db) => {
-    const u = await db.one(`SELECT id, email FROM users WHERE email = $1 AND deleted_at IS NULL AND status <> 'suspended'`, [email]);
+    const u = await db.one(`SELECT id, email FROM users WHERE email = $1 AND deleted_at IS NULL AND status NOT IN ('suspended', 'deleted')`, [email]);
     if (!u) return {}; // Do not reveal whether an account exists.
     const code = otpCode();
     await db.query(
@@ -174,29 +175,34 @@ authRouter.post('/login/request', otpLimiter, async (req, res) => {
   res.json({ ok: true, message: 'If that email has an account, a 6-digit code is on its way.', devCode: out.devCode });
 });
 
-/** Verifies the newest pending OTP for (email, purpose). Returns true or throws. */
+/** Commit the attempt counter before turning a mismatch into an HTTP error. */
+export async function checkOtpAttempt(ctx, check) {
+  const ok = await withTx(ctx, check);
+  if (!ok) throw new HttpError(400, 'Incorrect code. Please check and try again.');
+}
+
+/** Only the latest code can be used, even after it was consumed or expired. */
 export async function verifyOtp(db, { email, purpose, code, interviewId = null }) {
   const row = await db.one(
-    `SELECT * FROM otp_verifications
-     WHERE target_email = $1 AND purpose = $2 AND verified_at IS NULL AND expires_at > NOW()
-       AND ($3::uuid IS NULL OR interview_id = $3)
+    `SELECT *, expires_at <= NOW() AS expired FROM otp_verifications
+     WHERE target_email = $1 AND purpose = $2
+       AND interview_id IS NOT DISTINCT FROM $3::uuid
      ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
     [email, purpose, interviewId]
   );
-  if (!row) throw new HttpError(400, 'That code has expired. Please request a new one.');
+  if (!row || row.verified_at || row.expired) throw new HttpError(400, 'That code has expired. Please request a new one.');
   if (row.attempts >= row.max_attempts) throw new HttpError(429, 'Too many incorrect attempts. Please request a new code.');
   const ok = safeEqual(row.code_hash, hashOtp(String(code).trim()));
   await db.query(`UPDATE otp_verifications SET attempts = attempts + 1, verified_at = CASE WHEN $2 THEN NOW() END WHERE id = $1`, [row.id, ok]);
-  if (!ok) throw new HttpError(400, 'Incorrect code. Please check and try again.');
-  return true;
+  return ok;
 }
 
 authRouter.post('/login/verify', otpLimiter, async (req, res) => {
   const { email, code } = parse(z.object({ email: z.string().trim().email(), code: z.string().regex(/^\d{6}$/, 'Enter the 6-digit code') }), req.body);
-  // Verification attempts must persist even when the code is wrong, so verify in its own transaction.
-  await withSystem((db) => verifyOtp(db, { email, purpose: 'login', code }));
+  await checkOtpAttempt({ system: true }, (db) => verifyOtp(db, { email, purpose: 'login', code }));
   await withSystem(async (db) => {
-    const u = await db.one(`SELECT id, is_platform_admin FROM users WHERE email = $1 AND deleted_at IS NULL`, [email]);
+    const u = await db.one(`SELECT id, is_platform_admin FROM users
+      WHERE email = $1 AND deleted_at IS NULL AND status NOT IN ('suspended', 'deleted') FOR UPDATE`, [email]);
     if (!u) throw new HttpError(400, 'Account not found.');
     await startStaffSession(res, db, u);
   });

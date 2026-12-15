@@ -956,6 +956,7 @@ async function reportDetail(id) {
         </div>
         <div class="btn-row">
           ${isHiring() ? `<a class="btn" href="#/candidates/${esc(r.candidateId)}">Candidate</a>` : ''}
+          ${r.transcript.length ? `<a class="btn" href="/api/reports/${esc(id)}/transcript.vtt" download>Download captions (.vtt)</a>` : ''}
           <a class="btn btn-primary" href="/api/reports/${esc(id)}/export.txt" download>Export Report (.txt)</a>
         </div>
       </div>
@@ -963,7 +964,7 @@ async function reportDetail(id) {
         <div class="metric static"><span>Overall Score</span><strong>${r.score ?? '—'} / 100</strong><small>Benchmark ${r.benchmark}</small></div>
         <div class="metric static"><span>Recommendation</span><strong>${esc(r.verdict || 'Pending')}</strong><small>${r.scorecards.length ? `${plural(r.scorecards.length, 'scorecard')}` : 'Awaiting human review'}</small></div>
         <div class="metric static"><span>Job Scoreboard</span><strong>${r.scoreboard?.rank ? `#${r.scoreboard.rank}` : '—'}</strong><small>${r.scoreboard?.weighted != null ? `Weighted ${Math.round(r.scoreboard.weighted)} · ${plural(r.scoreboard.rounds || 0, 'round')}` : 'Not ranked yet'}</small></div>
-        <div class="metric static"><span>AI Anti-Spoof Check</span><strong style="font-size:1.05rem;color:${spoof?.status === 'flagged' ? 'var(--danger)' : 'var(--ok)'}">${esc(spoof ? cap(spoof.status) : 'Not run')}</strong><small>${esc(spoof?.label || 'No signal recorded')}</small></div>
+        <div class="metric static"><span>AI Anti-Spoof Check</span>${r.motion ? `<small>Camera motion: ${esc(r.motion)} · browser observation only</small>` : ''}<strong style="font-size:1.05rem;color:${spoof?.status === 'flagged' ? 'var(--danger)' : 'var(--ok)'}">${esc(spoof ? cap(spoof.status) : 'Not run')}</strong><small>${esc(spoof?.label || 'No signal recorded')}</small></div>
       </div>
       <div class="grid-2">
         <div>

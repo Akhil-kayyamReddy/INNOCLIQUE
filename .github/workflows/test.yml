@@ -1,0 +1,32 @@
+name: Innoclique tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Start PostgreSQL with pgvector and both database roles
+        run: docker compose up -d --wait --wait-timeout 120 db
+      - name: Check database setup and repeated migration
+        run: |
+          npm run db:migrate
+          npm run db:seed
+          npm run db:migrate
+      - run: npm test
+      - name: Show database logs on failure
+        if: failure()
+        run: docker compose logs db

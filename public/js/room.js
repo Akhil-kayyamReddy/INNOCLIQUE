@@ -8,6 +8,10 @@ import {
   modeBadge, statusBadge, session, isCandidate, isHiring, CONSENT_LABEL
 } from './core.js';
 
+import { avatar } from './avatar.js';
+import { checkMotion } from './motion.js';
+import { wireCaptions } from './provider-captions.js';
+
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const local = { id: null, stream: null, failed: null, micOn: true, camOn: true };
 let S = null; // live-stage state for the room on screen
@@ -70,7 +74,7 @@ function makeRecognizer({ onFinal, onInterim }) {
     if (active) toast(`Speech recognition stopped (${e.error}). You can type instead.`, 'error');
     active = false;
   };
-  r.onend = () => { if (active) setTimeout(() => { try { r.start(); } catch { /* already started */ } }, 250); };
+  r.onend = () => { if (active) setTimeout(() => { if (!active) return; try { r.start(); } catch { /* already started */ } }, 250); };
   return {
     start() { if (active) return; active = true; try { r.start(); } catch { /* already started */ } },
     stop() { active = false; try { r.stop(); } catch { /* not started */ } },
@@ -106,19 +110,21 @@ function loadScript(src) {
 
 /** Joins the VideoSDK meeting (only when the server returned a join config). Untested without real keys. */
 async function joinVideoSdk(cfg, name) {
+  const stage = S;
   await loadScript(cfg.jsUrl);
+  if (S !== stage) return null;
   const VS = window.VideoSDK;
   if (!VS) throw new Error('Video SDK did not initialise.');
   VS.config(cfg.token);
   stopLocalMedia(); // VideoSDK captures the devices itself
-  const meeting = VS.initMeeting({ meetingId: cfg.roomId, name, micEnabled: local.micOn, webcamEnabled: local.camOn });
+  const meeting = VS.initMeeting({ meetingId: cfg.roomId, participantId: cfg.participantId, name, micEnabled: local.micOn, webcamEnabled: local.camOn });
   const toStream = (stream) => new MediaStream([stream.track]);
   meeting.localParticipant.on('stream-enabled', (stream) => {
-    if (stream.kind === 'video' && S) { S.localVideo = toStream(stream); attachVideos(document.getElementById('content')); }
+    if (stream.kind === 'video' && S === stage) { S.localVideo = toStream(stream); attachVideos(document.getElementById('content')); }
   });
   meeting.on('participant-joined', (p) => {
     p.on('stream-enabled', (stream) => {
-      if (!S) return;
+      if (S !== stage) return;
       if (stream.kind === 'video') { S.remoteVideo = toStream(stream); attachVideos(document.getElementById('content')); }
       if (stream.kind === 'audio') {
         const a = document.getElementById('remoteAudio') || Object.assign(document.body.appendChild(document.createElement('audio')), { id: 'remoteAudio', autoplay: true });
@@ -126,10 +132,24 @@ async function joinVideoSdk(cfg, name) {
         a.play?.().catch(() => {});
       }
     });
-    p.on('stream-disabled', (stream) => { if (stream.kind === 'video' && S) { S.remoteVideo = null; attachVideos(document.getElementById('content')); } });
+    p.on('stream-disabled', (stream) => { if (stream.kind === 'video' && S === stage) { S.remoteVideo = null; attachVideos(document.getElementById('content')); } });
   });
-  meeting.on('participant-left', () => { if (S) { S.remoteVideo = null; attachVideos(document.getElementById('content')); } });
-  meeting.join();
+  meeting.on('participant-left', () => { if (S === stage) { S.remoteVideo = null; attachVideos(document.getElementById('content')); } });
+  if (cfg.captions && !stage.isAi && stage.role !== 'observer') {
+    stage.stopCaptions = wireCaptions(meeting, {
+      host: stage.role === 'host', candidateId: cfg.candidateId, active: () => S === stage,
+      save: segment => post(`/interviews/${stage.id}/room/transcript`, segment),
+      warn: message => toast(message, 'error')
+    });
+  }
+  stage.meeting = meeting;
+  try {
+    await meeting.join();
+  } catch (err) {
+    stage.meeting = null;
+    try { await meeting.leave(); } catch { /* not connected */ }
+    throw err;
+  }
   return meeting;
 }
 
@@ -155,7 +175,12 @@ export function leaveRoom(nextHash = '') {
     S.es?.close();
     S.rec?.stop();
     clearInterval(S.timer);
-    if (S.meeting && !nextHash.startsWith(`#/room/${S.id}`)) { try { S.meeting.leave(); } catch { /* ignore */ } }
+    if (S.meeting) {
+      const meeting = S.meeting;
+      const stopping = S.stopCaptions?.();
+      Promise.race([stopping, new Promise(resolve => setTimeout(resolve, 2000))])
+        .then(() => meeting.leave()).catch(() => {});
+    }
     if ('speechSynthesis' in window) speechSynthesis.cancel();
     S = null;
   }
@@ -224,6 +249,7 @@ function lobby(id, data) {
             return `<label class="check-row"><input type="checkbox" data-consent="${t}"><span><b>${esc(CONSENT_LABEL[t][0])}${required ? '' : ' (optional)'}:</b> ${esc(CONSENT_LABEL[t][1])}</span></label>`;
           }).join('')}
           ${cand ? `<p class="sub" style="margin-bottom:10px">Policy ${esc(L.policyVersion)}. Your answers are recorded in an audit log. ${iv.modeCode !== 'human_video' ? 'An AI interviewer will ask the questions; a person reviews the results.' : ''}</p>` : ''}
+          <div id="motionNote" aria-live="polite"></div>
           <button type="button" class="btn btn-primary" id="joinBtn" style="width:100%;border-radius:99px;padding:11px 16px;margin-top:4px">${esc(joinLabel)}</button>
           ${!SR && iv.modeCode !== 'human_video' && cand ? '<p class="sub" style="margin-top:8px">Tip: this browser has no speech recognition — you can type your answers instead.</p>' : ''}
         </div>
@@ -275,6 +301,14 @@ function lobby(id, data) {
             if (!/^\d{6}$/.test(body.code)) throw new Error('Enter the 6-digit code from your email (use “Send code” first).');
           }
         }
+        if (body.consents?.ai_face_anti_spoof) {
+          const consent = $('[data-consent="ai_face_anti_spoof"]', root);
+          const note = $('#motionNote', root);
+          btn.textContent = 'Checking camera…';
+          body.motion = await checkMotion($('video[data-local]', root), note, consent);
+          if (!btn.isConnected || !consent.checked) return;
+          note.textContent = body.motion === 'completed' ? 'Motion check complete.' : 'Motion check needs review. You can still join.';
+        }
         btn.textContent = 'Joining…';
         await post(`/interviews/${id}/room/join`, body);
         refresh();
@@ -306,11 +340,11 @@ function stage(id, data) {
       <div class="meet-shell" id="meetShell">
         <div class="meet-top">
           <div class="btn-row">
-            <span class="meet-pill-dark"><span style="color:#EF4444">●</span> <span id="recTimer">REC · 00:00</span></span>
+            <span class="meet-pill-dark"><span id="recTimer">Elapsed · 00:00</span></span>
             <span class="meet-pill-dark">${esc(iv.jobTitle)} · ${esc(iv.mode)}</span>
             <span class="meet-pill-dark" id="presencePill">1 in room</span>
           </div>
-          <div class="btn-row">${spoofShield(data.antiSpoof)}</div>
+          <div class="btn-row">${data.motion ? '<span class="meet-shield muted">Camera motion: ' + esc(data.motion) + '</span>' : spoofShield(data.antiSpoof)}</div>
         </div>
         <div class="meet-body">
           <div class="meet-stage" id="meetStage"></div>
@@ -342,12 +376,17 @@ function stage(id, data) {
       openEvents(root);
       if (!data.media.enabled) await ensureLocalMedia(id);
       else {
-        try { S.meeting = await joinVideoSdk(data.media, data.me.name); } catch (err) { fail(err); await ensureLocalMedia(id); }
+        try { await joinVideoSdk(data.media, data.me.name); } catch (err) {
+          if (S !== st) return;
+          fail(err);
+          $('#heroStatus', root).textContent = 'VideoSDK connection failed. Reload to reconnect.';
+          return;
+        }
       }
       if (S !== st) return;
       attachVideos(root);
       paintDock(root);
-      if (!isAi && role !== 'observer') startCaptions(root);
+      if (!isAi && role !== 'observer' && !data.media.captions) startCaptions(root);
       if (isAi && role === 'candidate') startAiInterview(root);
     }
   };
@@ -395,7 +434,7 @@ function renderStage(root) {
     stageEl.innerHTML = `
       <div class="meet-hero speaking" id="hero">
         <video data-remote autoplay playsinline hidden class="hero-video"></video>
-        <div class="hero-avatar ${isAi ? 'ai-orb' : ''}" id="heroAvatar">${isAi ? 'AI' : esc(initials(partner))}</div>
+        ${iv.modeCode === 'ai_avatar' ? avatar : `<div class="hero-avatar ${isAi ? 'ai-orb' : ''}" id="heroAvatar">${isAi ? 'AI' : esc(initials(partner))}</div>`}
         <p style="margin-top:16px;font-size:.95rem;font-weight:600;color:#E2E8F0;position:relative">${esc(partner)}</p>
         <p style="font-size:.78rem;color:#94A3B8;margin-top:2px;position:relative" id="heroStatus">${isAi ? (role === 'candidate' ? 'Connecting…' : 'Observing the AI interview') : (data.media.enabled ? 'Connected' : 'Waiting for media (local dev room)')}</p>
         <span class="hero-name">${esc(partner)}${isAi ? '' : role === 'candidate' ? '' : ' · Candidate'}</span>
@@ -439,7 +478,7 @@ function renderDrawer(root) {
     const c = data.candidate;
     body.innerHTML = `<p style="font-weight:650;margin-bottom:4px">${esc(c.name)}</p><p class="sub" style="margin-bottom:10px">${esc(c.email || '')}</p><p style="font-size:.84rem;margin-bottom:12px;white-space:pre-wrap">${esc(c.resume || 'No resume summary.')}</p>${c.match != null ? `<span class="badge b-blue">AI profile match: ${c.match}%</span>` : ''}`;
   } else {
-    body.innerHTML = `${S.transcript.map((t) => `<div class="list-item" style="display:block"><b>${esc(t.name)}</b> <span class="sub" style="display:inline">${fmtMs(t.startMs)}</span><div class="sub" style="color:#334155">${esc(t.text)}</div></div>`).join('') || `<p class="sub">${S.isAi ? 'The conversation appears here.' : SR ? 'Live captions appear here as people speak (turn on CC).' : 'Speech recognition is not available in this browser, so no live captions.'}</p>`}
+    body.innerHTML = `${S.transcript.map((t) => `<div class="list-item" style="display:block"><b>${esc(t.name)}</b> <span class="sub" style="display:inline">${fmtMs(t.startMs)}</span><div class="sub" style="color:#334155">${esc(t.text)}</div></div>`).join('') || `<p class="sub">${S.isAi ? 'The conversation appears here.' : (SR || S.data.media.captions) ? 'Live captions appear here as people speak (turn on CC).' : 'Speech recognition is not available in this browser, so no live captions.'}</p>`}
       ${S.bookmarks.length ? `<div style="margin-top:12px"><b style="font-size:.78rem;color:var(--brand-dark)">★ Bookmarked Evidence (${S.bookmarks.length})</b>${S.bookmarks.map((b) => `<div class="sub bm-note">${esc(b.note)}</div>`).join('')}</div>` : ''}`;
     body.scrollTop = body.scrollHeight;
   }
@@ -470,7 +509,7 @@ function bindDock(root) {
     paintDock(root);
   });
   $('#dCC', root)?.addEventListener('click', () => {
-    if (!SR) return toast('Live captions need a browser with speech recognition (e.g. Chrome or Edge).', 'error');
+    if (!SR && !S.data.media.captions) return toast('Live captions need a browser with speech recognition (e.g. Chrome or Edge).', 'error');
     S.captionsOn = !S.captionsOn;
     if (S.captionsOn && local.micOn) S.rec?.start(); else S.rec?.stop();
     showCaption(root);
@@ -504,7 +543,7 @@ function bindDock(root) {
 
 function startTimer(root) {
   const started = S.data.interview.startedAt ? new Date(S.data.interview.startedAt).getTime() : Date.now();
-  const tick = () => { const el = $('#recTimer', root); if (el) el.textContent = `REC · ${fmtMs(Date.now() - started)}`; };
+  const tick = () => { const el = $('#recTimer', root); if (el) el.textContent = `Elapsed · ${fmtMs(Date.now() - started)}`; };
   tick();
   S.timer = setInterval(tick, 1000);
 }
@@ -537,7 +576,7 @@ function openEvents(root) {
 
 /* ------------------------------------------------------------------ captions (human calls) */
 function startCaptions(root) {
-  if (!SR || !hasAudio()) return;
+  if (!SR || (!hasAudio() && !S.meeting)) return;
   S.rec = makeRecognizer({
     onInterim: (t) => { if (t) showCaption(root, t); },
     onFinal: async (text) => {
@@ -572,8 +611,8 @@ async function startAiInterview(root) {
     if (!S) return;
     text.disabled = false;
     send.disabled = !text.value.trim();
-    setStatus(SR && local.micOn && hasAudio() ? 'Listening…' : 'Waiting for your answer');
-    if (SR && local.micOn && hasAudio()) S.rec?.start();
+    setStatus(SR && local.micOn && (hasAudio() || S.meeting) ? 'Listening…' : 'Waiting for your answer');
+    if (SR && local.micOn && (hasAudio() || S.meeting)) S.rec?.start();
     text.focus();
   };
 

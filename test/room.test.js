@@ -66,6 +66,18 @@ async function candidateFromInvite(token) {
   return { c, id };
 }
 
+test('candidate room code locks after five incorrect attempts', async () => {
+  const { c, id } = await candidateFromInvite('dev-invite-maya-chen');
+  const { devCode } = (await c.post(`/api/interviews/${id}/room/otp`)).body;
+  assert.match(devCode, /^\d{6}$/);
+  const join = (code) => c.post(`/api/interviews/${id}/room/join`, { code, consents: ALL_CONSENTS, device: DEVICE });
+  for (let i = 0; i < 5; i++) {
+    assert.equal((await join(devCode === '000000' ? '111111' : '000000')).status, 400);
+  }
+  assert.equal((await join(devCode)).status, 429);
+  assert.equal((await c.get('/api/me/profile')).body.otpVerified, false);
+});
+
 test('human interview room: OTP, consent, live events, whiteboard, scorecard and report', async () => {
   const { c: maya, id } = await candidateFromInvite('dev-invite-maya-chen');
 
@@ -90,11 +102,13 @@ test('human interview room: OTP, consent, live events, whiteboard, scorecard and
   });
   assert.equal(noConsent.status, 400);
   assert.match(noConsent.body.error, /consent/i);
+  assert.equal((await maya.get('/api/me/profile')).body.otpVerified, true, 'verification persists separately from consent');
 
   const joined = await maya.post(`/api/interviews/${id}/room/join`, { consents: ALL_CONSENTS, device: DEVICE });
   assert.equal(joined.status, 200, JSON.stringify(joined.body));
   assert.equal(joined.body.joined, true);
-  assert.equal(joined.body.antiSpoof?.simulated, true, 'anti-spoof is clearly labelled as simulated');
+  assert.equal(joined.body.antiSpoof, null, 'never manufacture an identity score');
+  assert.equal(joined.body.motion, 'unavailable');
 
   // Host joins
   const hostId = joined.body.interview.interviewerUserId;
@@ -110,7 +124,10 @@ test('human interview room: OTP, consent, live events, whiteboard, scorecard and
   await stream.ready;
   await stream.waitFor((e) => e.event === 'presence');
   const line = 'I would shard the table by tenant and use a GSI for lookups.';
-  assert.equal((await maya.post(`/api/interviews/${id}/room/transcript`, { text: line })).status, 200);
+  const caption = () => maya.post(`/api/interviews/${id}/room/transcript`, { text: line, eventId: 'sdk-1' });
+  const first = await caption();
+  assert.equal(first.status, 200);
+  assert.equal((await caption()).body.id, first.body.id);
   const t = await stream.waitFor((e) => e.event === 'transcript');
   assert.equal(t.data.text ?? t.data.segment?.text, line);
 
@@ -154,7 +171,13 @@ test('human interview room: OTP, consent, live events, whiteboard, scorecard and
   const rep = (await recruiter.get(`/api/reports/${id}`)).body;
   assert.equal(rep.scorecards.length, 1);
   assert.equal(rep.scorecards[0].score, 84);
-  assert.ok(rep.transcript.some((s) => s.text === line));
+  assert.equal(rep.transcript.filter(s => s.text === line).length, 1);
+  const vtt = await recruiter.get(`/api/reports/${id}/transcript.vtt`);
+  assert.equal(vtt.status, 200);
+  assert.match(vtt.body, /^WEBVTT/);
+  assert.ok(vtt.body.includes('Maya Chen: ' + line));
+  assert.match(vtt.headers.get('content-type'), /text\/vtt/);
+  assert.equal((await maya.get(`/api/reports/${id}/transcript.vtt`)).status, 403);
   assert.ok(rep.bookmarks.some((b) => b.note === 'Strong partitioning answer'));
   assert.deepEqual(rep.consents.map((x) => x.type).sort(), ['ai_face_anti_spoof', 'data_processing_dpdp', 'recording_transcription']);
   assert.ok(rep.consents.every((x) => x.policy === 'dpdp-2026.1' && x.granted));
@@ -176,7 +199,9 @@ test('human interview room: OTP, consent, live events, whiteboard, scorecard and
 test('AI interviewer runs the round and produces an AI report', async () => {
   const { c: rohan, id } = await candidateFromInvite('dev-invite-rohan');
   const otp = (await rohan.post(`/api/interviews/${id}/room/otp`)).body;
-  const joined = await rohan.post(`/api/interviews/${id}/room/join`, { code: otp.devCode, consents: ALL_CONSENTS, device: DEVICE });
+  const joined = await rohan.post(`/api/interviews/${id}/room/join`, { code: otp.devCode, consents: ALL_CONSENTS, device: DEVICE, motion: 'completed' });
+  assert.equal(joined.body.motion, 'completed');
+  assert.equal(joined.body.antiSpoof, null);
   assert.equal(joined.status, 200, JSON.stringify(joined.body));
   assert.notEqual(joined.body.interview.modeCode, 'human_video');
 

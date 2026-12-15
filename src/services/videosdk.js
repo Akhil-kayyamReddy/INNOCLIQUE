@@ -5,7 +5,7 @@
 import jwt from 'jsonwebtoken';
 import { config } from '../config.js';
 
-export const VIDEOSDK_JS_URL = process.env.VIDEOSDK_JS_URL || 'https://sdk.videosdk.live/js-sdk/0.1.6/videosdk.js';
+export const VIDEOSDK_JS_URL = process.env.VIDEOSDK_JS_URL || 'https://sdk.videosdk.live/js-sdk/1.3.3/videosdk.js';
 
 function token({ roles = ['rtc'], permissions = ['allow_join'], roomId, participantId, ttl = '3h' } = {}) {
   const payload = { apikey: config.videosdk.apiKey, permissions, version: 2, roles };
@@ -28,11 +28,13 @@ export async function createRoom(interviewId) {
 }
 
 /** Client join config for a participant, or { enabled: false } for local rooms. */
-export function joinConfig(roomId, { participantId, isHost }) {
+export function joinConfig(roomId, { participantId, candidateId, isHost }) {
   if (!config.videosdk.enabled || !roomId || roomId.startsWith('local-')) return { enabled: false };
   return {
     enabled: true,
     roomId,
+    participantId, candidateId,
+    captions: process.env.VIDEOSDK_TRANSCRIPTION === 'true',
     jsUrl: VIDEOSDK_JS_URL,
     token: token({ roomId, participantId, permissions: isHost ? ['allow_join', 'allow_mod'] : ['allow_join'] })
   };

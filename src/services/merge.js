@@ -236,7 +236,7 @@ export async function mergeCandidates(db, ctx, primaryId, input) {
       p.id,
       ...FILL.map(([col]) => (filled.some(([c]) => c === col) ? d[col] : p[col])),
       takeAts ? d.ats_source : p.ats_source, takeAts ? d.external_ats_ref : p.external_ats_ref,
-      d.otp_verified, JSON.stringify(d.parsed_profile_json || {})
+      d.otp_verified && d.email.toLowerCase() === p.email.toLowerCase(), JSON.stringify(d.parsed_profile_json || {})
     ]
   );
 

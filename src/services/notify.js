@@ -75,16 +75,29 @@ export async function notifyEvent(db, tenantId, trigger, { candidate = null, use
   return created;
 }
 
-/** Sends a one-time code immediately. The stored delivery body is redacted. */
+export function requireOtpDelivery(channel = 'email') {
+  if (config.isProd && providerFor(channel) === 'dev_outbox') {
+    throw new HttpError(503, 'Verification delivery is not configured.');
+  }
+}
+
+/** Sends a one-time code immediately. Never store the code in the delivery log. */
 export async function sendOtpNow(db, tenantId, { channel = 'email', to, code, entityType = null, entityId = null }) {
-  const { subject, body } = await renderTemplate(db, tenantId, 'otp', channel, { code });
+  requireOtpDelivery(channel);
+  const template = await renderTemplate(db, tenantId, 'otp', channel, { code });
+  // Fresh production databases have no demo templates. A custom template
+  // missing the code placeholder must also yield a usable message.
+  const subject = template.subject || (channel === 'email' ? 'Your Innoclique verification code' : null);
+  const body = template.body.includes(code) ? template.body
+    : `Your Innoclique verification code is ${code}. It expires in 10 minutes.`;
+  const redact = (text) => text?.replaceAll(code, '••••••') ?? null;
   const provider = providerFor(channel);
   // Staff login OTPs have no tenant; deliveries require one, so only tenant OTPs are logged.
   const d = tenantId
     ? await db.one(
       `INSERT INTO notification_deliveries (tenant_id, trigger_event, channel, provider, recipient_address, entity_type, entity_id, subject, body)
        VALUES ($1,'otp',$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
-      [tenantId, channel, provider, to, entityType, entityId, subject, body.replace(code, '••••••')]
+      [tenantId, channel, provider, to, entityType, entityId, redact(subject), redact(body)]
     )
     : null;
   try {

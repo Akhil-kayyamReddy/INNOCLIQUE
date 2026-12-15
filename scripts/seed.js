@@ -2,6 +2,7 @@
 // real schema. Two tenants are created so tenant isolation can be exercised.
 // Usage: node scripts/seed.js   (wipes existing data first; refuses in production)
 import crypto from 'node:crypto';
+import { pathToFileURL } from 'node:url';
 import pg from 'pg';
 import { config } from '../src/config.js';
 import { zonedToUtc, todayIn, encrypt, sha256 } from '../src/lib/util.js';
@@ -443,6 +444,6 @@ export async function seed({ url = config.migrationDatabaseUrl, log = console.lo
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   seed().catch((e) => { console.error(e); process.exit(1); });
 }

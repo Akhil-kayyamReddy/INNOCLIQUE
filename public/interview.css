@@ -1,0 +1,10 @@
+.interviewer { width:clamp(145px,32vh,290px); max-width:62%; filter:drop-shadow(0 12px 26px #0b112e60); }
+.interviewer :is(.portrait-head,.eyes,.voice-mouth) { transform-box:fill-box; transform-origin:center; }
+.interviewer .eyes { animation:blink-eyes 4.2s infinite; }
+.interviewer.talking .voice-mouth { animation:voice-shape .39s infinite alternate; }
+.interviewer.talking .portrait-head { animation:gentle-nod 1.6s infinite alternate ease-in-out; }
+@keyframes blink-eyes { 0%,94%,100% {transform:scaleY(1)} 97% {transform:scaleY(.08)} }
+@keyframes voice-shape { 0%,100% {transform:scale(.92,.5)} 42% {transform:scale(.7,1.9)} 72% {transform:scale(1,1.15)} }
+@keyframes gentle-nod { from {transform:rotate(-2deg)} to {transform:translateY(3px) rotate(1deg)} }
+#motionNote:not(:empty) { padding:12px; margin:8px 0; background:#eff6ff; border-radius:10px; font-weight:600; color:#18478c; }
+@media (prefers-reduced-motion: reduce) { .interviewer * {animation:none!important} }

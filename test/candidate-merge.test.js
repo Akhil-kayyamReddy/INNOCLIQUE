@@ -37,6 +37,8 @@ test('merging the same job keeps the stronger application and fills blanks', asy
   const jordan = await signIn('Jordan Lee');
   const keep = seedId('cand-5');
   const dup = seedId('cand-7');
+  await db().withTx({ tenantId: seedId('org-1') }, (t) =>
+    t.query('UPDATE candidates SET otp_verified = TRUE WHERE id = $1', [dup]));
   assert.equal((await jordan.post(`/api/candidates/${keep}/merge`, { duplicateId: keep })).status, 400);
 
   const r = await jordan.post(`/api/candidates/${keep}/merge`, { duplicateId: dup });
@@ -46,6 +48,7 @@ test('merging the same job keeps the stronger application and fills blanks', asy
   assert.deepEqual(r.body.filled, ['phone']);
 
   const c = (await jordan.get(`/api/candidates/${keep}`)).body;
+  assert.equal(c.otpVerified, false, 'verification belongs to the original email address');
   assert.deepEqual(c.applications.map((a) => [a.jobTitle, a.stage]), [['Product Designer', 'Shortlisted']]);
   assert.equal(c.phone, '+91 98***-12345');
   assert.deepEqual(c.mergedProfiles.map((m) => [m.email, m.mergedBy]), [['priya.nair+jobs@example.in', 'Jordan Lee']]);

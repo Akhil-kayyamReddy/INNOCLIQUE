@@ -1,6 +1,7 @@
 // HTTP server: security headers, sessions, API routes, the candidate invite
 // redirect, static frontend and a single error handler.
 import crypto from 'node:crypto';
+import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import express from 'express';
 import helmet from 'helmet';
@@ -23,7 +24,7 @@ export function createApp() {
     contentSecurityPolicy: {
       useDefaults: true,
       directives: {
-        'script-src': ["'self'", 'https://sdk.videosdk.live'],
+        'script-src': ["'self'", "'wasm-unsafe-eval'", 'https://sdk.videosdk.live'],
         'style-src': ["'self'", "'unsafe-inline'"],
         'img-src': ["'self'", 'data:', 'blob:'],
         'media-src': ["'self'", 'blob:', 'mediastream:'],
@@ -74,6 +75,7 @@ export function createApp() {
     }
   });
 
+  app.use('/vision', express.static(path.join(config.root, 'node_modules', '@mediapipe', 'tasks-vision'), { index: false }));
   app.use(express.static(path.join(config.root, 'public'), { index: 'index.html', maxAge: config.isProd ? '1h' : 0 }));
   app.get('/', (_req, res) => res.sendFile(path.join(config.root, 'public', 'index.html')));
 
@@ -120,7 +122,7 @@ function errorHandler(err, req, res, _next) {
   res.status(status).json(body);
 }
 
-if (process.argv[1] && import.meta.url === new URL(`file://${path.resolve(process.argv[1])}`).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const app = createApp();
   const server = app.listen(config.port, () => {
     console.log(`Innoclique running at ${config.baseUrl}`);
