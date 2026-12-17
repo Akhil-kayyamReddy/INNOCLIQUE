@@ -3,6 +3,7 @@
 import {
   api, post, esc, $, $$, toast, fail, closeModal, session, initials, ROLE_NAV, homeRoute, role, isTenantStaff, ApiError
 } from './js/core.js';
+import { showExpertSignup } from './js/expert-signup.js';
 import * as hiring from './js/views/hiring.js';
 import * as admin from './js/views/admin.js';
 import { questionBank } from './js/views/bank.js';
@@ -32,8 +33,8 @@ const ROUTES = {
   alerts: [admin.alerts, STAFF],
   history: [admin.history, H],
   'question-bank': [questionBank, [...H, 'platform_admin']],
-  availability: [admin.availability, STAFF],
-  expert: [admin.expert, ['external_expert']],
+  availability: [admin.availability, [...STAFF, 'expert_applicant']],
+  expert: [admin.expert, ['external_expert','expert_applicant']],
   earnings: [admin.earnings, ['external_expert']],
   profile: [admin.profile, ['candidate']],
   'platform/orgs': [admin.platformOrgs, ['platform_admin']],
@@ -89,6 +90,9 @@ function showLogin(note = '') {
   $('#appShell').hidden = true;
   const wrap = $('#authScreen');
   wrap.hidden = false;
+  if (session.features.expertSignup && parseHash().head === 'apply-expert') {
+    return showExpertSignup(wrap,afterSignIn);
+  }
   const dev = session.dev;
   const groups = {};
   for (const u of dev?.users || []) (groups[u.tenant_name || 'Innoclique Platform'] ||= []).push(u);
@@ -105,6 +109,7 @@ function showLogin(note = '') {
           <div class="field" id="codeField" hidden><label for="loginCode">6-digit code</label><input id="loginCode" name="code" class="input" inputmode="numeric" maxlength="6" autocomplete="one-time-code"><span class="sub" id="codeNote"></span></div>
           <button type="submit" class="btn btn-primary" style="width:100%" id="loginBtn">Email me a code</button>
         </form>
+        ${session.features.expertSignup ? '<p style="margin-top:16px"><a href="#/apply-expert">Apply to become an interview expert</a></p>' : ''}
         <p class="sub" style="margin-top:14px">Candidates: open the link in your interview invitation email to join your interview.</p>
       </div>
       ${dev ? `<div class="auth-card dev-card">
@@ -173,6 +178,7 @@ function renderSidebar(activeHead, activeHash) {
     return h === activeHead || (activeHash === href);
   };
   const switcher = () => {
+    if (me.role === 'expert_applicant') return '<div class="role-box"><label>Workspace</label><div class="ws-name">My expert application</div></div>';
     if (session.dev) {
       // Prototype "Preview Role": one entry per role, each signing in as that role's demo user.
       const opts = PREVIEW_ROLES.map(([r, label]) => ({ r, label, target: previewTarget(r) })).filter((o) => o.target);

@@ -95,6 +95,7 @@ export const ROLE_LABEL = {
   org_admin: 'Organization Admin',
   recruiter: 'Recruiter',
   internal_interviewer: 'Internal Interviewer',
+  expert_applicant: 'Expert applicant',
   external_expert: 'External Expert',
   ai_operator: 'AI Operator',
   platform_admin: 'Platform Superadmin',

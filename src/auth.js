@@ -33,6 +33,16 @@ function issue(res, payload) {
   return token;
 }
 
+async function loadApplicant(userId) {
+  return withSystem(async db => {
+    const u = await db.one(`SELECT u.id, u.full_name, u.email FROM users u JOIN expert_profiles p ON p.user_id=u.id
+      WHERE u.id=$1 AND u.status='active' AND u.deleted_at IS NULL AND p.self_registered_at IS NOT NULL`, [userId]);
+    if (!u) return null;
+    return { kind:'applicant', userId:u.id, name:u.full_name, email:u.email, role:'expert_applicant',
+      tenantId:null, tenantName:null, isSuperadmin:false };
+  });
+}
+
 async function loadStaff(userId, tenantId, platform) {
   return withSystem(async (db) => {
     const u = await db.one(`SELECT id, full_name, email, status, is_platform_admin FROM users WHERE id = $1 AND deleted_at IS NULL`, [userId]);
@@ -68,7 +78,7 @@ export async function sessionMiddleware(req, _res, next) {
   if (!token) return next();
   try {
     const p = jwt.verify(token, config.jwtSecret);
-    const ctx = p.k === 'candidate' ? await loadCandidate(p.cid, p.tid) : await loadStaff(p.sub, p.tid, p.pa);
+    const ctx = p.k === 'applicant' ? await loadApplicant(p.sub) : p.k === 'candidate' ? await loadCandidate(p.cid, p.tid) : await loadStaff(p.sub, p.tid, p.pa);
     if (ctx) {
       ctx.roleLabel = ROLE_LABEL[ctx.role];
       ctx.requestId = req.requestId;
@@ -107,7 +117,12 @@ async function startStaffSession(res, db, user, preferredTenant) {
   await db.query(`UPDATE organization_memberships SET status='active', accepted_at=NOW() WHERE user_id=$1 AND status='invited'`, [user.id]);
   await db.query(`UPDATE users SET status='active', last_login_at=NOW() WHERE id=$1`, [user.id]);
   const m = ms.find((x) => x.tenant_id === preferredTenant) || ms[0];
-  if (!m && !user.is_platform_admin) throw forbidden('Your account has no active organization membership.');
+  if (!m && !user.is_platform_admin) {
+    if (await db.val('SELECT self_registered_at FROM expert_profiles WHERE user_id=$1',[user.id])) {
+      return issue(res, { k:'applicant', sub:user.id });
+    }
+    throw forbidden('Your account has no active organization membership.');
+  }
   if (!m) return issue(res, { k: 'staff', sub: user.id, pa: true });
   return issue(res, { k: 'staff', sub: user.id, tid: m.tenant_id });
 }
@@ -122,11 +137,11 @@ authRouter.get('/me', async (req, res) => {
   const ctx = req.ctx;
   const features = {
     ai: config.ai.enabled, videosdk: config.videosdk.enabled, email: config.email.enabled, sms: config.twilio.enabled,
-    localSpeech: hasLocalSpeech(req),
+    localSpeech: hasLocalSpeech(req), expertSignup: config.expertSignup,
     storage: config.storage.driver, devLogin: config.devLogin, devShowOtp: config.devShowOtp
   };
   let dev = null;
-  if (config.devLogin) {
+  if (config.devLogin && ctx?.kind !== 'applicant') {
     dev = await withSystem(async (db) => ({
       users: await db.many(
         `SELECT u.id, u.full_name AS name, u.email, COALESCE(m.role, 'platform_admin') AS role, m.tenant_id, o.name AS tenant_name
@@ -158,6 +173,46 @@ authRouter.get('/me', async (req, res) => {
     memberships: memberships.map((m) => ({ tenantId: m.tenant_id, tenantName: m.tenant_name, role: m.role, roleLabel: ROLE_LABEL[m.role] })),
     isPlatformAdmin, features, dev
   });
+});
+
+// A separate OTP purpose keeps a signup code from authorizing a staff session.
+const signupEmail = z.string().trim().email().max(254).toLowerCase();
+const signupEnabled = (_req, _res, next) => config.expertSignup ? next() : next(notFound('Route'));
+authRouter.post('/expert/request', signupEnabled, otpLimiter, async (req, res) => {
+  const { email } = parse(z.object({ email:signupEmail }).strict(), req.body);
+  requireOtpDelivery();
+  const out = await withSystem(async db => {
+    await db.query('SELECT pg_advisory_xact_lock(hashtext($1))',['expert-signup:'+email]);
+    const count = await db.val(`SELECT count(*) FROM otp_verifications WHERE target_email=$1
+      AND purpose='expert_signup' AND created_at > NOW()-interval '15 minutes'`,[email]);
+    if (count >= 5) throw new HttpError(429,'Please wait 15 minutes before requesting another code.');
+    const code = otpCode();
+    await db.query(`INSERT INTO otp_verifications (target_email,purpose,code_hash,expires_at)
+      VALUES ($1,'expert_signup',$2,NOW()+interval '10 minutes')`,[email,hashOtp(code)]);
+    return sendOtpNow(db,null,{channel:'email',to:email,code});
+  });
+  res.json({ok:true, message:'Enter the 6-digit code we sent. It expires in 10 minutes.', devCode:out.devCode});
+});
+
+authRouter.post('/expert/verify', signupEnabled, otpLimiter, async (req,res) => {
+  const { email, name, code } = parse(z.object({
+    email:signupEmail, name:z.string().trim().min(2).max(100), code:z.string().regex(/^\d{6}$/)
+  }).strict(),req.body);
+  const result = await withSystem(async db => {
+    await db.query('SELECT pg_advisory_xact_lock(hashtext($1))',['expert-signup:'+email]);
+    if (!await verifyOtp(db,{ email, code, purpose:'expert_signup' })) return {invalid:true};
+    const user = await db.one(`INSERT INTO users (email,full_name,last_login_at) VALUES ($1,$2,NOW())
+      ON CONFLICT (email) DO NOTHING RETURNING id`,[email,name]);
+    if (!user) return {exists:true};
+    await db.query(`INSERT INTO expert_profiles (user_id,approval_status,self_registered_at)
+      VALUES ($1,'draft',NOW())`,[user.id]);
+    return user;
+  });
+  // Errors here preserve failed attempt counts and consume even a duplicate signup's code.
+  if (result.invalid) throw new HttpError(400,'Incorrect code. Please check and try again.');
+  if (result.exists) throw new HttpError(409,'This email already has an account. Sign in with a new login code.');
+  issue(res,{ k:'applicant',sub:result.id });
+  res.status(201).json({ok:true});
 });
 
 authRouter.post('/login/request', otpLimiter, async (req, res) => {

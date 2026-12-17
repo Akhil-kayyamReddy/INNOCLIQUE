@@ -6,6 +6,7 @@ import { config } from '../config.js';
 import { parse, forbidden, notFound, conflict, badRequest, slugify, cap, ROLE_LABEL } from '../lib/util.js';
 import { audit } from './events.js';
 import { renderTemplate, queueDelivery } from './notify.js';
+import { getObject } from './storage.js';
 import { overview } from './reports.js';
 
 const platformOnly = (ctx) => { if (ctx.role !== 'platform_admin') throw forbidden('Platform superadmins only.'); };
@@ -181,16 +182,50 @@ export async function listExperts(db, ctx) {
   return rows.map((r) => ({ id: r.id, name: r.full_name, email: r.email, headline: r.headline, years: r.years_experience, skills: r.primary_skills, step: r.onboarding_step, hasIntroduction: r.has_intro, approval: r.approval_status, kyc: r.kyc || [] }));
 }
 
+export async function downloadKyc(db,ctx,id,docId) {
+  platformOnly(ctx);
+  const doc = await db.one('SELECT * FROM expert_kyc_documents WHERE expert_id=$1 AND id=$2',[id,docId]);
+  if (!doc || !doc.s3_key.startsWith('experts/'+id+'/kyc/')) throw notFound('Document');
+  const body = await getObject(doc.s3_bucket,doc.s3_key);
+  await db.query('INSERT INTO expert_kyc_access (document_id,reviewer_id) VALUES ($1,$2)',[doc.id,ctx.userId]);
+  const ext = doc.s3_key.split('.').pop();
+  return {body, mime:'application/octet-stream', fileName:'expert-'+doc.doc_type+'.'+ext};
+}
+
+export async function reviewKyc(db,ctx,id,docId,input) {
+  platformOnly(ctx);
+  const {decision} = parse(z.object({decision:z.enum(['verified','rejected'])}),input);
+  const p = await db.one('SELECT * FROM expert_profiles WHERE id=$1 FOR UPDATE',[id]);
+  if (!p) throw notFound('Expert');
+  if (!['draft','in_review'].includes(p.approval_status)) throw conflict('This application is closed.');
+  if (!await db.val('SELECT 1 FROM expert_kyc_access WHERE document_id=$1 AND reviewer_id=$2',[docId,ctx.userId]))
+    throw conflict('Download and review the document first.');
+  const doc = await db.one(`UPDATE expert_kyc_documents SET verification_status=$3, reviewed_by=$4, reviewed_at=NOW()
+    WHERE expert_id=$1 AND id=$2 AND verification_status='pending' RETURNING id`,[id,docId,decision,ctx.userId]);
+  if (!doc) throw conflict('This document is no longer pending review.');
+  if (decision === 'rejected') {
+    await db.query("UPDATE expert_profiles SET onboarding_step=2,approval_status='draft' WHERE id=$1",[id]);
+  }
+  return {ok:true};
+}
+
 export async function reviewExpert(db, ctx, id, input) {
   platformOnly(ctx);
   const { decision } = parse(z.object({ decision: z.enum(['approved', 'rejected', 'suspended']) }), input);
-  const p = await db.one('SELECT onboarding_step, intro_key, intro_expires_at, verification_interview_id FROM expert_profiles WHERE id = $1 FOR UPDATE', [id]);
+  const p = await db.one('SELECT onboarding_step, intro_key, intro_expires_at, verification_interview_id, user_id, self_registered_at FROM expert_profiles WHERE id = $1 FOR UPDATE', [id]);
   if (!p) throw notFound('Expert');
   if (decision === 'approved' && p.onboarding_step < 5) throw conflict('The expert has not finished onboarding yet.');
   if (decision === 'approved' && !p.verification_interview_id && (!p.intro_key || new Date(p.intro_expires_at) <= new Date())) throw conflict('A current verification recording is required.');
-  await db.query('UPDATE expert_profiles SET approval_status = $2 WHERE id = $1', [id, decision]);
   if (decision === 'approved') {
-    await db.query(`UPDATE expert_kyc_documents SET verification_status = 'verified', reviewed_by = $2, reviewed_at = NOW() WHERE expert_id = $1 AND verification_status = 'pending'`, [id, ctx.userId]);
+    const docs = await db.many('SELECT verification_status FROM expert_kyc_documents WHERE expert_id=$1',[id]);
+    if (!docs.some(d => d.verification_status === 'verified') || docs.some(d => d.verification_status === 'pending'))
+      throw conflict('Review all pending documents and verify at least one before approving the expert.');
+    if (!await db.val('SELECT 1 FROM availability_windows WHERE user_id=$1 AND is_active',[p.user_id]))
+      throw conflict('The expert needs an active availability window.');
+  } else if (p.self_registered_at) {
+    await db.query(`UPDATE organization_memberships SET status='suspended'
+      WHERE user_id=$1 AND role='external_expert' AND status IN ('active','invited')`,[p.user_id]);
   }
+  await db.query('UPDATE expert_profiles SET approval_status = $2 WHERE id = $1', [id, decision]);
   return { ok: true };
 }

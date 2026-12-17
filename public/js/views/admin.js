@@ -363,12 +363,13 @@ export async function history({ query }) {
 /* ================================================================== availability */
 export async function availability({ query }) {
   const a = await api('/availability');
+  const applicant = session.me.role === 'expert_applicant';
   const calMsg = query.get('calendar') === 'connected' ? 'Google Calendar connected.' : query.get('calendar_error') ? `Calendar connection failed: ${query.get('calendar_error')}` : '';
   return {
     crumb: 'Availability',
     html: `
       <div class="page-head">
-        <div><h1>Weekly Availability</h1><p>Manage interview slots and calendar sync (${esc(a.windows[0]?.tz || tzLabel())}).</p></div>
+        <div><h1>Weekly Availability</h1><p>${applicant ? 'Set your regular interview times' : 'Manage interview slots and calendar sync'} (${esc(a.windows[0]?.tz || tzLabel())}).</p></div>
         <button type="button" class="btn btn-primary" id="addSlot">+ Add Window</button>
       </div>
       ${calMsg ? `<div class="card notice">${esc(calMsg)}</div>` : ''}
@@ -378,12 +379,12 @@ export async function availability({ query }) {
           ${a.windows.map((w) => `<div class="list-item"><div><b>${esc(w.day)}</b><span class="sub">${esc(w.start)} – ${esc(w.end)} ${esc(w.tz)}</span></div><button type="button" class="btn btn-sm btn-danger" data-rem="${esc(w.id)}">Remove</button></div>`).join('') || '<p class="sub">No availability windows set.</p>'}
         </div>
         <div class="card">
-          <div class="card-head"><h2>Calendar Sync</h2>${a.calendar.connected ? '<span class="badge b-green">Connected</span>' : '<span class="badge b-gray">Disconnected</span>'}</div>
+          ${applicant ? '<h2>Application availability</h2><p class="sub" style="margin:12px 0">Add a weekly window, then return to your application to complete the availability step.</p><a class="btn" href="#/expert">Return to application</a>' : `<div class="card-head"><h2>Calendar Sync</h2>${a.calendar.connected ? '<span class="badge b-green">Connected</span>' : '<span class="badge b-gray">Disconnected</span>'}</div>
           ${a.calendar.connected
             ? `<p class="sub" style="margin-bottom:12px">Syncs busy times via ${esc(a.calendar.provider)} Calendar${a.calendar.account ? ` (${esc(a.calendar.account)})` : ''}, so nobody books you over another meeting.</p><button type="button" class="btn" id="disconnectCal">Disconnect Calendar</button>`
             : a.calendarAvailable
               ? '<p class="sub" style="margin-bottom:12px">Connect Google Calendar so busy times are checked when interviews are scheduled (read-only free/busy access).</p><a class="btn btn-primary" href="/api/calendar/google/start">Connect Google Calendar</a>'
-              : '<p class="sub">Calendar sync is not configured on this server (it needs GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET). Your weekly windows still apply.</p>'}
+              : '<p class="sub">Calendar sync is not configured on this server (it needs GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET). Your weekly windows still apply.</p>'}` }
         </div>
       </div>`,
     mount(root) {
@@ -409,8 +410,10 @@ export async function availability({ query }) {
 export async function expert() {
   let release;
   const o = await api('/expert/onboarding');
+  const closed = ['Rejected','Suspended'].includes(o.approval);
   const cur = o.step; // number of completed steps; index of the next step
   const form = () => {
+    if (closed) return '';
     if (cur === 1) return `<form id="stepForm">
         <div class="field"><label>Professional headline</label><input name="headline" class="input" required minlength="3" value="${esc(o.profile.headline || '')}" placeholder="e.g. Staff Engineer · Distributed Systems"></div>
         <div class="field-row">
@@ -437,7 +440,7 @@ export async function expert() {
   // The final step uses the recording panel.
   const action = (i) => {
     if (i < cur) return '<span class="badge b-green">Done</span>';
-    if (i > cur) return '<span class="badge b-gray">Pending</span>';
+    if (closed || i > cur) return '<span class="badge b-gray">Pending</span>';
     if (cur === 3) return `<button type="button" class="btn btn-sm btn-primary" id="stepBtn" ${o.availabilityWindows ? '' : 'disabled'}>Complete Step</button>`;
     if (cur === 4) return '<span class="badge b-blue">Introduction required</span>';
     return '<span class="badge b-blue">Current</span>';
@@ -446,7 +449,11 @@ export async function expert() {
     crumb: 'Onboarding & KYC',
     unmount() { release?.(); },
     html: `
+      ${session.features.devLogin ? '<div class="card notice">Local preview. Use fictional details and test documents only.</div>' : ''}
       <div class="page-head"><div><h1>External Expert Onboarding & KYC</h1><p>Complete your profile, KYC, weekly availability, and recorded verification to join the panel.</p></div>${statusBadge(o.approval)}</div>
+      ${closed ? '<div class="card notice">This application is closed. Contact the platform team for assistance.</div>' :
+        cur === 2 && o.kyc.some(k => k.status === 'Rejected') ? '<div class="card notice">Your document was rejected. Upload a replacement to continue.</div>' :
+        cur === 5 ? '<div class="card notice">' + (o.approval === 'Approved' ? 'Your application is approved. Sign in after an organization invites you to access assignments.' : 'Your application is under review. Sign in again to check its status.') + '</div>' : ''}
       <div class="card">
         <div class="card-head"><h2>Progress: ${Math.min(cur, o.steps.length)} of ${o.steps.length} complete</h2></div>
         ${o.steps.map((s, i) => `<div class="list-item" style="display:block">
@@ -459,7 +466,7 @@ export async function expert() {
       </div>
       ${o.kyc.length ? `<div class="card"><div class="card-head"><h2>KYC Documents</h2></div>${o.kyc.map((k) => `<div class="list-item"><div><b>${esc(k.type.replace('_', ' ').toUpperCase())}</b><span class="sub">${esc(fmtDateTime(k.at))}</span></div>${statusBadge(k.status)}</div>`).join('')}</div>` : ''}`,
     mount(root) {
-      if (cur === 4) release = mountIntroduction(root);
+      if (cur === 4 && !closed) release = mountIntroduction(root);
       const submit = async (body) => { await post('/expert/onboarding/step', body); toast('Step completed'); refresh(); };
       const f = $('#stepForm', root);
       if (f) bindForm(f, async (d) => {
@@ -671,22 +678,35 @@ export async function platformExperts() {
   return {
     crumb: 'Expert Review',
     html: `
-      <div class="page-head"><div><h1>External Expert Review</h1><p>Approve experts after KYC and the recorded verification interview. Approval verifies pending KYC documents.</p></div></div>
+      <div class="page-head"><div><h1>External Expert Review</h1><p>Approve experts after KYC and the recorded verification interview. Download each submitted document and record its review decision before approval.</p></div></div>
       <div class="card"><div class="table-wrap"><table>
         <thead><tr><th>Expert</th><th>Skills</th><th>Onboarding</th><th>KYC</th><th>Status</th><th></th></tr></thead>
         <tbody>${list.map((x) => `<tr>
           <td><b>${esc(x.name)}</b><span class="sub">${esc(x.email)}${x.headline ? ` · ${esc(x.headline)}` : ''}${x.years ? ` · ${x.years} yrs` : ''}</span></td>
           <td>${(x.skills || []).map((s) => `<span class="badge b-gray" style="margin:0 3px 3px 0">${esc(s)}</span>`).join('')}</td>
           <td>Step ${x.step} of 5${x.hasIntroduction ? `<details><summary>Review introduction</summary><video style="max-width:280px" controls playsinline preload="none" src="/api/platform/experts/${esc(x.id)}/introduction"></video></details>` : ''}</td>
-          <td>${x.kyc.map((k) => `<span class="sub">${esc(k.type)}: ${esc(k.status)}</span>`).join('') || '<span class="sub">None</span>'}</td>
-          <td>${statusBadge(x.approval.replace('_', ' '))}</td>
+          <td>${x.kyc.map((k) => `<div class="sub">${esc(k.type)} · ${esc(k.status)}</div>
+            ${k.status === 'pending' ? `<a class="btn btn-sm" download href="/api/platform/experts/${esc(x.id)}/documents/${esc(k.id)}">Download</a>
+            <div class="btn-row"><button class="btn btn-sm" data-document="${esc(k.id)}" data-expert="${esc(x.id)}" data-result="verified">Verify</button>
+            <button class="btn btn-sm" data-document="${esc(k.id)}" data-expert="${esc(x.id)}" data-result="rejected">Request replacement</button></div>` : ''}`).join('') || '<span class="sub">None</span>'}</td>
+          <td>${statusBadge(x.approval[0].toUpperCase()+x.approval.slice(1).replace('_', ' '))}</td>
           <td><div class="btn-row">
-            <button type="button" class="btn btn-sm btn-primary" data-review="${esc(x.id)}" data-decision="approved" ${x.step < 5 ? 'disabled title="Onboarding not finished"' : ''}>Approve</button>
+            <button type="button" class="btn btn-sm btn-primary" data-review="${esc(x.id)}" data-decision="approved" ${x.step < 5 || x.kyc.some(k=>k.status==='pending') || !x.kyc.some(k=>k.status==='verified') || x.approval==='approved' ? 'disabled title="Complete onboarding and document review first"' : ''}>Approve</button>
             <button type="button" class="btn btn-sm btn-danger" data-review="${esc(x.id)}" data-decision="rejected">Reject</button>
           </div></td></tr>`).join('') || '<tr><td colspan="6">No experts yet.</td></tr>'}</tbody>
       </table></div></div>`,
     mount(root) {
+      $$('[data-document]', root).forEach(b => b.addEventListener('click', () => busy(b, async () => {
+        const verify = b.dataset.result === 'verified';
+        const name = b.closest('tr').querySelector('b').textContent;
+        if (!await confirmModal(verify ? 'Verify document' : 'Request replacement',
+          verify ? 'Confirm that you inspected the submitted document for ' + name + ' and accept it.' :
+            'Return the application to ' + name + ' for a replacement document.', {danger:!verify})) return;
+        await post('/platform/experts/'+b.dataset.expert+'/documents/'+b.dataset.document,{decision:b.dataset.result});
+        refresh();
+      })));
       $$('[data-review]', root).forEach((b) => b.addEventListener('click', () => busy(b, async () => {
+        if (!await confirmModal('Review application', 'Mark ' + b.closest('tr').querySelector('b').textContent + ' as ' + b.dataset.decision + '?', {danger:b.dataset.decision==='rejected'})) return;
         await post(`/platform/experts/${b.dataset.review}/review`, { decision: b.dataset.decision });
         toast(`Expert ${b.dataset.decision}`);
         refresh();

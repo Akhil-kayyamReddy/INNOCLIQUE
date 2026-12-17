@@ -17,6 +17,9 @@ The supplied schema is `db/migrations/001_initial_schema.sql`, kept byte-for-byt
 as supplied. Later changes live in numbered migrations
 (see [Database](#database)).
 
+For public expert applications, apply migration 016 and open `/#/apply-expert` while signed out.
+See [Expert registration and review](docs/expert-registration.md) for the local walkthrough, access rules and production settings.
+
 ---
 
 ## Quick start

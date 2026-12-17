@@ -31,6 +31,7 @@ export const config = {
   sessionHours: Number(env.SESSION_HOURS || 12),
 
   // Development conveniences — forced off in production.
+  expertSignup: bool(env.EXPERT_SIGNUP, !isProd),
   devLogin: !isProd && bool(env.DEV_LOGIN, true),
   devShowOtp: !isProd && bool(env.DEV_SHOW_OTP, true),
   workerInline: bool(env.WORKER_INLINE, !isProd),

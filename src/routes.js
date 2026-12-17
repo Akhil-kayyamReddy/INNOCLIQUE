@@ -55,6 +55,18 @@ const TENANT_STAFF = allow(ROLES.STAFF); // tenant members only (platform admins
 
 api.use(requireAuth);
 
+// Public applicants have only this small set of self-service routes.
+const AVAILABILITY = allow(ROLES.STAFF, 'expert_applicant');
+const ONBOARDING = allow('external_expert', 'expert_applicant');
+api.get('/availability', AVAILABILITY, tx((db, ctx, req) => experts.getAvailability(db, ctx, req.query.userId || null)));
+api.post('/availability', AVAILABILITY, tx((db, ctx, req) => experts.addWindow(db, ctx, req.body)));
+api.delete('/availability/:id', AVAILABILITY, tx((db, ctx, req) => experts.removeWindow(db, ctx, req.params.id)));
+api.post('/expert/introduction', ONBOARDING, express.raw({type:'video/webm',limit:'15mb'}),
+  tx((db,ctx,req) => experts.submitIntroduction(db,ctx,req.body,req.get('X-Recording-Consent'))));
+api.get('/expert/onboarding', ONBOARDING, tx((db, ctx) => experts.getOnboarding(db, ctx)));
+api.post('/expert/onboarding/step', ONBOARDING, tx((db, ctx, req) => experts.completeStep(db, ctx, req.body)));
+api.use((req, _res, next) => req.ctx.kind === 'applicant' ? next(forbidden()) : next());
+
 // The local preview can use Windows speech services without a provider account.
 api.post('/speech/:mode', allow('candidate', 'ai_operator'),
   (req, res, next) => hasLocalSpeech(req) ? next() : next(notFound('Route')),
@@ -234,9 +246,6 @@ api.get('/media/:id', STAFF, tx(async (db, ctx, req, res) => {
 }));
 
 /* ------------------------------------------------------------------ availability & calendar */
-api.get('/availability', TENANT_STAFF, tx((db, ctx, req) => experts.getAvailability(db, ctx, req.query.userId || null)));
-api.post('/availability', TENANT_STAFF, tx((db, ctx, req) => experts.addWindow(db, ctx, req.body)));
-api.delete('/availability/:id', TENANT_STAFF, tx((db, ctx, req) => experts.removeWindow(db, ctx, req.params.id)));
 api.get('/calendar/google/start', TENANT_STAFF, (req, res) => res.redirect(experts.googleAuthUrl(req.ctx)));
 api.get('/calendar/google/callback', TENANT_STAFF, async (req, res) => {
   try {
@@ -277,15 +286,17 @@ api.get('/history.csv', HIRING, tx(async (db, ctx, req, res) => {
 }));
 
 /* ------------------------------------------------------------------ external experts */
-api.post('/expert/introduction', allow('external_expert'), express.raw({type:'video/webm',limit:'15mb'}),
-  tx((db,ctx,req) => experts.submitIntroduction(db,ctx,req.body,req.get('X-Recording-Consent'))));
+api.get('/platform/experts/:id/documents/:docId', PLATFORM, async (req,res) => {
+  const file = await withTx(req.ctx, db => platform.downloadKyc(db,req.ctx,req.params.id,req.params.docId));
+  sendFile(res,file);
+});
+api.post('/platform/experts/:id/documents/:docId', PLATFORM,
+  tx((db,ctx,req) => platform.reviewKyc(db,ctx,req.params.id,req.params.docId,req.body)));
 api.get('/platform/experts/:id/introduction', PLATFORM, tx(async (db,ctx,req,res) => {
   const row = await db.one('SELECT intro_bucket, intro_key FROM expert_profiles WHERE id=$1 AND intro_key IS NOT NULL AND intro_expires_at>NOW()',[req.params.id]);
   if (!row) throw notFound('Introduction');
   res.type('video/webm').set('Cache-Control','private, no-store').send(await getObject(row.intro_bucket,row.intro_key));
 }));
-api.get('/expert/onboarding', allow('external_expert'), tx((db, ctx) => experts.getOnboarding(db, ctx)));
-api.post('/expert/onboarding/step', allow('external_expert'), tx((db, ctx, req) => experts.completeStep(db, ctx, req.body)));
 api.get('/expert/earnings', allow('external_expert'), tx((db, ctx) => experts.earnings(db, ctx)));
 api.get('/expert/earnings/:invoice/invoice.txt', allow('external_expert'), tx(async (db, ctx, req, res) => {
   const inv = await experts.payoutInvoice(db, ctx, req.params.invoice);

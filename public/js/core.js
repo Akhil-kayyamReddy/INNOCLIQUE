@@ -235,6 +235,9 @@ export const ROLE_NAV = {
     main: [['Assigned Interviews', '#/interviews'], ['Interview Room', '#/room'], ['Availability', '#/availability'], ['Work Queue', '#/queue'], ['My Reports', '#/reports']],
     more: [['Alerts', '#/alerts']]
   },
+  expert_applicant: {
+    main: [['My application', '#/expert'], ['Availability', '#/availability']], more: []
+  },
   external_expert: {
     main: [['Assigned Interviews', '#/interviews'], ['Interview Room', '#/room'], ['Availability', '#/availability'], ['Onboarding & KYC', '#/expert'], ['Earnings', '#/earnings'], ['Work Queue', '#/queue'], ['My Reports', '#/reports']],
     more: [['Alerts', '#/alerts']]
