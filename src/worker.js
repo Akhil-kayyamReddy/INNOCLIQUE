@@ -10,6 +10,7 @@ import { pathToFileURL } from 'node:url';
 import { withSystem, withTx, pool } from './db.js';
 import { config } from './config.js';
 import { MODE_LABEL } from './lib/util.js';
+import { pollFeedback } from './services/emailFeedback.js';
 import { dispatchQueuedDelivery, notifyEvent } from './services/notify.js';
 import { refreshJobScoreboard } from './services/scoreboard.js';
 import { generateInterviewReport } from './services/ai.js';
@@ -100,9 +101,18 @@ const handlers = {
 
   async dpdp_retention_sweep(db) {
     let files = 0;
+    const expiredIntros = await db.many("SELECT id,intro_bucket,intro_key FROM expert_profiles WHERE intro_key IS NOT NULL AND intro_expires_at<=NOW() LIMIT 100 FOR UPDATE SKIP LOCKED");
+    for (const row of expiredIntros) {
+      try { await deleteObject(row.intro_bucket,row.intro_key); }
+      catch (err) { log('intro delete failed',row.id,err.message); continue; }
+      await db.query(`UPDATE expert_profiles SET intro_key=NULL, intro_bucket=NULL,
+        onboarding_step=CASE WHEN approval_status='in_review' THEN 4 ELSE onboarding_step END WHERE id=$1`,[row.id]);
+      files++;
+    }
     const media = await db.many(`SELECT id, tenant_id, interview_id, s3_bucket, s3_key FROM room_media_assets WHERE deleted_at IS NULL AND retention_until < NOW() LIMIT 500`);
     for (const m of media) {
-      await deleteObject(m.s3_bucket, m.s3_key).catch((e) => log('media delete failed', m.id, e.message));
+      try { await deleteObject(m.s3_bucket, m.s3_key); }
+      catch (err) { log('media delete failed', m.id, err.message); continue; }
       await db.query('UPDATE room_media_assets SET deleted_at = NOW() WHERE id = $1', [m.id]);
       files++;
     }
@@ -274,6 +284,10 @@ let timers = [];
 export function startWorker({ intervalMs = 3000 } = {}) {
   log(`started (${WORKER_ID}); feedback overdue after ${FEEDBACK_OVERDUE_MIN} min`);
   const safe = (fn) => () => fn().catch((e) => console.error('[worker]', e.message));
+  if (process.env.SES_FEEDBACK_QUEUE_URL && !config.isTest && config.email.enabled) {
+    timers.push(setInterval(safe(pollFeedback), 15000));
+    safe(pollFeedback)();
+  }
   timers.push(setInterval(safe(() => tick()), intervalMs));
   timers.push(setInterval(safe(sweepOverdueFeedback), 60_000));
   timers.push(setInterval(safe(scheduleDaily), 3600_000));

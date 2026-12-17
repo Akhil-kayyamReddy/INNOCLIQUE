@@ -29,7 +29,7 @@ You need **Node.js 20+** (22 recommended) and **PostgreSQL 16** with the
 ```bash
 docker compose up -d --build --wait db
 docker compose run --rm --build migrate
-docker compose run --rm migrate node scripts/seed.js   # optional, replaces all demo DB data
+docker compose run --rm migrate node scripts/seed.js   # optional, empty demo database only
 docker compose up -d --build
 ```
 
@@ -102,11 +102,24 @@ person. You can also use email + OTP: the code appears on screen while
 |---|---|---|
 | Jordan Lee, Priya Shah | Recruiter | Northstar Tech India |
 | Isha Rao | Organization admin | Northstar Tech India |
+| Nila Patel | AI operator | Northstar Tech India |
 | Avery Brooks | Internal interviewer | Northstar Tech India |
 | Alex Morgan | External expert (onboarding) | Northstar Tech India |
 | Sam Iyer | Organization admin | Meridian FinServe (second tenant) |
 | Morgan Hale | Platform admin | — |
 | Aarav, Anika, Kabir, Maya, Rohan, Neha | Candidates | Northstar |
+
+Use **Preview Role** in the sidebar to switch between the seven development roles.
+If multiple people have that role, **Preview as** lets you choose the account.
+Each switch signs you in as that demo account. Changes apply to its workspace.
+
+To try the animated 3D interviewer, select **Candidate** or **AI Operator**
+and open **Avatar Practice**. Press **Play question** to hear Mira.
+Type an answer, or choose **Speak answer** and then **Stop recording**.
+Review the text and press **Send answer** to hear the next question.
+For a full demo interview,
+choose **Candidate**, select **Rohan Verma**, and open **My Interviews**.
+See the [walkthrough and browser checks](docs/interview-integration.md).
 
 Other seeded credentials:
 
@@ -508,18 +521,15 @@ These are stated plainly so nothing is mistaken for finished.
   join (`VideoSDK.config` → `initMeeting` → `join`) need a real
   key/secret to verify. Check the SDK version in `VIDEOSDK_JS_URL` against
   your account. Cloud recording (start/stop and fetching the file into
-  storage) is not implemented. Evidence is the transcript, bookmarks and
-  whiteboard snapshots.
-- **AI interviewer voice** uses the browser's speech synthesis and speech
-  recognition (best in Chrome or Edge). The VideoSDK AI-agent voices in the
+  storage) is not implemented. The optional browser recorder saves WebM clips separately. See [release verification](docs/release-verification.md) for storage, consent and testing details.
+- **AI interviewer voice** uses local practice clips, Windows speech in loopback development or browser speech where available. The VideoSDK AI-agent voices in the
   voice-profile list are configuration only. No streaming voice agent is wired
   up.
 - **Camera motion checks** use the local MediaPipe model after consent. Browser outcomes can be manipulated and must not be used to verify identity or reject candidates. The demo seed includes historical simulated events. New joins create no simulated scores.
 - **SES, Twilio, S3 and Google Calendar adapters are implemented but untested
   against live accounts.** Without credentials the dev fallbacks are used, and
   those are tested.
-- **SES bounce/complaint webhooks (SNS) are not wired.** Bounces from the seed
-  are demo data.
+- **SES delivery, bounce and complaint handling** requires the worker queue and identity notification settings described in [release verification](docs/release-verification.md). The seed uses demo events.
 - **Razorpay checkout is not implemented.** The billing page reads plans,
   credits and invoices from the database. Top-ups and subscription changes
   need a payment flow.
@@ -586,7 +596,7 @@ Useful commands:
 
 - `npm run db:migrate` applies pending migrations. Applied files are
   checksummed.
-- `npm run db:seed` truncates application tables before loading demo data.
+- `npm run db:seed` is limited to local demo targets and refuses to overwrite existing organizations or people outside the isolated test database. `db:reset` is destructive.
   Never run it on a database containing data you need to keep.
 - Production email verification requires `SES_FROM_EMAIL`, AWS credentials
   and the correct region. Without a sender, code requests return HTTP 503.

@@ -8,6 +8,13 @@ import pg from 'pg';
 import { config } from '../src/config.js';
 
 export async function migrate({ reset = false, url = config.migrationDatabaseUrl, log = console.log } = {}) {
+  if (reset) {
+    const target = new URL(url);
+    if (!['127.0.0.1', 'localhost', '[::1]', 'db'].includes(target.hostname) ||
+        !/^\/innoclique(?:_dev|_test)?$/.test(target.pathname) || [...target.searchParams.keys()].some(k => k !== 'sslmode')) {
+      throw new Error('Schema reset requires a local disposable Innoclique database.');
+    }
+  }
   const client = new pg.Client({ connectionString: url });
   await client.connect();
   try {

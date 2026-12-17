@@ -100,7 +100,7 @@ export async function getReport(db, ctx, interviewId) {
      WHERE interview_id = $1 AND subject_type = 'candidate' ORDER BY consent_type, recorded_at DESC`,
     [interviewId]
   );
-  const media = await db.many(`SELECT id, asset_type, created_at, retention_until FROM room_media_assets WHERE interview_id = $1 AND deleted_at IS NULL ORDER BY created_at`, [interviewId]);
+  const media = await db.many(`SELECT id, asset_type, created_at, retention_until FROM room_media_assets WHERE interview_id = $1 AND deleted_at IS NULL AND retention_until > NOW() ORDER BY created_at`, [interviewId]);
   const roomFeedback = await db.one('SELECT experience_rating, audio_video_rating, comments FROM candidate_room_feedback WHERE interview_id = $1', [interviewId]);
   const scoreboard = await db.one('SELECT * FROM job_scoreboard_entries WHERE application_id = $1', [iv.application_id]);
   const human = scorecards.length ? Math.round(scorecards.reduce((s, x) => s + x.overall_score, 0) / scorecards.length) : null;

@@ -15,3 +15,15 @@ for (const script of ['migrate', 'seed']) {
     assert.match(result.stderr, /invalid url/i);
   });
 }
+
+test('destructive CLI operations reject non-demo targets before connecting', () => {
+  for (const script of ['migrate','seed']) {
+    const entry = fileURLToPath(new URL('../scripts/'+script+'.js', import.meta.url));
+    const result = spawnSync(process.execPath,[entry,'--reset'],{
+      env:{...process.env,NODE_ENV:'development',MIGRATION_DATABASE_URL:'postgres://127.0.0.1:1/customer_data'},
+      encoding:'utf8',timeout:10000
+    });
+    assert.equal(result.status,1);
+    assert.match(result.stderr,/requires a local/i);
+  }
+});

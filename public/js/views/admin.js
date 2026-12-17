@@ -4,6 +4,7 @@ import {
   api, post, patch, del, esc, $, $$, toast, fail, openModal, closeModal, bindForm, busy, confirmModal, go, refresh,
   statusBadge, fmtDateTime, fmtWhen, inr, plural, session, isAdmin, isHiring, tzLabel
 } from '../core.js';
+import { introduction, mountIntroduction } from './introduction.js';
 import { openSendCommsModal } from './hiring.js';
 
 const ROLE_OPTIONS = [['recruiter', 'Recruiter'], ['org_admin', 'Organization Admin'], ['ai_operator', 'AI Operator'], ['internal_interviewer', 'Internal Interviewer'], ['external_expert', 'External Expert']];
@@ -406,6 +407,7 @@ export async function availability({ query }) {
 
 /* ================================================================== expert onboarding & earnings */
 export async function expert() {
+  let release;
   const o = await api('/expert/onboarding');
   const cur = o.step; // number of completed steps; index of the next step
   const form = () => {
@@ -429,19 +431,20 @@ export async function expert() {
         <p class="sub" style="margin-bottom:10px">PAN and bank details are encrypted at rest (AES-256-GCM) and only used for payouts and TDS.</p>
         <button type="submit" class="btn btn-primary">Submit KYC</button></form>`;
     if (cur === 3) return `<p class="sub">You have ${plural(o.availabilityWindows, 'weekly window')} set${o.availabilityWindows ? '' : ' — add at least one first'}. <a href="#/availability">Manage availability</a></p>`;
-    if (cur === 4) return '<p class="sub">The Innoclique panel team runs a short recorded verification interview, then approves your profile.</p>';
+    if (cur === 4) return introduction;
     return '';
   };
-  // Steps 4 and 5 need no form: they finish with a single button, as in the prototype.
+  // The final step uses the recording panel.
   const action = (i) => {
     if (i < cur) return '<span class="badge b-green">Done</span>';
     if (i > cur) return '<span class="badge b-gray">Pending</span>';
     if (cur === 3) return `<button type="button" class="btn btn-sm btn-primary" id="stepBtn" ${o.availabilityWindows ? '' : 'disabled'}>Complete Step</button>`;
-    if (cur === 4) return '<button type="button" class="btn btn-sm btn-primary" id="stepBtn">Request Verification Interview</button>';
+    if (cur === 4) return '<span class="badge b-blue">Introduction required</span>';
     return '<span class="badge b-blue">Current</span>';
   };
   return {
     crumb: 'Onboarding & KYC',
+    unmount() { release?.(); },
     html: `
       <div class="page-head"><div><h1>External Expert Onboarding & KYC</h1><p>Complete your profile, KYC, weekly availability, and recorded verification to join the panel.</p></div>${statusBadge(o.approval)}</div>
       <div class="card">
@@ -456,6 +459,7 @@ export async function expert() {
       </div>
       ${o.kyc.length ? `<div class="card"><div class="card-head"><h2>KYC Documents</h2></div>${o.kyc.map((k) => `<div class="list-item"><div><b>${esc(k.type.replace('_', ' ').toUpperCase())}</b><span class="sub">${esc(fmtDateTime(k.at))}</span></div>${statusBadge(k.status)}</div>`).join('')}</div>` : ''}`,
     mount(root) {
+      if (cur === 4) release = mountIntroduction(root);
       const submit = async (body) => { await post('/expert/onboarding/step', body); toast('Step completed'); refresh(); };
       const f = $('#stepForm', root);
       if (f) bindForm(f, async (d) => {
@@ -673,7 +677,7 @@ export async function platformExperts() {
         <tbody>${list.map((x) => `<tr>
           <td><b>${esc(x.name)}</b><span class="sub">${esc(x.email)}${x.headline ? ` · ${esc(x.headline)}` : ''}${x.years ? ` · ${x.years} yrs` : ''}</span></td>
           <td>${(x.skills || []).map((s) => `<span class="badge b-gray" style="margin:0 3px 3px 0">${esc(s)}</span>`).join('')}</td>
-          <td>Step ${x.step} of 5</td>
+          <td>Step ${x.step} of 5${x.hasIntroduction ? `<details><summary>Review introduction</summary><video style="max-width:280px" controls playsinline preload="none" src="/api/platform/experts/${esc(x.id)}/introduction"></video></details>` : ''}</td>
           <td>${x.kyc.map((k) => `<span class="sub">${esc(k.type)}: ${esc(k.status)}</span>`).join('') || '<span class="sub">None</span>'}</td>
           <td>${statusBadge(x.approval.replace('_', ' '))}</td>
           <td><div class="btn-row">

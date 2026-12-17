@@ -103,6 +103,31 @@ test('logout clears the session', async () => {
   assert.equal((await c.get('/api/jobs')).status, 401);
 });
 
+test('preview identities open their own workspaces and keep permissions after switching', async () => {
+  const c = new Client();
+  const { users, candidates } = await directory();
+  const preview = async (role, allowed, denied) => {
+    const u = users.find(person => person.role === role);
+    const identity = role === 'candidate' ? { candidateId: candidates[0].id }
+      : { userId: u.id, tenantId: u.tenant_id || undefined };
+    assert.equal((await c.post('/api/auth/dev-login', identity)).status, 200);
+    const me = (await c.get('/api/auth/me')).body;
+    assert.equal(me.role, role);
+    assert.equal(me.user.id, identity.userId || identity.candidateId);
+    for (const path of allowed) assert.equal((await c.get('/api/' + path)).status, 200, role + ' ' + path);
+    for (const path of denied) assert.equal((await c.get('/api/' + path)).status, 403, role + ' ' + path);
+  };
+  const hiring = ['overview', 'jobs', 'candidates', 'interviews', 'queue', 'reports', 'question-bank', 'alerts', 'history'];
+  const assigned = ['interviews', 'availability', 'queue', 'reports', 'alerts'];
+  await preview('org_admin', [...hiring, 'settings/ats'], ['platform/orgs']);
+  await preview('recruiter', hiring, ['platform/orgs', 'settings/ats']);
+  await preview('ai_operator', hiring, ['settings/ats', 'platform/usage']);
+  await preview('internal_interviewer', assigned, ['jobs', 'expert/earnings']);
+  await preview('external_expert', [...assigned, 'expert/onboarding', 'expert/earnings'], ['jobs', 'settings/ats']);
+  await preview('platform_admin', ['platform/orgs', 'platform/plans', 'platform/experts', 'platform/usage', 'platform/jobs', 'question-bank'], ['settings/ats']);
+  await preview('candidate', ['interviews', 'me/profile'], ['platform/orgs', 'jobs', 'reports', 'queue']);
+});
+
 test('role-based access control', async () => {
   const interviewer = await signIn('Avery Brooks');
   assert.equal((await interviewer.post('/api/jobs', { title: 'Nope' })).status, 403, 'interviewers cannot create jobs');

@@ -1,0 +1,5 @@
+ALTER TABLE expert_profiles
+  ADD COLUMN IF NOT EXISTS intro_bucket TEXT,
+  ADD COLUMN IF NOT EXISTS intro_key TEXT,
+  ADD COLUMN IF NOT EXISTS intro_consent_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS intro_expires_at TIMESTAMPTZ;

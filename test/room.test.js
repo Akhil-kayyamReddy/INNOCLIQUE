@@ -119,10 +119,21 @@ test('human interview room: OTP, consent, live events, whiteboard, scorecard and
   assert.equal(hostRoom.me.role, 'host');
   assert.equal(hostRoom.candidate.name, 'Maya Chen');
 
+  assert.ok(hostRoom.details.description);
+  assert.equal(joined.body.details, undefined);
   // Live events reach the other side
   const stream = listen(host, id);
   await stream.ready;
   await stream.waitFor((e) => e.event === 'presence');
+  const chat = '/api/interviews/' + id + '/room/chat';
+  assert.equal((await maya.post(chat,{ text:'   ' })).status,400);
+  assert.equal((await (await signIn('Sam Iyer')).post(chat,{text:'hello'})).status,404);
+  const sent = await maya.post(chat,{text:'  Can we use the board?  ',name:'Fake'});
+  assert.equal(sent.status,200);
+  const message = await stream.waitFor(e => e.event === 'chat');
+  assert.equal(message.data.name,'Maya Chen');
+  assert.equal(message.data.text,'Can we use the board?');
+  assert.ok(!(await host.get('/api/interviews/'+id+'/room')).body.transcript.some(s => s.text === message.data.text));
   const line = 'I would shard the table by tenant and use a GSI for lookups.';
   const caption = () => maya.post(`/api/interviews/${id}/room/transcript`, { text: line, eventId: 'sdk-1' });
   const first = await caption();
@@ -208,6 +219,11 @@ test('AI interviewer runs the round and produces an AI report', async () => {
   let turn = (await rohan.post(`/api/interviews/${id}/room/ai-turn`, {})).body;
   assert.ok(turn.say, 'the AI opens the interview');
   assert.equal(turn.engine, 'rules', 'no API key in tests, so the rules engine runs');
+  const again = await rohan.post('/api/interviews/'+id+'/room/ai-turn',{});
+  assert.equal(again.body.say,turn.say);
+  const follow = await rohan.post('/api/interviews/'+id+'/room/ai-turn',{answer:'We worked as a team.'});
+  assert.match(follow.body.say,/handle personally/);
+  assert.equal(follow.body.progress.current,1);
   let guard = 0;
   while (!turn.done && guard++ < 30) {
     const r = await rohan.post(`/api/interviews/${id}/room/ai-turn`, {

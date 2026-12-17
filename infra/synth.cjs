@@ -19,6 +19,19 @@ const media = new s3.Bucket(stack,'PrivateMedia',{
   enforceSSL:true, versioned:true, removalPolicy:cdk.RemovalPolicy.RETAIN,
   lifecycleRules:[{abortIncompleteMultipartUploadAfter:cdk.Duration.days(7),noncurrentVersionExpiration:cdk.Duration.days(7)}]
 });
+const feedback = new cdk.aws_sns.Topic(stack,'EmailFeedback',{enforceSSL:true});
+feedback.addToResourcePolicy(new iam.PolicyStatement({
+  principals:[new iam.ServicePrincipal('ses.amazonaws.com')],actions:['sns:Publish'],resources:[feedback.topicArn],
+  conditions:{StringEquals:{'AWS:SourceAccount':stack.account},ArnEquals:{'AWS:SourceArn':identity}}
+}));
+const failedMail = new cdk.aws_sqs.Queue(stack,'FailedFeedback',{enforceSSL:true,retentionPeriod:cdk.Duration.days(14)});
+const feedbackQueue = new cdk.aws_sqs.Queue(stack,'EmailFeedbackQueue',{
+  enforceSSL:true,visibilityTimeout:cdk.Duration.minutes(2),deadLetterQueue:{queue:failedMail,maxReceiveCount:5}
+});
+feedback.addSubscription(new cdk.aws_sns_subscriptions.SqsSubscription(feedbackQueue,{rawMessageDelivery:true}));
+new cdk.CfnOutput(stack,'SesNotificationTopicArn',{value:feedback.topicArn});
+new cw.Alarm(stack,'FailedEmailFeedback',{metric:failedMail.metricApproximateNumberOfMessagesVisible(),
+  threshold:1,evaluationPeriods:1,comparisonOperator:cw.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD});
 const cluster = new ecs.CfnCluster(stack,'Cluster');
 const principal = new iam.ServicePrincipal('ecs-tasks.amazonaws.com');
 const execution = new iam.Role(stack,'Execution',{assumedBy:principal,
@@ -26,6 +39,10 @@ const execution = new iam.Role(stack,'Execution',{assumedBy:principal,
 execution.addToPolicy(new iam.PolicyStatement({actions:['secretsmanager:GetSecretValue'],resources:[secret]}));
 const runtime = new iam.Role(stack,'Application',{assumedBy:principal});
 media.grantReadWrite(runtime);
+const workerRole = new iam.Role(stack,'WorkerRole',{assumedBy:principal});
+media.grantReadWrite(workerRole);
+workerRole.addToPolicy(new iam.PolicyStatement({actions:['ses:SendEmail'],resources:[identity]}));
+feedbackQueue.grantConsumeMessages(workerRole);
 runtime.addToPolicy(new iam.PolicyStatement({actions:['ses:SendEmail'],resources:[identity]}));
 const logGroup = new logs.LogGroup(stack,'ApplicationLog',{retention:logs.RetentionDays.ONE_MONTH});
 for (const name of ['web','worker']) {
@@ -33,9 +50,10 @@ for (const name of ['web','worker']) {
   const values = { NODE_ENV:'production', AWS_REGION:'ap-south-1', APP_BASE_URL:baseUrl,
     WORKER_INLINE:'false', TRUST_PROXY:'1', S3_BUCKET:media.bucketName, S3_KMS_KEY_ID:key.keyArn,
     SES_FROM_EMAIL:sender, VIDEOSDK_TRANSCRIPTION:transcription };
+  if (!web) values.SES_FEEDBACK_QUEUE_URL = feedbackQueue.queueUrl;
   const task = new ecs.CfnTaskDefinition(stack,name+'Task',{
     cpu:'512',memory:'1024',networkMode:'awsvpc',requiresCompatibilities:['FARGATE'],
-    executionRoleArn:execution.roleArn,taskRoleArn:runtime.roleArn,
+    executionRoleArn:execution.roleArn,taskRoleArn:web ? runtime.roleArn : workerRole.roleArn,
     containerDefinitions:[{ name, image, essential:true, command:['node',web?'src/server.js':'src/worker.js'],
       portMappings:web?[{containerPort:3000}]:undefined,
       environment:Object.entries(values).map(([name,value])=>({name,value})),
@@ -62,7 +80,16 @@ const resources = Object.values(template.Resources);
 const count = type => resources.filter(r=>r.Type===type).length;
 const assert = require('node:assert/strict');
 assert.equal(count('AWS::ECS::Service'),2);
-assert.equal(count('AWS::CloudWatch::Alarm'),2);
+assert.equal(count('AWS::CloudWatch::Alarm'),3);
+assert.equal(count('AWS::SQS::Queue'),2);
+assert.equal(count('AWS::SNS::Topic'),1);
+assert.ok(resources.some(r => r.Type === 'AWS::SNS::Subscription' && r.Properties.Protocol === 'sqs' && r.Properties.RawMessageDelivery));
+const tasks = resources.filter(r => r.Type === 'AWS::ECS::TaskDefinition');
+assert.equal(tasks.length,2);
+for (const task of tasks) {
+  const container = task.Properties.ContainerDefinitions[0];
+  assert.equal(container.Environment.some(e => e.Name === 'SES_FEEDBACK_QUEUE_URL'), container.Name === 'worker');
+}
 assert.equal(count('AWS::KMS::Key'),1);
 for (const r of resources.filter(r=>r.Type==='AWS::ECS::Service'))
   assert.equal(r.Properties.NetworkConfiguration.AwsvpcConfiguration.AssignPublicIp,'DISABLED');

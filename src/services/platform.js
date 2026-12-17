@@ -174,19 +174,20 @@ export async function usage(db, ctx) {
 export async function listExperts(db, ctx) {
   platformOnly(ctx);
   const rows = await db.many(
-    `SELECT p.id, p.headline, p.years_experience, p.primary_skills, p.onboarding_step, p.approval_status, u.full_name, u.email,
+    `SELECT p.id, p.headline, p.years_experience, p.primary_skills, p.onboarding_step, p.approval_status, (p.intro_key IS NOT NULL AND p.intro_expires_at > NOW()) AS has_intro, u.full_name, u.email,
        (SELECT json_agg(json_build_object('id', k.id, 'type', k.doc_type, 'status', k.verification_status)) FROM expert_kyc_documents k WHERE k.expert_id = p.id) AS kyc
      FROM expert_profiles p JOIN users u ON u.id = p.user_id ORDER BY p.created_at`
   );
-  return rows.map((r) => ({ id: r.id, name: r.full_name, email: r.email, headline: r.headline, years: r.years_experience, skills: r.primary_skills, step: r.onboarding_step, approval: r.approval_status, kyc: r.kyc || [] }));
+  return rows.map((r) => ({ id: r.id, name: r.full_name, email: r.email, headline: r.headline, years: r.years_experience, skills: r.primary_skills, step: r.onboarding_step, hasIntroduction: r.has_intro, approval: r.approval_status, kyc: r.kyc || [] }));
 }
 
 export async function reviewExpert(db, ctx, id, input) {
   platformOnly(ctx);
   const { decision } = parse(z.object({ decision: z.enum(['approved', 'rejected', 'suspended']) }), input);
-  const p = await db.one('SELECT onboarding_step FROM expert_profiles WHERE id = $1', [id]);
+  const p = await db.one('SELECT onboarding_step, intro_key, intro_expires_at, verification_interview_id FROM expert_profiles WHERE id = $1 FOR UPDATE', [id]);
   if (!p) throw notFound('Expert');
   if (decision === 'approved' && p.onboarding_step < 5) throw conflict('The expert has not finished onboarding yet.');
+  if (decision === 'approved' && !p.verification_interview_id && (!p.intro_key || new Date(p.intro_expires_at) <= new Date())) throw conflict('A current verification recording is required.');
   await db.query('UPDATE expert_profiles SET approval_status = $2 WHERE id = $1', [id, decision]);
   if (decision === 'approved') {
     await db.query(`UPDATE expert_kyc_documents SET verification_status = 'verified', reviewed_by = $2, reviewed_at = NOW() WHERE expert_id = $1 AND verification_status = 'pending'`, [id, ctx.userId]);

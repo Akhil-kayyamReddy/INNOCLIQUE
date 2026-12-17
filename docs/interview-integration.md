@@ -7,8 +7,32 @@ This is the Express/PostgreSQL implementation. The original Statement of Work ac
 1. Follow the README setup and run `npm run db:migrate`. Migration 011 extends existing tenant-scoped tables. Never seed an existing environment that contains data you need.
 2. In a disposable development environment only, run `npm run db:seed` and `npm start`. Open `http://localhost:3000/join/dev-invite-rohan` for the AI avatar or `/join/dev-invite-maya-chen` for the human room.
 3. Request the email code and enter it. Read the consent choices. With motion consent, a browser with a working camera asks for one blink and a randomized head turn. Allow up to 18 seconds after the model loads. If the check is unavailable or incomplete, the candidate can continue and staff can review it.
-4. The SVG interviewer moves during speech synthesis. Speech recognition depends on browser support. Read the caption and submit a typed answer when speech is unavailable. Browser speech services can send audio off-device. The avatar is rendered locally, not published as a separate VideoSDK participant.
+4. The 3D interviewer runs locally with Three.js and WebGL. An SVG portrait takes over if WebGL is unavailable. Mouth animation follows audio playback or browser speech synthesis. Skip or replay the question as needed. Speech recognition depends on browser support. Read the prompt and submit a typed answer when speech is unavailable. Browser speech services can send audio off-device. The avatar does not join VideoSDK as a separate participant.
 5. After completion, an authorized recruiter or assigned interviewer can open Reports and download WebVTT captions. The API uses the requesting participant for speaker attribution. Captions use elapsed time from the interview start and approximate cue durations where speech boundaries are unavailable.
+
+## Preview roles
+
+Development sign-in switches the server session to the selected demo account. Use **Preview as** to compare accounts under the same role. Confirm the person and organization in the sidebar before editing data. Other tabs in the same browser profile share the session.
+
+| Preview Role | What to try |
+|---|---|
+| Recruiter | Open a job, check its candidates and review the work queue. |
+| Organization Admin | Check Settings & Team and compare the two seeded organizations. |
+| Candidate | Review My Interviews and try Avatar Practice. |
+| Internal Interviewer | Review assigned interviews, availability and My Reports. |
+| External Expert | Check onboarding, earnings and assigned reports. |
+| AI Operator | Compare AI Interviews with Interviews, open the Question Bank and try Avatar Practice. |
+| Platform Superadmin | Review organizations, plans, expert applications and background jobs. |
+
+## Talking to Mira
+
+In **Avatar Practice**, use **Play question** to hear Mira. You can type without granting microphone access. For a spoken answer, press **Speak answer**, allow microphone access and press **Stop recording** when done. Review or correct the transcript before selecting **Send answer**. You can add another spoken segment to your draft. Each recording lasts up to 60 seconds. Sending the answer plays the follow-up. Finish to review your responses. Starting over or leaving the page clears practice answers. Practice never starts the camera or creates a scored interview.
+
+Practice uses local MP3 files and a three-question script. Simple rules select follow-ups about teamwork, technical decisions or outcomes. Changing an earlier answer can change the follow-up and clear later drafts. To regenerate the clips after editing `public/js/practice-prompts.js`, run `node scripts/practice-audio.mjs` on Windows with an English voice, Windows PowerShell, System.Speech and FFmpeg available.
+
+On a Windows loopback development server with development sign-in enabled, candidates and AI operators can use the local speech endpoints. The browser sends mono PCM audio to the preview server on this computer. Windows dictation uses an installed US English recognizer. The app keeps the audio in memory during transcription and discards it. Recognition quality varies by microphone and accent. Dynamic interview prompts use an installed Windows voice. The real room saves submitted answers under the interview's normal transcript rules.
+
+The Windows endpoints are disabled in production. Practice clips still play there. Dynamic speech and microphone transcription outside the local preview depend on browser support and may use a network service. If the browser blocks microphone access, allow it for the site or type instead.
 
 ## VideoSDK
 
@@ -26,7 +50,11 @@ Motion analysis runs in the browser. Only the outcome is sent as motion evidence
 
 ## Local checks
 
-Run `npm test` against the dedicated test database. The suite resets it. The optional smoke test uses Playwright 1.65.1 with synthetic camera and microphone input. Install Playwright separately and install its Chromium binary. In a shell with `NODE_ENV=test` and `DATABASE_URL` pointing to the **freshly seeded disposable** loopback demo database, run `node scripts/check-avatar.mjs`. It consumes a demo code, joins the seeded avatar interview and submits an answer. Set `SCREENSHOT` to save a preview. Use fresh demo data for each repeat.
+Run `npm test` against the dedicated test database. The suite resets it. The optional smoke test uses Playwright 1.65.1 with synthetic camera and microphone input. Install Playwright separately and install its Chromium binary. In a shell with `NODE_ENV=test` and `DATABASE_URL` pointing to the **freshly seeded disposable** loopback demo database, run `node scripts/check-avatar.mjs`. It consumes a demo code, joins the seeded avatar interview and submits an answer. Simulated speech events exercise replay, dictation and mute without a voice service. Verify actual speech and microphone quality manually on a supported device. Set `SCREENSHOT` to save a preview. Use fresh demo data for each repeat.
+
+With a seeded development server running and the same Playwright installation, run `node scripts/check-roles.mjs`. It uses `http://127.0.0.1:3010` by default. Set `PREVIEW_ORIGIN` to the loopback URL with your chosen port. This checks role navigation, tab loads, account switching and practice controls. It does not submit changes through every form.
+
+For the Windows development preview, run `node scripts/check-speech.mjs` with the same Playwright setup. This disables browser speech synthesis, plays the opening clip to completion and feeds generated audio into a synthetic microphone. It checks transcription, editing, follow-ups, review and reset. It does not access the physical microphone.
 
 ## AWS infrastructure
 

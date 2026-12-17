@@ -92,3 +92,26 @@ test('an expert downloads invoices for their own payouts only', async () => {
   const jordan = await signIn('Jordan Lee');
   assert.equal((await jordan.get('/api/expert/earnings/INV-2048/invoice.txt')).status, 403);
 });
+
+test('expert introduction cannot be skipped, submitted without consent or viewed by tenant staff', async () => {
+  const expert = await signIn('Alex Morgan'), admin = await signIn('Morgan Hale');
+  const recruiter = await signIn('Jordan Lee');
+  const step = '/api/expert/onboarding/step', profile = '/api/platform/experts/'+seedId('exp-alex');
+  assert.equal((await expert.post(step,{})).body.step,4);
+  assert.equal((await expert.post(step,{})).status,400);
+  const raw = Buffer.alloc(1300);
+  raw.writeUInt32BE(0x1a45dfa3);
+  raw.write('webm',12);
+  const headers = {'content-type':'video/webm'};
+  const send = bytes => expert.request('POST','/api/expert/introduction',{raw:bytes, headers});
+  assert.equal((await send(raw)).status,400);
+  headers['X-Recording-Consent']='yes';
+  assert.equal((await send(Buffer.alloc(1300))).status,400);
+  assert.equal((await send(raw)).body.step,5);
+  assert.equal((await recruiter.get(profile+'/introduction')).status,403);
+  assert.equal((await admin.get(profile+'/introduction')).status,200);
+  assert.equal((await admin.get('/api/platform/experts')).body.find(e => e.id === seedId('exp-alex')).hasIntroduction,true);
+  await db().withSystem(d => d.query("UPDATE expert_profiles SET intro_expires_at=NOW()-interval '1 hour' WHERE id=$1",[seedId('exp-alex')]));
+  assert.equal((await admin.get(profile+'/introduction')).status,404);
+  assert.equal((await admin.post(profile+'/review',{decision:'approved'})).status,409);
+});

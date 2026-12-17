@@ -9,6 +9,7 @@ import jwt from 'jsonwebtoken';
 import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
 import { config } from './config.js';
+import { hasLocalSpeech } from './services/localSpeech.js';
 import { withSystem, withTx } from './db.js';
 import { HttpError, forbidden, parse, otpCode, hashOtp, safeEqual, sha256, ROLE_LABEL, notFound } from './lib/util.js';
 import { requireOtpDelivery, sendOtpNow } from './services/notify.js';
@@ -121,6 +122,7 @@ authRouter.get('/me', async (req, res) => {
   const ctx = req.ctx;
   const features = {
     ai: config.ai.enabled, videosdk: config.videosdk.enabled, email: config.email.enabled, sms: config.twilio.enabled,
+    localSpeech: hasLocalSpeech(req),
     storage: config.storage.driver, devLogin: config.devLogin, devShowOtp: config.devShowOtp
   };
   let dev = null;

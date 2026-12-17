@@ -43,6 +43,9 @@ h3{font-size:.95rem;font-weight:650}
   width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:8px;
   background:#F8FAFC;color:var(--ink);font-weight:600;font-size:.85rem;cursor:pointer
 }
+.role-box label[for="previewPerson"]{margin-top:10px}
+.preview-context{display:block;color:var(--muted);font-size:.74rem;margin-top:7px;overflow-wrap:anywhere}
+#appShell[aria-busy="true"]{opacity:.7;cursor:progress}
 .role-box select:focus{outline:2px solid var(--brand);border-color:var(--brand)}
 
 .nav-group{display:flex;flex-direction:column;gap:3px}

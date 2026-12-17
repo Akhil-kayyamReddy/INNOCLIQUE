@@ -5,7 +5,7 @@ import jwt from 'jsonwebtoken';
 import { config } from '../config.js';
 import { parse, forbidden, notFound, badRequest, DAYS, encrypt, decrypt, cap, tzShort } from '../lib/util.js';
 import { audit } from './events.js';
-import { putObject } from './storage.js';
+import { putObject, deleteObject } from './storage.js';
 import { ROLES, can } from '../auth.js';
 
 const staffOnly = (ctx) => { if (ctx.kind !== 'staff' || ctx.role === 'platform_admin') throw forbidden(); };
@@ -152,6 +152,7 @@ export async function getOnboarding(db, ctx) {
     step: p.onboarding_step, steps: ONBOARDING_STEPS, approval: cap(p.approval_status.replace('_', ' ')),
     profile: { headline: p.headline, years: p.years_experience, skills: p.primary_skills, rateInr: p.payout_rate_inr, ifsc: p.ifsc_code, hasBank: Boolean(p.bank_account_encrypted), hasPan: Boolean(p.pan_encrypted) },
     kyc: kyc.map((k) => ({ type: k.doc_type, status: cap(k.verification_status), at: k.created_at })),
+    hasIntroduction: Boolean(p.intro_key && new Date(p.intro_expires_at) > new Date()),
     availabilityWindows: windows
   };
 }
@@ -192,7 +193,7 @@ export async function completeStep(db, ctx, input) {
     const n = Number(await db.val('SELECT COUNT(*) FROM availability_windows WHERE user_id = $1 AND is_active', [ctx.userId]));
     if (!n) throw badRequest('Add at least one weekly availability window first (Availability page).');
   } else if (next === 5) {
-    // The verification interview is reviewed by the platform team, who approve the expert.
+    if (!p.intro_key || new Date(p.intro_expires_at) <= new Date()) throw badRequest('Submit a recorded introduction for review first.');
     await db.query(`UPDATE expert_profiles SET approval_status = 'in_review' WHERE id = $1`, [p.id]);
   }
   await db.query('UPDATE expert_profiles SET onboarding_step = $2 WHERE id = $1', [p.id, next]);
@@ -200,6 +201,24 @@ export async function completeStep(db, ctx, input) {
     await audit(db, ctx, { entityType: 'expert', entityId: p.id, action: 'onboarding_step', summary: `Completed onboarding step ${next}: ${ONBOARDING_STEPS[next - 1]}` });
   }
   return getOnboarding(db, ctx);
+}
+
+export async function submitIntroduction(db,ctx,video,consent) {
+  if (consent !== 'yes') throw badRequest('Please confirm permission to store your introduction for review.');
+  const profile = await expertProfile(db,ctx);
+  const current = await db.one('SELECT * FROM expert_profiles WHERE id=$1 FOR UPDATE',[profile.id]);
+  if (current.onboarding_step !== 4) throw badRequest('Complete profile, documents and availability first.');
+  if (!Buffer.isBuffer(video) || video.length < 1024 || video.readUInt32BE(0) !== 0x1a45dfa3 || !video.subarray(0,100).includes('webm'))
+    throw badRequest('Record a WebM introduction before submitting.');
+  const obj = await putObject('experts/'+current.id+'/intro/'+crypto.randomUUID()+'.webm',video,'video/webm');
+  try {
+    await db.query(`UPDATE expert_profiles SET intro_bucket=$2, intro_key=$3, intro_consent_at=NOW(), intro_expires_at=NOW()+interval '30 days'
+      WHERE id=$1`,[current.id,obj.bucket,obj.key]);
+    return await completeStep(db,ctx,{});
+  } catch (err) {
+    await deleteObject(obj.bucket,obj.key);
+    throw err;
+  }
 }
 
 export async function earnings(db, ctx) {

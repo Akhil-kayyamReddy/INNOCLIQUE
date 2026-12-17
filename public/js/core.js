@@ -229,21 +229,21 @@ const HIRING_MORE = [['Question Bank', '#/question-bank'], ['Alerts & Comms', '#
 
 export const ROLE_NAV = {
   recruiter: { main: HIRING_NAV, more: HIRING_MORE },
-  ai_operator: { main: HIRING_NAV, more: HIRING_MORE },
+  ai_operator: { main: [['AI Interviews', '#/ai-interviews'], ['Avatar Practice', '#/avatar-practice'], ['Question Bank', '#/question-bank'], ...HIRING_NAV], more: HIRING_MORE.slice(1) },
   org_admin: { main: [...HIRING_NAV, ['Settings & Team', '#/settings']], more: HIRING_MORE },
   internal_interviewer: {
-    main: [['Assigned Interviews', '#/interviews'], ['Interview Room', '#/room'], ['Availability', '#/availability'], ['Work Queue', '#/queue']],
+    main: [['Assigned Interviews', '#/interviews'], ['Interview Room', '#/room'], ['Availability', '#/availability'], ['Work Queue', '#/queue'], ['My Reports', '#/reports']],
     more: [['Alerts', '#/alerts']]
   },
   external_expert: {
-    main: [['Assigned Interviews', '#/interviews'], ['Interview Room', '#/room'], ['Availability', '#/availability'], ['Onboarding & KYC', '#/expert'], ['Earnings', '#/earnings'], ['Work Queue', '#/queue']],
+    main: [['Assigned Interviews', '#/interviews'], ['Interview Room', '#/room'], ['Availability', '#/availability'], ['Onboarding & KYC', '#/expert'], ['Earnings', '#/earnings'], ['Work Queue', '#/queue'], ['My Reports', '#/reports']],
     more: [['Alerts', '#/alerts']]
   },
   platform_admin: {
     main: [['Overview', '#/overview'], ['Organizations', '#/platform/orgs'], ['Plans & Billing', '#/platform/plans'], ['AI Console', '#/platform/ai'], ['Question Bank', '#/question-bank'], ['Expert Review', '#/platform/experts'], ['Background Jobs', '#/platform/jobs']],
     more: []
   },
-  candidate: { main: [['My Interviews', '#/interviews'], ['Interview Room', '#/room'], ['My Profile', '#/profile']], more: [] }
+  candidate: { main: [['My Interviews', '#/interviews'], ['Interview Room', '#/room'], ['Avatar Practice', '#/avatar-practice'], ['My Profile', '#/profile']], more: [] }
 };
 
 export const HIRING_ROLES = ['org_admin', 'recruiter', 'ai_operator'];

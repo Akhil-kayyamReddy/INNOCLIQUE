@@ -75,6 +75,7 @@ export function createApp() {
     }
   });
 
+  app.use('/three', express.static(path.join(config.root, 'node_modules', 'three', 'build'), { index: false }));
   app.use('/vision', express.static(path.join(config.root, 'node_modules', '@mediapipe', 'tasks-vision'), { index: false }));
   app.use(express.static(path.join(config.root, 'public'), { index: 'index.html', maxAge: config.isProd ? '1h' : 0 }));
   app.get('/', (_req, res) => res.sendFile(path.join(config.root, 'public', 'index.html')));

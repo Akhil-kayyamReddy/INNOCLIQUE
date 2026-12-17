@@ -197,7 +197,24 @@ export async function interviewerTurn({ jobTitle, candidateName, questions, tran
     const lead = next === 0 ? `Hi ${candidateName.split(' ')[0]}, I'm the Innoclique AI interviewer for the ${jobTitle} role. Let's begin. ` : 'Thank you. ';
     return { say: lead + questions[next].question_text, questionIndex: next, done: false };
   };
-  if (idx < 0 || !config.ai.enabled) return { ...rulesTurn(), engine: 'rules' };
+  const offlineTurn = () => {
+    const latest = transcript.at(-1);
+    if (idx < 0 || !questions[idx] || state.followUps || latest?.speaker_role !== 'candidate') return rulesTurn();
+    const answer = latest.transcript_text.trim();
+    const question = questions[idx].question_text;
+    let say;
+    if (/^(pass|skip|next|i (do not|don't) know)\b/i.test(answer)) return rulesTurn();
+    if (/\b(team|together|we)\b/i.test(answer)) say = 'Which part did you handle personally, and what changed as a result?';
+    else if (/\d+\s*(%|percent|milliseconds|seconds|hours|days|users)\b/i.test(answer) || /\d%/.test(answer))
+      say = 'How did you measure that result, and what was the baseline?';
+    else if (answer.split(/\s+/).length < 12) {
+      if (/\b(api|tenant|security|access|authentication)\b/i.test(question)) say = 'Can you walk me through an example and explain how you would test that the access rules work?';
+      else if (/\b(performance|scale|latency|load)\b/i.test(question)) say = 'Which metric would you monitor first, and how would you test the change under load?';
+      else say = 'Could you give a specific example of how you would apply that in the ' + jobTitle + ' role?';
+    }
+    return say ? {say, questionIndex:idx, followUps:1, done:false} : rulesTurn();
+  };
+  if (idx < 0 || !config.ai.enabled) return { ...offlineTurn(), engine: 'rules' };
   return tryClaude(async () => {
     const current = questions[idx];
     const out = await structured({
@@ -211,7 +228,7 @@ export async function interviewerTurn({ jobTitle, candidateName, questions, tran
     const r = rulesTurn();
     if (out.interview_complete || r.done) return { say: out.say, questionIndex: questions.length, done: true };
     return { say: out.say, questionIndex: r.questionIndex, followUps: 0, done: false };
-  }, rulesTurn, 'interviewerTurn');
+  }, offlineTurn, 'interviewerTurn');
 }
 
 /* ------------------------------------------------------------------ post-interview report */
