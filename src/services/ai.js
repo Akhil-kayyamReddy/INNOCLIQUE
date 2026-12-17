@@ -241,7 +241,7 @@ const REPORT_SCHEMA = obj({
   skill_scores: { type: 'array', items: obj({ skill: { type: 'string' }, score: { type: 'integer' } }) }
 });
 
-export async function generateInterviewReport({ jobTitle, candidateName, skills = [], questions = [], transcript = [], db = null, tenantId = null, interviewId = null }) {
+export async function generateInterviewReport({ answeredCount, jobTitle, candidateName, skills = [], questions = [], transcript = [], db = null, tenantId = null, interviewId = null }) {
   return tryClaude(async () => {
     const out = await structured({
       db, tenantId, interviewId, effort: 'medium',
@@ -260,7 +260,7 @@ export async function generateInterviewReport({ jobTitle, candidateName, skills 
     // Rubric keyword coverage: share of distinctive rubric words that appear in the answers.
     const rubricWords = [...new Set(questions.flatMap((q) => String(q.sample_answer || '').toLowerCase().match(/[a-z]{6,}/g) || []))];
     const coverage = rubricWords.length ? rubricWords.filter((w) => answerText.includes(w)).length / rubricWords.length : 0;
-    const answered = Math.min(answers.length, questions.length || answers.length);
+    const answered = Math.min(answeredCount ?? answers.length, answers.length, questions.length || answers.length);
     const completion = questions.length ? answered / questions.length : answers.length ? 1 : 0;
     const score = answers.length ? clamp(Math.round(45 + 30 * completion + 20 * coverage + Math.min(words / 60, 5)), 0, 100) : 0;
     return {
@@ -268,7 +268,7 @@ export async function generateInterviewReport({ jobTitle, candidateName, skills 
       summary: answers.length
         ? `${candidateName} answered ${answered} of ${questions.length || answered} questions (${words} words total). Rubric keyword coverage ${Math.round(coverage * 100)}%. Automated estimate — review the transcript before deciding.`
         : 'No candidate answers were captured, so no score was produced.',
-      strengths: answers.length ? ['Completed the screening', ...(coverage > 0.3 ? ['Answers touched several rubric points'] : [])] : [],
+      strengths: answers.length ? [...(completion === 1 ? ['Completed the screening'] : []), ...(coverage > 0.3 ? ['Answers touched several rubric points'] : [])] : [],
       weaknesses: completion < 1 ? ['Not all questions were answered'] : coverage < 0.2 ? ['Answers covered few rubric points'] : [],
       actions: [score >= 70 ? 'Review transcript and consider advancing' : 'Review transcript before deciding'],
       skillScores: Object.fromEntries(skills.slice(0, 5).map((s) => [s, answerText.includes(s.toLowerCase()) ? clamp(score + 5, 0, 100) : clamp(score - 10, 0, 100)]))

@@ -17,6 +17,12 @@ This branch keeps the local 3D character. The web application and worker use Exp
 - Check the calendar attachment and the Calendar download for create, reschedule and cancel. Revisions use a stable UID. Event bodies exclude the private sign-in token.
 - For expert verification, consent, record up to 60 seconds, review and submit. Platform reviewers can view the introduction. Access expires after 30 days. The retention worker deletes expired files and reopens the recording step for pending applications. This is an asynchronous introduction. It does not certify identity.
 
+## AI answers and reconnects
+
+For an AI round, POST an empty JSON object to `/api/interviews/:id/room/ai-turn` to open or recover the current prompt. Send the answer as `{"answer":"…","answerTo":"<segment.id>"}` using the prompt returned to that candidate. On a temporary network failure, resend the same payload. A repeated answer to the immediately preceding prompt returns the current question while the room is live. A stale answer with different text is rejected. Refresh the room after a conflict and check the transcript before continuing. Existing clients must reload to pick up this change. Only human calls use the separate caption endpoint.
+
+Check progress after reopening an interview, including during a follow-up. A follow-up should contribute detail to the same answer. The offline report estimates completion from distinct questions answered in new AI interviews. It still uses transcript length and keyword matching, so a reviewer should inspect the original answers.
+
 ## Room evidence
 
 Use two independent accounts in separate browser profiles. Check the collaborative board, temporary chat, job context, resume, device controls and feedback. Chat is only available during the human session and excluded from interview scoring. Server latency measures HTTP round trips. It does not measure media packet loss. The local screen preview has no relay. Test actual screen sharing and remote audio with a VideoSDK account.

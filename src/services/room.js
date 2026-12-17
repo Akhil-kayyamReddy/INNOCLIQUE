@@ -258,6 +258,7 @@ export async function addTranscript(db, ctx, id, input) {
   const d = parse(z.object({ eventId: z.string().max(160).optional(), text: z.string().trim().min(1).max(4000), startMs: z.number().int().min(0).optional(), endMs: z.number().int().min(0).optional() }), input);
   const { iv, role, participant } = await requireLive(db, ctx, id);
   if (role === 'observer') throw forbidden('Observers cannot speak in this room.');
+  if (iv.interview_mode !== 'human_video') throw badRequest('Submit answers through the AI interviewer.');
   const eventKey = d.eventId ? participant.id + ':' + d.eventId : null;
   return appendSegment(db, iv, { eventKey, role: role === 'candidate' ? 'candidate' : 'interviewer', name: ctx.name, text: d.text, startMs: d.startMs, endMs: d.endMs });
 }
@@ -414,7 +415,11 @@ export async function saveCapture(db,ctx,id,key,bytes) {
  * stops double-submits from skipping questions.
  */
 export async function aiTurn(ctx, id, input = {}) {
-  const { answer } = parse(z.object({ answer: z.string().trim().max(4000).optional() }), input);
+  const { answer, answerTo } = parse(z.object({
+    answer: z.string().trim().max(4000).optional(),
+    answerTo: z.string().uuid().optional()
+  }), input);
+  if (answer && !answerTo) throw badRequest('Include the question ID with your answer. Refresh the room to continue.');
   const prep = await withTx(ctx, async (db) => {
     const { iv, role } = await requireLive(db, ctx, id);
     if (role !== 'candidate') throw forbidden('Only the candidate talks to the AI interviewer.');
@@ -423,14 +428,22 @@ export async function aiTurn(ctx, id, input = {}) {
     if (answer && state.questionIndex == null) throw conflict('Wait for the first question.');
     const answerAt = elapsedMs(iv);
     const questions = await db.many(`SELECT question_text, sample_answer FROM job_round_questions WHERE job_id = $1 AND ${KIT_SCOPE} ORDER BY question_order, created_at`, [iv.job_id, iv.round_id]);
-    const transcript = await db.many('SELECT speaker_role, speaker_name, transcript_text FROM interview_transcript_segments WHERE interview_id = $1 ORDER BY sequence_no', [id]);
+    const transcript = await db.many('SELECT * FROM interview_transcript_segments WHERE interview_id = $1 ORDER BY sequence_no', [id]);
+    const latest = transcript.at(-1);
+    if (answer && (latest?.speaker_role !== 'ai_agent' || latest.id !== answerTo)) {
+      // A response may have been lost after commit. Only replay the exact last exchange.
+      const retry = latest?.speaker_role === 'ai_agent' && transcript.at(-3)?.id === answerTo &&
+        transcript.at(-2)?.speaker_role === 'candidate' && transcript.at(-2).transcript_text === answer;
+      if (!retry) throw conflict('This question has changed. Reload the room to see the current question.');
+      return { iv, questions, transcript, state, retry };
+    }
     if (answer) transcript.push({ speaker_role:'candidate', speaker_name:iv.candidate_name, transcript_text:answer });
     return { iv, questions, transcript, state, answerAt };
   });
   if (prep.state.done) return { say: null, done: true };
   const previous = prep.transcript.at(-1);
-  if (!answer && previous?.speaker_role === 'ai_agent') {
-    return { say:previous.transcript_text, engine:prep.state.engine, done:false,
+  if ((!answer || prep.retry) && previous?.speaker_role === 'ai_agent') {
+    return { say:previous.transcript_text, segment:segDto(previous), engine:prep.state.engine, done:false,
       progress:{ current:prep.state.questionIndex + 1, total:prep.questions.length } };
   }
   const turn = await interviewerTurn({
@@ -438,7 +451,10 @@ export async function aiTurn(ctx, id, input = {}) {
     state: prep.state, tenantId: prep.iv.tenant_id, interviewId: id
   });
   return withTx(ctx, async (db) => {
-    const next = { questionIndex: turn.questionIndex, followUps: turn.followUps || 0, done: Boolean(turn.done), engine: turn.engine };
+    const next = {
+      questionIndex: turn.questionIndex, followUps: turn.followUps || 0, done: Boolean(turn.done), engine: turn.engine,
+      questionCount: prep.questions.length, answeredCount: answer ? prep.state.questionIndex + 1 : 0
+    };
     const moved = await db.one(
       `UPDATE interviews SET ai_agent_state_json = $2 WHERE id = $1 AND ai_agent_state_json = $3::jsonb AND status = 'in_progress' RETURNING id`,
       [id, JSON.stringify(next), JSON.stringify(prep.state)]

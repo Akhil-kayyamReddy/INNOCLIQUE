@@ -709,6 +709,7 @@ async function startAiInterview(root) {
   const stage = S;
   const replay = $('#aiReplay', root);
   const prompt = $('#spokenPrompt', root);
+  let promptId = null;
   stage.voice = speaker(root, media => stage.captureAudio?.(media));
   let speaking = false, paused = false, answering = false, recording = false;
   const offline = session.features.localSpeech && micBtn;
@@ -760,6 +761,7 @@ async function startAiInterview(root) {
   replay.onclick = async () => {
     if (speaking) { stage.voice.stop(); return; }
     if (stage.aiBusy) return;
+    if (!promptId) return turn(null);
     stage.aiBusy = true;
     send.disabled = true;
     await read(prompt.textContent);
@@ -802,12 +804,13 @@ async function startAiInterview(root) {
     send.disabled = true;
     setStatus('Thinking…');
     try {
-      const r = await post(`/interviews/${S.id}/room/ai-turn`, answer ? { answer } : {});
+      const r = await post(`/interviews/${S.id}/room/ai-turn`, answer ? { answer, answerTo:promptId } : {});
       if (S !== stage) return;
       finalBuf = '';
       text.value = '';
       if (r.progress) { S.progress = r.progress; progress(); }
       if (r.say) {
+        promptId = r.segment?.id;
         if (r.segment && !S.transcript.some((t) => t.id === r.segment.id)) S.transcript.push(r.segment);
         showCaption(root);
         if (S.drawerOpen && S.tab === 'Transcript') renderDrawer(root);
@@ -826,8 +829,12 @@ async function startAiInterview(root) {
     } catch (err) {
       fail(err);
       if (S === stage) {
-        replay.disabled = !prompt.textContent;
-        listen();
+        replay.disabled = false;
+        if (promptId) listen();
+        else {
+          replay.textContent = 'Retry question';
+          setStatus('Could not load the question. Please retry.');
+        }
       }
     } finally {
       stage.aiBusy = false;
@@ -838,7 +845,7 @@ async function startAiInterview(root) {
   text.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); send.click(); } });
 
   const st = S.data.aiState || {};
-  const total = S.data.questions.length;
+  const total = st.questionCount ?? S.data.questions.length;
   const lastAi = lastLine((t) => t.role === 'ai_agent');
   if (st.questionIndex == null || !lastAi) {
     await turn(null); // greeting + first question
@@ -846,7 +853,7 @@ async function startAiInterview(root) {
     S.progress = { current: Math.min(st.questionIndex + 1, total || st.questionIndex + 1), total: total || st.questionIndex + 1 };
     progress();
     const lastIsAi = S.transcript[S.transcript.length - 1]?.role === 'ai_agent';
-    if (lastIsAi) { await read(lastAi.text); if (S === stage) listen(); } else await turn(null);
+    if (lastIsAi) { promptId = lastAi.id; await read(lastAi.text); if (S === stage) listen(); } else await turn(null);
   }
 }
 

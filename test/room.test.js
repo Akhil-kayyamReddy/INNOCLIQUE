@@ -221,13 +221,26 @@ test('AI interviewer runs the round and produces an AI report', async () => {
   assert.equal(turn.engine, 'rules', 'no API key in tests, so the rules engine runs');
   const again = await rohan.post('/api/interviews/'+id+'/room/ai-turn',{});
   assert.equal(again.body.say,turn.say);
-  const follow = await rohan.post('/api/interviews/'+id+'/room/ai-turn',{answer:'We worked as a team.'});
+  assert.equal(again.body.segment.id,turn.segment.id);
+  const submit = data => rohan.post('/api/interviews/'+id+'/room/ai-turn',data);
+  const answer = {answer:'We worked as a team.',answerTo:turn.segment.id};
+  assert.equal((await submit({answer:answer.answer})).status,400);
+  assert.equal((await rohan.post('/api/interviews/'+id+'/room/transcript',{text:'extra answer'})).status,400);
+  const follow = await submit(answer);
   assert.match(follow.body.say,/handle personally/);
   assert.equal(follow.body.progress.current,1);
+  const retry = await submit(answer);
+  assert.equal(retry.body.segment.id,follow.body.segment.id);
+  assert.equal((await submit({...answer,answer:'different'})).status,409);
+  const resumed = (await rohan.get('/api/interviews/'+id+'/room')).body;
+  assert.equal(resumed.aiState.questionCount,turn.progress.total);
+  assert.equal(resumed.aiState.answeredCount,1);
+  assert.equal(resumed.transcript.filter(t=>t.role==='candidate').length,1);
+  turn = follow.body;
   let guard = 0;
   while (!turn.done && guard++ < 30) {
     const r = await rohan.post(`/api/interviews/${id}/room/ai-turn`, {
-      answer: 'I would design it with idempotent consumers, a dead-letter queue and per-tenant partitions, and measure p99 latency.'
+      answerTo: turn.segment.id, answer: 'I would design it with idempotent consumers, a dead-letter queue and per-tenant partitions, and measure p99 latency.'
     });
     assert.equal(r.status, 200, JSON.stringify(r.body));
     turn = r.body;
@@ -250,4 +263,16 @@ test('a round without its own questions shows the job question kit to the interv
   assert.equal(room.status, 200, JSON.stringify(room.body));
   const texts = room.body.questions.map((q) => q.q);
   assert.ok(texts.includes('Tell us about a complex enterprise workflow you simplified.'), `got: ${texts.join(' | ')}`);
+});
+
+test('a follow-up adds evidence without counting as a second completed question', async () => {
+  const { generateInterviewReport } = await import('../src/services/ai.js');
+  const report = await generateInterviewReport({
+    candidateName:'Rohan', jobTitle:'Developer', answeredCount:1,
+    questions:[{question_text:'Describe your project.'},{question_text:'How did you measure impact?'}],
+    transcript:['We worked on a dashboard.', 'I built the API.'].map(transcript_text => ({speaker_role:'candidate',transcript_text}))
+  });
+  assert.equal(report.engine,'rules');
+  assert.match(report.summary,/answered 1 of 2/);
+  assert.ok(!report.strengths.includes('Completed the screening'));
 });
