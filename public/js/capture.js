@@ -68,9 +68,8 @@ export function bindCapture(root, stage, local) {
       session.draw = setInterval(draw, 100);
       const clip = () => {
         const recorder = new MediaRecorder(stream, {mimeType:'video/webm',videoBitsPerSecond:720000,audioBitsPerSecond:64000});
-        session.recorder = recorder;
         const parts = [];
-        session.finished = new Promise(resolve => {
+        const finished = new Promise(resolve => {
           recorder.ondataavailable = e => { if (e.data.size) parts.push(e.data); };
           recorder.onerror = () => { session.failed = true; };
           recorder.onstop = () => {
@@ -86,7 +85,10 @@ export function bindCapture(root, stage, local) {
             }
           };
         });
+        // Publish a clip only after start succeeds. A failed rollover never emits stop.
         recorder.start();
+        session.recorder = recorder;
+        session.finished = finished;
         session.started = true;
         session.cut = setTimeout(() => { if (recorder.state === 'recording') recorder.stop(); },120000);
       };

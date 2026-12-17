@@ -208,13 +208,25 @@ test('a candidate can book one offered replacement, cannot reassign a host or re
   const url = '/api/interviews/'+r.body.interview.id+'/available-times';
   assert.equal((await jordan.get(url)).status,403);
   assert.equal((await (await signIn({candidate:'Maya Chen'})).get(url)).status,403);
-  const {slots,version} = (await guest.get(url)).body;
+  const setCalendar = status => db().withSystem(d => d.query(
+    "UPDATE calendar_connections SET status=$1 WHERE user_id=$2 AND provider='google'",[status,avery]));
+  try {
+    await setCalendar('expired');
+    const unavailable = await guest.get(url);
+    assert.equal(unavailable.status,409);
+    assert.match(unavailable.body.error,/calendar is unavailable/);
+  } finally {
+    await setCalendar('disconnected');
+  }
+  const offer = await guest.get(url);
+  assert.equal(offer.status,200,JSON.stringify(offer.body));
+  const {slots,version} = offer.body;
   assert.ok(slots.length);
   const choice = {...slots[0],version};
   assert.equal((await guest.post(url,{...choice,interviewerUserId:priya})).status,400);
   assert.equal((await guest.post(url,{...choice,time:'00:01'})).status,409);
   const responses = await Promise.all([guest.post(url,choice),guest.post(url,choice)]);
-  assert.deepEqual(responses.map(r=>r.status).sort(),[200,409]);
+  assert.deepEqual(responses.map(r=>r.status).sort(),[200,409],JSON.stringify(responses.map(r=>r.body)));
   assert.equal((await guest.get(url)).status,409);
   const updated = (await jordan.get('/api/interviews/'+r.body.interview.id)).body;
   assert.equal(updated.time,choice.time);

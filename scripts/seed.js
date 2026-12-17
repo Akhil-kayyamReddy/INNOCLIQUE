@@ -336,7 +336,7 @@ export async function seed({ url = config.migrationDatabaseUrl, log = console.lo
       await ins('availability_windows', { id: sid(`av-alex-${i}`), tenant_id: null, user_id: U('u-alex'), day_of_week: day, start_time: s, end_time: e });
     }
     await ins('calendar_connections', { tenant_id: T1, user_id: U('u-avery'), provider: 'google', external_account_id: 'avery.brooks@northstar.example',
-      primary_calendar_id: 'primary', encrypted_access_token: encrypt('seed-placeholder-token'), status: 'connected' });
+      primary_calendar_id: 'primary', encrypted_access_token: 'revoked', status: 'disconnected' });
     await ins('expert_profiles', { id: sid('exp-alex'), user_id: U('u-alex'), headline: 'Staff Engineer · Distributed Systems', years_experience: 11,
       primary_skills: ['system design', 'aws', 'node.js'], onboarding_step: 3, approval_status: 'in_review', payout_rate_inr: 2400,
       bank_account_encrypted: encrypt('XXXXXX4821'), ifsc_code: 'HDFC0001234', pan_encrypted: encrypt('ABCDE1234F') });

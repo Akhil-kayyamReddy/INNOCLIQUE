@@ -131,7 +131,11 @@ export async function googleBusy(db, userId, start, end) {
   });
   if (!r.ok) return null;
   const data = await r.json();
-  return Object.values(data.calendars || {}).flatMap((x) => x.busy || []);
+  // Google can report a calendar-level failure even on a successful HTTP request.
+  const calendar = data.calendars?.[c.primary_calendar_id || 'primary'];
+  if (!calendar || calendar.errors?.length || !Array.isArray(calendar.busy)) return null;
+  if (calendar.busy.some(b => !(Date.parse(b?.end) > Date.parse(b?.start)))) return null;
+  return calendar.busy;
 }
 
 /* ------------------------------------------------------------------ expert onboarding */
