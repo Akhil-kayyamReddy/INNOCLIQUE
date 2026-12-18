@@ -98,7 +98,6 @@ function showLogin(note = '') {
   const groups = {};
   for (const u of dev?.users || []) (groups[u.tenant_name || 'Senoryx Platform'] ||= []).push(u);
   const directory = Object.entries(groups).sort(([,a],[,b])=>b.length-a.length);
-  const ROLE_LABEL = { platform_admin: 'Platform Superadmin', org_admin: 'Organization Admin', recruiter: 'Recruiter', ai_operator: 'AI Operator', internal_interviewer: 'Internal Interviewer', external_expert: 'External Expert' };
   wrap.innerHTML = `
     <div class="entry">
       <header class="entry-header"><div class="entry-inner">
@@ -199,12 +198,16 @@ function renderSidebar(activeHead, activeHash) {
   const switcher = () => {
     if (me.role === 'expert_applicant') return '<div class="role-box"><label>Workspace</label><div class="ws-name">My expert application</div></div>';
     if (session.dev) {
-      // Prototype "Preview Role": one entry per role, each signing in as that role's demo user.
-      const opts = PREVIEW_ROLES.map(([r, label]) => ({ r, label, target: previewTarget(r) })).filter((o) => o.target);
+      const groups = PREVIEW_GROUPS.map(([label, roles]) => {
+        const options = roles.filter(r => previewTarget(r)).map(r =>
+          `<option value="${r}" ${r === me.role ? 'selected' : ''}>${esc(ROLE_LABEL[r])}</option>`
+        ).join('');
+        return options ? `<optgroup label="${esc(label)}">${options}</optgroup>` : '';
+      }).join('');
       const people = previewPeople(me.role);
       const profiles = people.length > 1 ? `<label for="previewPerson">Preview as</label>
         <select id="previewPerson">${people.map(p => `<option value="${esc(p.id)}" ${p.id === me.user.id && p.tenant_id === me.tenant?.id ? 'selected' : ''}>${esc(p.name)}${people.some(other => other.tenant_id !== p.tenant_id) ? ' · ' + esc(p.tenant_name) : ''}</option>`).join('')}</select>` : '';
-      return `<div class="role-box"><label for="roleSelect">Preview Role</label><select id="roleSelect">${opts.map((o) => `<option value="${esc(o.r)}" ${o.r === me.role ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>
+      return `<div class="role-box"><label for="roleSelect">Preview Role</label><select id="roleSelect">${groups}</select>
         ${profiles}<small class="preview-context">${esc(me.tenant?.name || 'Senoryx Platform')} · Demo</small></div>`;
     }
     if (me.memberships.length > 1 || (me.isPlatformAdmin && me.memberships.length)) {
@@ -285,11 +288,17 @@ async function devSwitch(body, hash = null, message = '') {
 // Views (e.g. the work queue's "Acting as" switch) ask for a dev sign-in through this event.
 window.addEventListener('ic:dev-login', (e) => devSwitch(e.detail.body, e.detail.hash, e.detail.toast));
 
-/** Prototype role order for the dev "Preview Role" picker. */
-const PREVIEW_ROLES = [
-  ['recruiter', 'Recruiter'], ['org_admin', 'Organization Admin'], ['candidate', 'Candidate'],
-  ['internal_interviewer', 'Internal Interviewer'], ['external_expert', 'External Expert'],
-  ['ai_operator', 'AI Operator'], ['platform_admin', 'Platform Superadmin']
+const ROLE_LABEL = {
+  platform_admin: 'Platform Superadmin', org_admin: 'Organization Admin',
+  recruiter: 'Recruiter', internal_interviewer: 'Internal Interviewer',
+  external_expert: 'External Expert', candidate: 'Candidate', ai_operator: 'AI Operator'
+};
+
+// Display order only. Keep the extra AI workspace separate from the six core roles.
+const PREVIEW_GROUPS = [
+  ['Administration', ['platform_admin', 'org_admin']],
+  ['Hiring & interviews', ['recruiter', 'internal_interviewer', 'external_expert', 'candidate']],
+  ['AI workspace', ['ai_operator']]
 ];
 
 function previewPeople(r) {

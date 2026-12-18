@@ -14,15 +14,17 @@ This is the Express/PostgreSQL implementation. The original Statement of Work ac
 
 Development sign-in switches the server session to the selected demo account. Use **Preview as** to compare accounts under the same role. Confirm the person and organization in the sidebar before editing data. Other tabs in the same browser profile share the session.
 
-| Preview Role | What to try |
-|---|---|
-| Recruiter | Open a job, check its candidates and review the work queue. |
-| Organization Admin | Check Settings & Team and compare the two seeded organizations. |
-| Candidate | Review My Interviews and try Avatar Practice. |
-| Internal Interviewer | Review assigned interviews, availability and My Reports. |
-| External Expert | Check onboarding, earnings and assigned reports. |
-| AI Operator | Compare AI Interviews with Interviews, open the Question Bank and try Avatar Practice. |
-| Platform Superadmin | Review organizations, plans, expert applications and background jobs. |
+Section 3.1 of the Statement of Work lists six core roles. The preview puts administrators first and groups the additional AI Operator account separately for the AI workspace described in section 4.3. Display order has no effect on permissions.
+
+| Group | Preview role | What to try |
+|---|---|---|
+| Administration | Platform Superadmin | Review organizations, plans, expert applications and background jobs. |
+| Administration | Organization Admin | Check Settings & Team and compare the two seeded organizations. |
+| Hiring & interviews | Recruiter | Open a job, check its candidates and review the work queue. |
+| Hiring & interviews | Internal Interviewer | Review assigned interviews, availability and My Reports. |
+| Hiring & interviews | External Expert | Check onboarding, earnings and assigned reports. |
+| Hiring & interviews | Candidate | Review My Interviews and try Avatar Practice. |
+| AI workspace | AI Operator | Compare AI Interviews with Interviews, open the Question Bank and try Avatar Practice. |
 
 ## Talking to Mira
 

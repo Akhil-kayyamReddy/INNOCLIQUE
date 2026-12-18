@@ -165,6 +165,7 @@ button {color:inherit}
 input::placeholder,textarea::placeholder {color:#8f9fc3;opacity:1}
 input {accent-color:var(--green)}
 select option {background:var(--bg-2);color:var(--ink)}
+#roleSelect optgroup {background:var(--bg-2);color:var(--brand);font-style:normal}
 button:disabled {cursor:not-allowed}
 .input,select.input,textarea.input,.role-box select {background:var(--bg-2);border-color:var(--line-2);border-radius:9px}
 :is(.input,.role-box select):focus {outline-color:var(--green);border-color:var(--green)}
