@@ -241,7 +241,7 @@ export async function submitIntroduction(db,ctx,video,consent) {
 export async function earnings(db, ctx) {
   const p = await expertProfile(db, ctx);
   const rows = await db.many(
-    `SELECT p.invoice_number, p.description, p.amount_inr, p.tds_inr, p.net_payable_inr, p.status, p.paid_at, p.created_at, j.title AS job_title
+    `SELECT p.invoice_number, p.demo_reference, p.description, p.amount_inr, p.tds_inr, p.net_payable_inr, p.status, p.paid_at, p.created_at, j.title AS job_title
      FROM expert_payouts p LEFT JOIN interviews i ON i.id = p.interview_id LEFT JOIN jobs j ON j.id = i.job_id
      WHERE p.expert_id = $1 ORDER BY p.created_at DESC`,
     [p.id]
@@ -254,7 +254,7 @@ export async function earnings(db, ctx) {
     processing: { amount: processing.reduce((s, r) => s + r.amount_inr, 0), count: processing.length },
     rateInr: p.payout_rate_inr,
     payouts: rows.map((r) => ({
-      invoice: r.invoice_number, title: payoutTitle(r), amount: r.amount_inr, tds: r.tds_inr, net: r.net_payable_inr,
+      invoice: r.invoice_number, demoReference:r.demo_reference, title: payoutTitle(r), amount: r.amount_inr, tds: r.tds_inr, net: r.net_payable_inr,
       status: cap(r.status), date: (r.paid_at || r.created_at)
     }))
   };
@@ -292,7 +292,7 @@ export async function payoutInvoice(db, ctx, invoiceNumber) {
     '',
     `Status:         ${cap(r.status)}${r.paid_at ? ` on ${day(r.paid_at)}` : ''}`,
     '',
-    'Amounts in Indian Rupees. TDS is deducted under section 194J and shown on Form 26AS.'
+    r.demo_reference ? 'SIMULATION ONLY. No money transferred. Reference '+r.demo_reference : 'Amounts in Indian Rupees.'
   ].join('\n');
   return { invoice: r.invoice_number, text };
 }

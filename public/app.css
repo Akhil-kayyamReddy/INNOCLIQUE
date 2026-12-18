@@ -141,3 +141,18 @@ code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#F1F5F9;
 .kit-panel{border:1px solid var(--line);border-radius:10px;background:#F8FAFC;margin-bottom:14px}
 .kit-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 14px}
 .kit-row+.kit-row{border-top:1px solid var(--line)}
+
+.billing-plans {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:12px}
+.billing-plan,.billing-review>div {display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.billing-plan {border:1px solid #dce3ed;border-radius:12px;padding:16px}
+.billing-review {margin:16px 0;background:#f6f8fc;border-radius:12px;padding:10px 16px}
+.billing-review>div {padding:8px 0}
+.billing-review>div:last-child {border-top:1px solid #dce3ed;margin-top:6px;font-size:1.1rem}
+.billing-history>.card {min-width:0}
+@media(max-width:580px) {
+  .topbar .crumb,.topbar .copilot-trigger kbd {display:none}
+  .topbar {padding-inline:12px;gap:8px}
+  .topbar-right {gap:5px}
+  .topbar .copilot-trigger,.topbar .top-pill-btn {padding-inline:8px}
+  .billing-history .table-wrap {max-width:100%}
+}

@@ -2,6 +2,7 @@
 // compliance (tenant_settings), billing, notification rules, alerts,
 // delivery log, manual messages and the audit history (+ CSV export).
 import { z } from 'zod';
+import { orderView } from './billing.js';
 import { config } from '../config.js';
 import {
   parse, forbidden, notFound, conflict, badRequest, ROLE_LABEL, ENTITY_LABEL, randomToken, sha256, encrypt, cap, localParts, tzShort, maskPhone
@@ -236,14 +237,17 @@ export async function billing(db, ctx) {
     [sub?.current_period_start || null]
   );
   const ledger = await db.many('SELECT credit_type, delta_credits, reason, created_at FROM credit_ledger ORDER BY created_at DESC LIMIT 20');
-  const invoices = await db.many('SELECT invoice_number, subtotal_inr, discount_inr, gst_inr, total_inr, status, issued_at, paid_at FROM invoices_inr ORDER BY issued_at DESC LIMIT 12');
+  const pending = ctx.role === 'org_admin' ? await db.one("SELECT * FROM invoices_inr WHERE checkout_mode IS NOT NULL AND status='pending'") : null;
+  const invoices = await db.many('SELECT id,checkout_mode,invoice_number, subtotal_inr, discount_inr, gst_inr, total_inr, status, issued_at, paid_at FROM invoices_inr ORDER BY issued_at DESC LIMIT 12');
   const plans = await db.many('SELECT code, name, monthly_price_inr, included_credits FROM plans WHERE is_active ORDER BY monthly_price_inr');
   return {
     plan: sub ? { code: sub.code, name: sub.name, priceInr: sub.monthly_price_inr, includedCredits: sub.included_credits, status: cap(sub.status), periodEnd: sub.current_period_end, features: sub.features_json } : null,
     credits: { balance, usedThisPeriod: used.reduce((s, u) => s + u.used, 0), byType: Object.fromEntries(used.map((u) => [u.credit_type, u.used])) },
     ledger: ledger.map((l) => ({ type: l.credit_type, delta: l.delta_credits, reason: l.reason, at: l.created_at })),
-    invoices: invoices.map((i) => ({ number: i.invoice_number, subtotal: i.subtotal_inr, discount: i.discount_inr, gst: i.gst_inr, total: i.total_inr, status: cap(i.status), issuedAt: i.issued_at, paidAt: i.paid_at })),
+    invoices: invoices.map((i) => ({ id:i.id,mode:i.checkout_mode,number: i.invoice_number, subtotal: i.subtotal_inr, discount: i.discount_inr, gst: i.gst_inr, total: i.total_inr, status: cap(i.status), issuedAt: i.issued_at, paidAt: i.paid_at })),
     plans: plans.map((p) => ({ code: p.code, name: p.name, priceInr: p.monthly_price_inr, credits: p.included_credits })),
+    mode: ctx.role === 'org_admin' ? config.razorpay.mode : 'disabled',
+    pending: pending ? orderView(pending) : null,
     razorpay: config.razorpay.enabled
   };
 }

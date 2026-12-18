@@ -4,6 +4,7 @@ import {
   api, post, patch, del, esc, $, $$, toast, fail, openModal, closeModal, bindForm, busy, confirmModal, go, refresh,
   statusBadge, fmtDateTime, fmtWhen, inr, plural, session, isAdmin, isHiring, tzLabel
 } from '../core.js';
+import { amount, checkoutPanel, mountCheckout, payoutPanel, mountPayouts } from './billing.js';
 import { introduction, mountIntroduction } from './introduction.js';
 import { openSendCommsModal } from './hiring.js';
 
@@ -214,30 +215,32 @@ async function billingTab(head) {
     crumb: 'Settings / Billing',
     html: `${head}
       <div class="card">
-        <div class="card-head"><div><h2>Plans & Credits (INR)</h2><p>${b.razorpay ? 'Razorpay INR checkout, ' : ''}INR plans, interview credits and GST-ready invoices.</p></div><span class="badge b-blue">INR Billing</span></div>
+        <div class="card-head"><div><h2>Plans & Credits (INR)</h2><p>Review balances, checkout history and invoice summaries.</p></div><span class="badge b-blue">INR Billing</span></div>
       <div class="metrics" style="margin-bottom:0">
         <div class="metric static"><span>Active Plan</span><strong>${esc(b.plan?.name || '—')}</strong><small>${b.plan ? `${inr(b.plan.priceInr)}/mo + GST · ${esc(b.plan.status)}` : 'No subscription'}</small></div>
-        <div class="metric static"><span>Credits Remaining</span><strong>${b.credits.balance}</strong><small>of ${b.plan?.includedCredits ?? '—'} this period</small></div>
+        <div class="metric static"><span>Credits Remaining</span><strong>${b.credits.balance}</strong><small>${b.plan?.includedCredits ?? '—'} included per month</small></div>
         <div class="metric static"><span>Used This Period</span><strong>${b.credits.usedThisPeriod}</strong><small>${Object.entries(b.credits.byType || {}).map(([k, v]) => `${k.replace('_', ' ')} ${v}`).join(' · ') || '—'}</small></div>
-        <div class="metric static"><span>Renews</span><strong style="font-size:1.1rem">${esc(b.plan?.periodEnd ? fmtDateTime(b.plan.periodEnd, { time: false }) : '—')}</strong><small>${b.razorpay ? 'Razorpay checkout enabled' : 'Invoiced (online checkout not configured)'}</small></div>
+        <div class="metric static"><span>Period ends</span><strong style="font-size:1.1rem">${esc(b.plan?.periodEnd ? fmtDateTime(b.plan.periodEnd, { time: false }) : '—')}</strong><small>${b.razorpay ? 'Razorpay test mode' : b.mode==='demo' ? 'Local simulation' : 'Contact support for changes'}</small></div>
       </div>
       </div>
-      <div class="grid-2">
+      ${checkoutPanel(b)}
+      <div class="grid-2 billing-history">
         <div class="card">
-          <div class="card-head"><div><h2>Invoices (GST)</h2></div></div>
-          <div class="table-wrap"><table><thead><tr><th>Invoice</th><th>Subtotal</th><th>GST</th><th>Total</th><th>Status</th></tr></thead>
-          <tbody>${b.invoices.map((i) => `<tr><td><b>${esc(i.number)}</b><span class="sub">${esc(fmtDateTime(i.issuedAt, { time: false }))}</span></td><td>${inr(i.subtotal - i.discount)}</td><td>${inr(i.gst)}</td><td><b>${inr(i.total)}</b></td><td>${statusBadge(i.status)}</td></tr>`).join('') || '<tr><td colspan="5">No invoices yet.</td></tr>'}</tbody></table></div>
+          <div class="card-head"><div><h2>Invoice summaries</h2><p>Latest 12 records. Test entries are marked.</p></div></div>
+          <div class="table-wrap"><table><thead><tr><th>Invoice</th><th>After discount</th><th>GST</th><th>Total</th><th>Status</th></tr></thead>
+          <tbody>${b.invoices.map((i) => `<tr><td><a class="btn btn-sm" href="/api/billing/invoices/${esc(i.id)}" title="${esc(i.number)}" download>${esc(i.mode?'Test · '+i.number.slice(-8):i.number)} ↓</a><span class="sub">${esc(fmtDateTime(i.issuedAt, { time: false }))}</span></td><td>${amount(i.subtotal - i.discount)}</td><td>${amount(i.gst)}</td><td><b>${amount(i.total)}</b></td><td>${statusBadge(i.status)}</td></tr>`).join('') || '<tr><td colspan="5">No invoices yet.</td></tr>'}</tbody></table></div>
         </div>
         <div class="card">
           <div class="card-head"><div><h2>Credit Ledger</h2></div></div>
           ${b.ledger.map((l) => `<div class="list-item" style="flex-wrap:nowrap"><div style="flex:1;min-width:0"><b>${esc(l.reason)}</b><span class="sub">${esc(fmtDateTime(l.at))} · ${esc(l.type.replace('_', ' '))}</span></div><span class="badge ${l.delta < 0 ? 'b-amber' : 'b-green'}">${l.delta > 0 ? '+' : ''}${l.delta}</span></div>`).join('') || '<p class="sub">No ledger entries.</p>'}
         </div>
       </div>
-      <div class="card">
-        <div class="card-head"><div><h2>Available Plans</h2><p>Plan changes are handled by Innoclique support${b.razorpay ? ' or online checkout' : ''}.</p></div></div>
+      ${b.mode==='disabled' ? `<div class="card">
+        <div class="card-head"><div><h2>Available Plans</h2></div></div>
         <div class="table-wrap"><table><thead><tr><th>Plan</th><th>Price</th><th>Interview credits</th></tr></thead>
         <tbody>${b.plans.map((p) => `<tr><td><b>${esc(p.name)}</b>${p.code === b.plan?.code ? ' <span class="badge b-blue">Current</span>' : ''}</td><td>${inr(p.priceInr)}/mo</td><td>${p.credits}</td></tr>`).join('')}</tbody></table></div>
-      </div>`
+      </div>` : ''}`,
+    mount(root) { mountCheckout(root,b); }
   };
 }
 
@@ -502,7 +505,7 @@ export async function earnings() {
         ${e.payouts.map((p) => `<div class="list-item">
           <div><b>${esc(p.invoice)} · ${esc(p.title)}</b><span class="sub">${esc(fmtDateTime(p.date, { time: false }))} · Net ${inr(p.net)} after ${inr(p.tds)} TDS</span></div>
           <div class="btn-row">
-            <span class="badge ${p.status === 'Paid' ? 'b-green' : p.status === 'Failed' ? 'b-red' : 'b-amber'}">${inr(p.amount)} · ${esc(p.status)}</span>
+            <span class="badge ${p.status === 'Paid' ? 'b-green' : p.status === 'Failed' ? 'b-red' : 'b-amber'}">${inr(p.amount)} · ${esc(p.status)}${p.demoReference?' (simulated)':''}</span>
             <a class="btn btn-sm" href="/api/expert/earnings/${encodeURIComponent(p.invoice)}/invoice.txt" download>Invoice</a>
           </div>
         </div>`).join('') || '<p class="sub">No payouts yet.</p>'}
@@ -566,17 +569,17 @@ export async function platformOrgs({ query }) {
 }
 
 export async function platformPlans() {
-  const p = await api('/platform/plans');
+  const [p,payouts] = await Promise.all([api('/platform/plans'),api('/platform/payouts')]);
   return {
     crumb: 'Plans & Billing',
     html: `
-      <div class="page-head"><div><h1>Plans & Billing (INR)</h1><p>Subscription plans, credit packs and coupons. Invoices include 18% GST.</p></div></div>
+      <div class="page-head"><div><h1>Plans & Billing (INR)</h1><p>Subscription plans, coupons and expert payouts. Revenue excludes sandbox checkouts.</p></div></div>
       <div class="card">
-        <div class="card-head"><div><h2>Plans & Credits (INR)</h2><p>Monthly plans with interview credits, coupons and GST-ready invoices.</p></div><span class="badge b-blue">INR Billing</span></div>
+        <div class="card-head"><div><h2>Plans & Credits (INR)</h2><p>Monthly plans, interview credits and coupon reservations.</p></div><span class="badge b-blue">INR Billing</span></div>
         <div class="metrics" style="grid-template-columns:repeat(3,minmax(0,1fr));margin-bottom:0">
           <div class="metric static"><span>Invoiced This Month</span><strong>${inr(p.revenue.month)}</strong><small>Incl. GST</small></div>
           <div class="metric static"><span>Pending Collection</span><strong>${inr(p.revenue.pending)}</strong><small>Unpaid invoices</small></div>
-          <div class="metric static"><span>Currency</span><strong>INR (₹)</strong><small>GST invoicing ready (18%)</small></div>
+          <div class="metric static"><span>Currency</span><strong>INR (₹)</strong><small>Sandbox tax estimate 18%</small></div>
         </div>
       </div>
       <div class="card">
@@ -593,9 +596,11 @@ export async function platformPlans() {
       <div class="card">
         <div class="card-head"><h2>Coupons</h2></div>
         <div class="table-wrap"><table><thead><tr><th>Code</th><th>Discount</th><th>Used</th><th>Valid until</th><th>Status</th></tr></thead>
-        <tbody>${p.coupons.map((c) => `<tr><td><code>${esc(c.code)}</code></td><td>${c.type === 'percent' ? `${c.value}%` : inr(c.value)}</td><td>${c.used}${c.max ? ` / ${c.max}` : ''}</td><td>${c.validUntil ? esc(fmtDateTime(c.validUntil, { time: false })) : '—'}</td><td>${c.active ? '<span class="badge b-green">Active</span>' : '<span class="badge b-gray">Inactive</span>'}</td></tr>`).join('') || '<tr><td colspan="5">No coupons.</td></tr>'}</tbody></table></div>
-      </div>`,
+        <tbody>${p.coupons.map((c) => `<tr><td><code>${esc(c.code)}</code></td><td>${c.type === 'percent' ? `${c.value}%` : inr(c.value)}</td><td>${c.used}${c.max ? ` / ${c.max}` : ''}${c.reserved ? ' · '+c.reserved+' held':''}</td><td>${c.validUntil ? esc(fmtDateTime(c.validUntil, { time: false })) : '—'}</td><td>${c.active ? '<span class="badge b-green">Active</span>' : '<span class="badge b-gray">Inactive</span>'}</td></tr>`).join('') || '<tr><td colspan="5">No coupons.</td></tr>'}</tbody></table></div>
+      </div>
+      ${payoutPanel(payouts)}`,
     mount(root) {
+      mountPayouts(root,payouts);
       $$('[data-save-plan]', root).forEach((b) => b.addEventListener('click', () => busy(b, async () => {
         const tr = b.closest('[data-plan]');
         await patch(`/platform/plans/${tr.dataset.plan}`, { priceInr: Number($('[name=priceInr]', tr).value), credits: Number($('[name=credits]', tr).value), active: $('[name=active]', tr).checked });

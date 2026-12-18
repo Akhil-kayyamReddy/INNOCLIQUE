@@ -14,6 +14,7 @@ import * as interviews from './services/interviews.js';
 import * as room from './services/room.js';
 import * as queue from './services/queue.js';
 import * as reports from './services/reports.js';
+import * as billing from './services/billing.js';
 import * as settings from './services/settings.js';
 import * as experts from './services/experts.js';
 import * as platform from './services/platform.js';
@@ -269,6 +270,13 @@ api.post('/settings/ats/webhooks/:id/test', ADMIN, tx((db, ctx, req) => settings
 api.get('/settings/compliance', HIRING, tx((db, ctx) => settings.getCompliance(db, ctx)));
 api.patch('/settings/compliance', ADMIN, tx((db, ctx, req) => settings.updateCompliance(db, ctx, req.body)));
 api.get('/billing', HIRING, tx((db, ctx) => settings.billing(db, ctx)));
+api.post('/billing/quote', ADMIN, tx((db,ctx,req) => billing.quote(db,ctx,req.body)));
+api.post('/billing/checkout', ADMIN, tx((db,ctx,req) => billing.startCheckout(db,ctx,req.body)));
+api.post('/billing/checkout/:id/refresh', ADMIN, tx((db,ctx,req) => billing.reconcile(db,ctx,req.params.id)));
+api.post('/billing/checkout/:id/simulate', ADMIN, tx((db,ctx,req) => billing.simulate(db,ctx,req.params.id,req.body)));
+api.get('/billing/invoices/:id', ADMIN, tx(async (db,ctx,req,res) => sendFile(res,await billing.invoice(db,ctx,req.params.id))));
+api.get('/platform/payouts', PLATFORM, tx(db => billing.payouts(db)));
+api.post('/platform/payouts/:id/simulate', PLATFORM, tx((db,ctx,req) => billing.reviewPayout(db,ctx,req.params.id,req.body)));
 
 /* ------------------------------------------------------------------ alerts & comms */
 api.get('/alerts', TENANT_STAFF, tx((db, ctx) => settings.listAlerts(db, ctx)));

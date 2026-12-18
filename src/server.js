@@ -6,6 +6,7 @@ import path from 'node:path';
 import express from 'express';
 import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
+import { webhook as razorpayWebhook } from './services/billing.js';
 import { config } from './config.js';
 import { pool } from './db.js';
 import { HttpError } from './lib/util.js';
@@ -58,6 +59,7 @@ export function createApp() {
   app.use('/api/v1/ats', express.json({ limit: '1mb' }), ats);
   if (!config.isProd) app.use('/api/dev', devSink);
 
+  app.post('/api/billing/razorpay/webhook',express.raw({type:'application/json',limit:'256kb',inflate:false}),razorpayWebhook);
   app.use(express.json({ limit: '8mb' }));
   app.use(cookieParser());
   app.use(sessionMiddleware);
