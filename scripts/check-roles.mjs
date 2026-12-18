@@ -32,7 +32,13 @@ try {
   await page.goto(origin);
   await page.getByRole('button',{name:/Jordan Lee/}).click();
   await loaded(homes.recruiter,'recruiter');
-  assert.deepEqual(await page.locator('#roleSelect option').evaluateAll(os=>os.map(o=>o.value)),Object.keys(homes));
+  assert.deepEqual(await page.locator('#roleSelect optgroup').evaluateAll(groups =>
+    groups.map(group => [group.label, [...group.children].map(option => option.value)])), [
+    ['Administration', ['platform_admin','org_admin']],
+    ['Hiring & interviews', ['recruiter','internal_interviewer','external_expert','candidate']],
+    ['AI workspace', ['ai_operator']]
+  ]);
+  assert.equal(await page.inputValue('#roleSelect'),'recruiter');
   for (const [role,home] of Object.entries(homes)) {
     if(role !== 'recruiter') await select(role,home);
     const links = await page.locator('#sidebar nav a').evaluateAll(as=>as.map(a=>a.getAttribute('href')));
