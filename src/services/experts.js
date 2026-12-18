@@ -5,16 +5,17 @@ import jwt from 'jsonwebtoken';
 import { config } from '../config.js';
 import { parse, forbidden, notFound, badRequest, DAYS, encrypt, decrypt, cap, tzShort } from '../lib/util.js';
 import { audit } from './events.js';
-import { putObject } from './storage.js';
+import { putObject, deleteObject } from './storage.js';
 import { ROLES, can } from '../auth.js';
 
 const staffOnly = (ctx) => { if (ctx.kind !== 'staff' || ctx.role === 'platform_admin') throw forbidden(); };
+const availabilityAccess = ctx => { if (ctx.kind !== 'applicant') staffOnly(ctx); };
 // External experts work across organizations, so their windows are platform-wide (tenant_id NULL).
-const windowTenant = (ctx) => (ctx.role === 'external_expert' ? null : ctx.tenantId);
+const windowTenant = (ctx) => (ctx.role === 'external_expert' || ctx.kind === 'applicant' ? null : ctx.tenantId);
 
 /* ------------------------------------------------------------------ availability */
 export async function getAvailability(db, ctx, userId = null) {
-  staffOnly(ctx);
+  availabilityAccess(ctx);
   const target = userId && can(ctx, ROLES.HIRING) ? userId : ctx.userId;
   const rows = await db.many(
     'SELECT id, day_of_week, start_time, end_time, timezone FROM availability_windows WHERE user_id = $1 AND is_active ORDER BY day_of_week, start_time',
@@ -29,12 +30,13 @@ export async function getAvailability(db, ctx, userId = null) {
 }
 
 export async function addWindow(db, ctx, input) {
-  staffOnly(ctx);
+  availabilityAccess(ctx);
   const d = parse(z.object({
     day: z.union([z.coerce.number().int().min(0).max(6), z.enum(DAYS)]),
-    start: z.string().regex(/^\d{2}:\d{2}$/), end: z.string().regex(/^\d{2}:\d{2}$/), timezone: z.string().optional()
+    start: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/), end: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/), timezone: z.string().optional()
   }), input);
   const dow = typeof d.day === 'number' ? d.day : DAYS.indexOf(d.day);
+  await db.query("SELECT pg_advisory_xact_lock(hashtext($1))",['availability:'+ctx.userId]);
   if (d.end <= d.start) throw badRequest('End time must be after start time.');
   const overlap = await db.one(
     `SELECT 1 FROM availability_windows WHERE user_id = $1 AND is_active AND day_of_week = $2 AND start_time < $4::time AND end_time > $3::time`,
@@ -42,6 +44,7 @@ export async function addWindow(db, ctx, input) {
   );
   if (overlap) throw badRequest(`That overlaps an existing ${DAYS[dow]} window.`);
   const tz = d.timezone || (await db.val('SELECT timezone FROM users WHERE id = $1', [ctx.userId])) || 'Asia/Kolkata';
+  try { new Intl.DateTimeFormat('en',{timeZone:tz}); } catch { throw badRequest('Choose a valid timezone.'); }
   const w = await db.one(
     `INSERT INTO availability_windows (tenant_id, user_id, day_of_week, start_time, end_time, timezone) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`,
     [windowTenant(ctx), ctx.userId, dow, d.start, d.end, tz]
@@ -51,7 +54,7 @@ export async function addWindow(db, ctx, input) {
 }
 
 export async function removeWindow(db, ctx, id) {
-  staffOnly(ctx);
+  availabilityAccess(ctx);
   const w = await db.one('DELETE FROM availability_windows WHERE id = $1 AND user_id = $2 RETURNING day_of_week, start_time, end_time', [id, ctx.userId]);
   if (!w) throw notFound('Availability window');
   if (ctx.tenantId) await audit(db, ctx, { entityType: 'availability', entityId: id, action: 'deleted', summary: `Removed weekly window ${DAYS[w.day_of_week]} ${w.start_time.slice(0, 5)}–${w.end_time.slice(0, 5)}` });
@@ -131,14 +134,18 @@ export async function googleBusy(db, userId, start, end) {
   });
   if (!r.ok) return null;
   const data = await r.json();
-  return Object.values(data.calendars || {}).flatMap((x) => x.busy || []);
+  // Google can report a calendar-level failure even on a successful HTTP request.
+  const calendar = data.calendars?.[c.primary_calendar_id || 'primary'];
+  if (!calendar || calendar.errors?.length || !Array.isArray(calendar.busy)) return null;
+  if (calendar.busy.some(b => !(Date.parse(b?.end) > Date.parse(b?.start)))) return null;
+  return calendar.busy;
 }
 
 /* ------------------------------------------------------------------ expert onboarding */
 export const ONBOARDING_STEPS = ['Account Setup', 'Professional Profile', 'KYC Verification', 'Weekly Availability', 'Recorded Verification Interview'];
 
 async function expertProfile(db, ctx) {
-  if (ctx.role !== 'external_expert') throw forbidden('This area is for external experts.');
+  if (!['external_expert','expert_applicant'].includes(ctx.role)) throw forbidden('This area is for external experts.');
   let p = await db.one('SELECT * FROM expert_profiles WHERE user_id = $1', [ctx.userId]);
   if (!p) p = await db.one(`INSERT INTO expert_profiles (user_id, onboarding_step, approval_status) VALUES ($1, 1, 'draft') RETURNING *`, [ctx.userId]);
   return p;
@@ -152,12 +159,13 @@ export async function getOnboarding(db, ctx) {
     step: p.onboarding_step, steps: ONBOARDING_STEPS, approval: cap(p.approval_status.replace('_', ' ')),
     profile: { headline: p.headline, years: p.years_experience, skills: p.primary_skills, rateInr: p.payout_rate_inr, ifsc: p.ifsc_code, hasBank: Boolean(p.bank_account_encrypted), hasPan: Boolean(p.pan_encrypted) },
     kyc: kyc.map((k) => ({ type: k.doc_type, status: cap(k.verification_status), at: k.created_at })),
+    hasIntroduction: Boolean(p.intro_key && new Date(p.intro_expires_at) > new Date()),
     availabilityWindows: windows
   };
 }
 
 const StepInput = z.object({
-  headline: z.string().trim().min(3).max(160).optional(), years: z.coerce.number().min(0).max(60).optional(), skills: z.array(z.string().trim().min(1)).max(20).optional(),
+  headline: z.string().trim().min(3).max(160).optional(), years: z.coerce.number().min(0).max(60).optional(), skills: z.array(z.string().trim().min(1).max(100)).max(20).optional(),
   pan: z.string().trim().regex(/^[A-Z]{5}[0-9]{4}[A-Z]$/, 'PAN must look like ABCDE1234F').optional(),
   bankAccount: z.string().trim().regex(/^\d{9,18}$/, 'Bank account must be 9–18 digits').optional(),
   ifsc: z.string().trim().regex(/^[A-Z]{4}0[A-Z0-9]{6}$/, 'IFSC must look like HDFC0001234').optional(),
@@ -167,23 +175,29 @@ const StepInput = z.object({
 /** Completes the expert's current onboarding step after validating what that step needs. */
 export async function completeStep(db, ctx, input) {
   const d = parse(StepInput, input);
-  const p = await expertProfile(db, ctx);
+  const profile = await expertProfile(db, ctx);
+  const p = await db.one('SELECT * FROM expert_profiles WHERE id=$1 FOR UPDATE',[profile.id]);
+  if (['suspended','rejected'].includes(p.approval_status)) throw forbidden('This application is closed.');
   const step = p.onboarding_step; // 1-based count of completed steps
   if (step >= ONBOARDING_STEPS.length) return getOnboarding(db, ctx);
-  const next = step + 1;
+  let next = step + 1;
   if (next === 2) {
     const headline = d.headline || p.headline;
     if (!headline) throw badRequest('Add a professional headline.');
     await db.query('UPDATE expert_profiles SET headline = $2, years_experience = COALESCE($3, years_experience), primary_skills = COALESCE($4, primary_skills) WHERE id = $1',
       [p.id, headline, d.years ?? null, d.skills || null]);
   } else if (next === 3) {
-    const hasDoc = Number(await db.val('SELECT COUNT(*) FROM expert_kyc_documents WHERE expert_id = $1', [p.id])) > 0;
+    const hasDoc = Number(await db.val("SELECT COUNT(*) FROM expert_kyc_documents WHERE expert_id = $1 AND verification_status <> 'rejected'", [p.id])) > 0;
     if (!d.document && !hasDoc) throw badRequest('Upload a KYC document (PAN, masked Aadhaar or passport).');
     if (!(d.pan || p.pan_encrypted) || !(d.bankAccount || p.bank_account_encrypted) || !(d.ifsc || p.ifsc_code)) throw badRequest('Enter your PAN, bank account number and IFSC for payouts.');
     if (d.document) {
       const m = /^data:([\w/.+-]+);base64,(.+)$/.exec(d.document.dataUrl);
       if (!m || !['application/pdf', 'image/png', 'image/jpeg'].includes(m[1])) throw badRequest('KYC documents must be PDF, PNG or JPEG.');
-      const obj = await putObject(`experts/${p.id}/kyc/${d.document.type}-${Date.now()}.${m[1].split('/')[1].replace('jpeg', 'jpg')}`, Buffer.from(m[2], 'base64'), m[1]);
+      const bytes = Buffer.from(m[2], 'base64');
+      const signature = { 'application/pdf':'255044462d', 'image/png':'89504e470d0a1a0a', 'image/jpeg':'ffd8ff' }[m[1]];
+      if (bytes.length > 5242880 || !bytes.subarray(0,8).toString('hex').startsWith(signature))
+        throw badRequest('The document must match the selected file format and be at most 5 MB.');
+      const obj = await putObject(`experts/${p.id}/kyc/${d.document.type}-${crypto.randomUUID()}.${m[1].split('/')[1].replace('jpeg', 'jpg')}`, bytes, m[1]);
       await db.query(`INSERT INTO expert_kyc_documents (expert_id, doc_type, s3_bucket, s3_key, kms_key_id) VALUES ($1,$2,$3,$4,$5)`, [p.id, d.document.type, obj.bucket, obj.key, obj.kmsKeyId]);
     }
     await db.query(`UPDATE expert_profiles SET pan_encrypted = COALESCE($2, pan_encrypted), bank_account_encrypted = COALESCE($3, bank_account_encrypted), ifsc_code = COALESCE($4, ifsc_code) WHERE id = $1`,
@@ -191,8 +205,11 @@ export async function completeStep(db, ctx, input) {
   } else if (next === 4) {
     const n = Number(await db.val('SELECT COUNT(*) FROM availability_windows WHERE user_id = $1 AND is_active', [ctx.userId]));
     if (!n) throw badRequest('Add at least one weekly availability window first (Availability page).');
-  } else if (next === 5) {
-    // The verification interview is reviewed by the platform team, who approve the expert.
+    // Reuse an unexpired introduction after a document correction.
+    if (p.intro_key && new Date(p.intro_expires_at) > new Date()) next = 5;
+  }
+  if (next === 5) {
+    if (!p.intro_key || new Date(p.intro_expires_at) <= new Date()) throw badRequest('Submit a recorded introduction for review first.');
     await db.query(`UPDATE expert_profiles SET approval_status = 'in_review' WHERE id = $1`, [p.id]);
   }
   await db.query('UPDATE expert_profiles SET onboarding_step = $2 WHERE id = $1', [p.id, next]);
@@ -200,6 +217,25 @@ export async function completeStep(db, ctx, input) {
     await audit(db, ctx, { entityType: 'expert', entityId: p.id, action: 'onboarding_step', summary: `Completed onboarding step ${next}: ${ONBOARDING_STEPS[next - 1]}` });
   }
   return getOnboarding(db, ctx);
+}
+
+export async function submitIntroduction(db,ctx,video,consent) {
+  if (consent !== 'yes') throw badRequest('Please confirm permission to store your introduction for review.');
+  const profile = await expertProfile(db,ctx);
+  const current = await db.one('SELECT * FROM expert_profiles WHERE id=$1 FOR UPDATE',[profile.id]);
+  if (['rejected','suspended'].includes(current.approval_status)) throw forbidden('This application is closed.');
+  if (current.onboarding_step !== 4) throw badRequest('Complete profile, documents and availability first.');
+  if (!Buffer.isBuffer(video) || video.length < 1024 || video.readUInt32BE(0) !== 0x1a45dfa3 || !video.subarray(0,100).includes('webm'))
+    throw badRequest('Record a WebM introduction before submitting.');
+  const obj = await putObject('experts/'+current.id+'/intro/'+crypto.randomUUID()+'.webm',video,'video/webm');
+  try {
+    await db.query(`UPDATE expert_profiles SET intro_bucket=$2, intro_key=$3, intro_consent_at=NOW(), intro_expires_at=NOW()+interval '30 days'
+      WHERE id=$1`,[current.id,obj.bucket,obj.key]);
+    return await completeStep(db,ctx,{});
+  } catch (err) {
+    await deleteObject(obj.bucket,obj.key);
+    throw err;
+  }
 }
 
 export async function earnings(db, ctx) {

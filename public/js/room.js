@@ -8,6 +8,12 @@ import {
   modeBadge, statusBadge, session, isCandidate, isHiring, CONSENT_LABEL
 } from './core.js';
 
+import { avatar, mountAvatar } from './avatar.js';
+import { bindCapture } from './capture.js';
+import { speaker, voiceAnswer } from './speech.js';
+import { checkMotion } from './motion.js';
+import { wireCaptions } from './provider-captions.js';
+
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const local = { id: null, stream: null, failed: null, micOn: true, camOn: true };
 let S = null; // live-stage state for the room on screen
@@ -43,12 +49,14 @@ function attachVideos(root) {
     if (stream && hasVideoStream(stream) && local.camOn) { v.srcObject = stream; v.hidden = false; v.play?.().catch(() => {}); } else { v.hidden = true; }
   });
   $$('video[data-remote]', root).forEach((v) => {
-    if (S?.remoteVideo) { v.srcObject = S.remoteVideo; v.hidden = false; v.play?.().catch(() => {}); } else v.hidden = true;
+    const share = S?.remoteShare || S?.localShare;
+    v.style.objectFit = share ? 'contain' : 'cover';
+    if (share || S?.remoteVideo) { v.srcObject = share || S.remoteVideo; v.hidden = false; v.play?.().catch(() => {}); } else v.hidden = true;
   });
 }
 const hasVideoStream = (s) => s.getVideoTracks?.().length > 0;
 
-function makeRecognizer({ onFinal, onInterim }) {
+function makeRecognizer({ onFinal, onInterim, onError }) {
   if (!SR) return null;
   const r = new SR();
   r.lang = 'en-IN';
@@ -67,32 +75,17 @@ function makeRecognizer({ onFinal, onInterim }) {
   // recognition cannot run here, so stop instead of restarting in a loop.
   r.onerror = (e) => {
     if (e.error === 'no-speech' || e.error === 'aborted') return;
-    if (active) toast(`Speech recognition stopped (${e.error}). You can type instead.`, 'error');
+    if (!active) return;
     active = false;
+    toast(`Speech recognition stopped (${e.error}). You can type instead.`, 'error');
+    onError?.();
   };
-  r.onend = () => { if (active) setTimeout(() => { try { r.start(); } catch { /* already started */ } }, 250); };
+  r.onend = () => { if (active) setTimeout(() => { if (!active) return; try { r.start(); } catch { /* already started */ } }, 250); };
   return {
     start() { if (active) return; active = true; try { r.start(); } catch { /* already started */ } },
     stop() { active = false; try { r.stop(); } catch { /* not started */ } },
     get active() { return active; }
   };
-}
-
-function speak(text) {
-  return new Promise((resolve) => {
-    if (!text || !('speechSynthesis' in window)) return resolve();
-    const u = new SpeechSynthesisUtterance(text);
-    const voices = speechSynthesis.getVoices();
-    const v = voices.find((x) => /en[-_]IN/i.test(x.lang)) || voices.find((x) => /^en/i.test(x.lang));
-    if (v) u.voice = v;
-    let done = false;
-    const finish = () => { if (!done) { done = true; resolve(); } };
-    u.onend = finish;
-    u.onerror = finish;
-    speechSynthesis.cancel();
-    speechSynthesis.speak(u);
-    setTimeout(finish, Math.min(45000, 1500 + text.length * 75)); // some browsers never fire onend
-  });
 }
 
 function loadScript(src) {
@@ -106,30 +99,62 @@ function loadScript(src) {
 
 /** Joins the VideoSDK meeting (only when the server returned a join config). Untested without real keys. */
 async function joinVideoSdk(cfg, name) {
+  const stage = S;
   await loadScript(cfg.jsUrl);
+  if (S !== stage) return null;
   const VS = window.VideoSDK;
   if (!VS) throw new Error('Video SDK did not initialise.');
   VS.config(cfg.token);
   stopLocalMedia(); // VideoSDK captures the devices itself
-  const meeting = VS.initMeeting({ meetingId: cfg.roomId, name, micEnabled: local.micOn, webcamEnabled: local.camOn });
+  const meeting = VS.initMeeting({ meetingId: cfg.roomId, participantId: cfg.participantId, name, micEnabled: local.micOn, webcamEnabled: local.camOn });
   const toStream = (stream) => new MediaStream([stream.track]);
+  const setShare = (key, value) => {
+    if (S !== stage) return;
+    stage[key] = value;
+    const root = document.getElementById('content');
+    if (stage.wbOpen && value) { stage.wbOpen = false; renderStage(root); }
+    attachVideos(root);
+    paintDock(root);
+  };
+  meeting.localParticipant.on('stream-disabled', stream => {
+    if (S === stage && stream.kind === 'audio') S.localAudio = null;
+    if (stream.kind === 'share') setShare('localShare', null);
+  });
   meeting.localParticipant.on('stream-enabled', (stream) => {
-    if (stream.kind === 'video' && S) { S.localVideo = toStream(stream); attachVideos(document.getElementById('content')); }
+    if (S === stage && stream.kind === 'audio') S.localAudio = toStream(stream);
+    if (stream.kind === 'share') setShare('localShare', toStream(stream));
+    if (stream.kind === 'video' && S === stage) { S.localVideo = toStream(stream); attachVideos(document.getElementById('content')); }
   });
   meeting.on('participant-joined', (p) => {
     p.on('stream-enabled', (stream) => {
-      if (!S) return;
+      if (S !== stage) return;
+      if (stream.kind === 'share') setShare('remoteShare', toStream(stream));
       if (stream.kind === 'video') { S.remoteVideo = toStream(stream); attachVideos(document.getElementById('content')); }
       if (stream.kind === 'audio') {
         const a = document.getElementById('remoteAudio') || Object.assign(document.body.appendChild(document.createElement('audio')), { id: 'remoteAudio', autoplay: true });
-        a.srcObject = toStream(stream);
+        S.remoteAudio = toStream(stream);
+        a.srcObject = S.remoteAudio;
         a.play?.().catch(() => {});
       }
     });
-    p.on('stream-disabled', (stream) => { if (stream.kind === 'video' && S) { S.remoteVideo = null; attachVideos(document.getElementById('content')); } });
+    p.on('stream-disabled', (stream) => { if (S === stage && stream.kind === 'audio') S.remoteAudio = null; if (stream.kind === 'share') setShare('remoteShare', null); if (stream.kind === 'video' && S === stage) { S.remoteVideo = null; attachVideos(document.getElementById('content')); } });
   });
-  meeting.on('participant-left', () => { if (S) { S.remoteVideo = null; attachVideos(document.getElementById('content')); } });
-  meeting.join();
+  meeting.on('participant-left', () => { if (S === stage) { S.remoteVideo = null; S.remoteShare = null; S.remoteAudio = null; S.stopRecording?.(); attachVideos(document.getElementById('content')); } });
+  if (cfg.captions && !stage.isAi && stage.role !== 'observer') {
+    stage.stopCaptions = wireCaptions(meeting, {
+      host: stage.role === 'host', candidateId: cfg.candidateId, active: () => S === stage,
+      save: segment => post(`/interviews/${stage.id}/room/transcript`, segment),
+      warn: message => toast(message, 'error')
+    });
+  }
+  stage.meeting = meeting;
+  try {
+    await meeting.join();
+  } catch (err) {
+    stage.meeting = null;
+    try { await meeting.leave(); } catch { /* not connected */ }
+    throw err;
+  }
   return meeting;
 }
 
@@ -152,11 +177,24 @@ export async function room({ params }) {
 /** Router hook: tear down live connections; keep the camera only while staying in this room. */
 export function leaveRoom(nextHash = '') {
   if (S) {
+    S.releaseRecording?.();
     S.es?.close();
     S.rec?.stop();
     clearInterval(S.timer);
-    if (S.meeting && !nextHash.startsWith(`#/room/${S.id}`)) { try { S.meeting.leave(); } catch { /* ignore */ } }
-    if ('speechSynthesis' in window) speechSynthesis.cancel();
+    clearInterval(S.pingTimer);
+    if (S.localShare) {
+      if (S.meeting?.disableScreenShare) Promise.resolve().then(S.meeting.disableScreenShare.bind(S.meeting)).catch(() => {});
+      S.localShare.getTracks().forEach(track => track.stop());
+    }
+    if (S.meeting) {
+      const meeting = S.meeting;
+      const stopping = S.stopCaptions?.();
+      Promise.race([stopping, new Promise(resolve => setTimeout(resolve, 2000))])
+        .then(() => meeting.leave()).catch(() => {});
+    }
+    S.cancelAnswer?.();
+    S.voice?.stop();
+    S.releaseAvatar?.();
     S = null;
   }
   if (local.id && !nextHash.startsWith(`#/room/${local.id}`)) { stopLocalMedia(); local.id = null; }
@@ -224,6 +262,7 @@ function lobby(id, data) {
             return `<label class="check-row"><input type="checkbox" data-consent="${t}"><span><b>${esc(CONSENT_LABEL[t][0])}${required ? '' : ' (optional)'}:</b> ${esc(CONSENT_LABEL[t][1])}</span></label>`;
           }).join('')}
           ${cand ? `<p class="sub" style="margin-bottom:10px">Policy ${esc(L.policyVersion)}. Your answers are recorded in an audit log. ${iv.modeCode !== 'human_video' ? 'An AI interviewer will ask the questions; a person reviews the results.' : ''}</p>` : ''}
+          <div id="motionNote" aria-live="polite"></div>
           <button type="button" class="btn btn-primary" id="joinBtn" style="width:100%;border-radius:99px;padding:11px 16px;margin-top:4px">${esc(joinLabel)}</button>
           ${!SR && iv.modeCode !== 'human_video' && cand ? '<p class="sub" style="margin-top:8px">Tip: this browser has no speech recognition — you can type your answers instead.</p>' : ''}
         </div>
@@ -275,6 +314,14 @@ function lobby(id, data) {
             if (!/^\d{6}$/.test(body.code)) throw new Error('Enter the 6-digit code from your email (use “Send code” first).');
           }
         }
+        if (body.consents?.ai_face_anti_spoof) {
+          const consent = $('[data-consent="ai_face_anti_spoof"]', root);
+          const note = $('#motionNote', root);
+          btn.textContent = 'Checking camera…';
+          body.motion = await checkMotion($('video[data-local]', root), note, consent);
+          if (!btn.isConnected || !consent.checked) return;
+          note.textContent = body.motion === 'completed' ? 'Motion check complete.' : 'Motion check needs review. You can still join.';
+        }
         btn.textContent = 'Joining…';
         await post(`/interviews/${id}/room/join`, body);
         refresh();
@@ -294,23 +341,26 @@ function stage(id, data) {
   const isAi = iv.modeCode !== 'human_video';
   // Assigned in mount(): the router tears down the previous view (and the old S) after building this one.
   const st = {
-    id, data, role, isAi, myId: session.me.user.id,
+    id, data, role, isAi, messages: [], chatDraft: '', myId: session.me.user.id,
     transcript: data.transcript.slice(), bookmarks: data.bookmarks.slice(), strokes: data.whiteboard.strokes.slice(),
     drawerOpen: role !== 'candidate', tab: role === 'candidate' ? 'Transcript' : 'Questions', wbOpen: false,
     captionsOn: true, caption: '', presence: 1, color: '#0B6EFD', aiBusy: false, aiStatus: '', progress: null, remoteVideo: null, localVideo: null
   };
-  const tabs = role === 'candidate' ? ['Transcript'] : ['Questions', 'Resume', 'Transcript'];
+  const tabs = role === 'candidate' ? ['Transcript'] : ['Questions', 'Resume', 'Job', 'Transcript'];
+  if (!isAi && role !== 'observer') tabs.push('Chat');
   return {
     crumb: 'Interview Room',
     html: `
       <div class="meet-shell" id="meetShell">
         <div class="meet-top">
           <div class="btn-row">
-            <span class="meet-pill-dark"><span style="color:#EF4444">●</span> <span id="recTimer">REC · 00:00</span></span>
+            <span class="meet-pill-dark"><span id="recTimer">Elapsed · 00:00</span></span>
             <span class="meet-pill-dark">${esc(iv.jobTitle)} · ${esc(iv.mode)}</span>
             <span class="meet-pill-dark" id="presencePill">1 in room</span>
+            <span id="captureStatus" role="status" style="color:#fecaca;font-weight:bold" hidden>● Recording</span>
+            <span class="meet-pill-dark" id="roomLatency" title="Round trip to the application server">Checking connection…</span>
           </div>
-          <div class="btn-row">${spoofShield(data.antiSpoof)}</div>
+          <div class="btn-row">${data.motion ? '<span class="meet-shield muted">Camera motion: ' + esc(data.motion) + '</span>' : spoofShield(data.antiSpoof)}</div>
         </div>
         <div class="meet-body">
           <div class="meet-stage" id="meetStage"></div>
@@ -324,9 +374,11 @@ function stage(id, data) {
           <div class="dock-center">
             <button type="button" class="dock-btn" id="dMic">Mic</button>
             <button type="button" class="dock-btn" id="dCam">Cam</button>
+            ${!isAi && role !== 'observer' ? '<button type="button" class="dock-btn" id="dShare" disabled>Share screen</button>' : ''}
             ${role !== 'observer' && !isAi ? `<button type="button" class="dock-btn" id="dCC" title="${SR ? 'Live captions (browser speech recognition)' : 'Speech recognition is not available in this browser'}">CC</button>` : ''}
             ${!isAi ? '<button type="button" class="dock-btn" id="dWb">Whiteboard</button>' : ''}
             ${role !== 'candidate' ? `<button type="button" class="dock-btn accent" id="dBookmark"><span>★ Bookmark (<span id="bmCount">${st.bookmarks.length}</span>)</span></button>` : ''}
+            ${(isAi ? role === 'candidate' : role === 'host') ? '<button type="button" class="dock-btn" id="recordRoom" disabled>Record</button>' : ''}
             <button type="button" class="dock-btn end" id="dEnd">${data.canEnd ? (role === 'candidate' ? 'Finish & Submit' : 'End Call') : 'Leave'}</button>
           </div>
           <div class="dock-right">${tabs.map((t) => `<button type="button" class="dock-btn" data-drawer-tab="${t}">${t}</button>`).join('')}</div>
@@ -339,15 +391,22 @@ function stage(id, data) {
       paintDock(root);
       bindDock(root);
       startTimer(root);
+      monitorLatency(st, root);
       openEvents(root);
       if (!data.media.enabled) await ensureLocalMedia(id);
       else {
-        try { S.meeting = await joinVideoSdk(data.media, data.me.name); } catch (err) { fail(err); await ensureLocalMedia(id); }
+        try { await joinVideoSdk(data.media, data.me.name); } catch (err) {
+          if (S !== st) return;
+          fail(err);
+          $('#heroStatus', root).textContent = 'VideoSDK connection failed. Reload to reconnect.';
+          return;
+        }
       }
       if (S !== st) return;
       attachVideos(root);
       paintDock(root);
-      if (!isAi && role !== 'observer') startCaptions(root);
+      bindCapture(root,st,local);
+      if (!isAi && role !== 'observer' && !data.media.captions) startCaptions(root);
       if (isAi && role === 'candidate') startAiInterview(root);
     }
   };
@@ -393,9 +452,9 @@ function renderStage(root) {
     initWhiteboard(root);
   } else {
     stageEl.innerHTML = `
-      <div class="meet-hero speaking" id="hero">
+      <div class="meet-hero speaking ${iv.modeCode === 'ai_avatar' ? 'avatar-room' : ''}" id="hero">
         <video data-remote autoplay playsinline hidden class="hero-video"></video>
-        <div class="hero-avatar ${isAi ? 'ai-orb' : ''}" id="heroAvatar">${isAi ? 'AI' : esc(initials(partner))}</div>
+        ${iv.modeCode === 'ai_avatar' ? avatar : `<div class="hero-avatar ${isAi ? 'ai-orb' : ''}" id="heroAvatar">${isAi ? 'AI' : esc(initials(partner))}</div>`}
         <p style="margin-top:16px;font-size:.95rem;font-weight:600;color:#E2E8F0;position:relative">${esc(partner)}</p>
         <p style="font-size:.78rem;color:#94A3B8;margin-top:2px;position:relative" id="heroStatus">${isAi ? (role === 'candidate' ? 'Connecting…' : 'Observing the AI interview') : (data.media.enabled ? 'Connected' : 'Waiting for media (local dev room)')}</p>
         <span class="hero-name">${esc(partner)}${isAi ? '' : role === 'candidate' ? '' : ' · Candidate'}</span>
@@ -404,14 +463,18 @@ function renderStage(root) {
       </div>
       ${isAi && role === 'candidate' ? `
         <div class="ai-answer" id="aiAnswer">
-          <div class="ai-answer-head"><b id="aiProgress">Starting…</b><span class="sub" id="aiHint">${SR ? 'Speak your answer — it is transcribed as you talk. Edit if needed, then send.' : 'Type your answer, then send.'}</span></div>
+          <div class="ai-answer-head"><b id="aiProgress">Starting…</b><span class="sub" id="aiHint">${session.features.localSpeech ? 'Speak or type. Audio is transcribed on this PC. Review your answer before sending.' : SR ? 'Speak your answer — it is transcribed as you talk. Edit if needed, then send.' : 'Type your answer, then send.'}</span></div>
+          <div class="ai-question"><span id="spokenPrompt" aria-live="polite"></span>
+            <button type="button" class="btn btn-sm" id="aiReplay" disabled>Replay</button></div>
           <textarea id="aiText" class="input" rows="3" placeholder="Your answer…" disabled></textarea>
           <div class="btn-row" style="justify-content:flex-end;margin-top:8px">
-            ${SR ? '<button type="button" class="btn btn-sm" id="aiMic">🎙 Pause mic</button>' : ''}
+            ${SR || session.features.localSpeech ? '<button type="button" class="btn btn-sm" id="aiMic" disabled>Pause dictation</button>' : ''}
             <button type="button" class="btn btn-sm btn-primary" id="aiSend" disabled>Send answer</button>
           </div>
         </div>` : ''}`;
   }
+  S.releaseAvatar?.();
+  S.releaseAvatar = mountAvatar(stageEl);
   attachVideos(root);
   showCaption(root);
 }
@@ -420,7 +483,7 @@ function showCaption(root, interim) {
   const el = $('#captions', root);
   if (!el) return;
   const line = interim ? { name: S.data.me.name, text: interim } : lastLine();
-  if (!S.captionsOn || !line) { el.hidden = true; return; }
+  if (!S.captionsOn || !line || (line.role === 'ai_agent' && S.role === 'candidate' && $('#spokenPrompt', root))) { el.hidden = true; return; }
   el.hidden = false;
   el.textContent = `${line.name}: “${line.text.length > 220 ? `${line.text.slice(0, 220)}…` : line.text}”`;
 }
@@ -433,13 +496,33 @@ function renderDrawer(root) {
   $('#drawerTitle', root).textContent = S.tab;
   const body = $('#drawerBody', root);
   const { data } = S;
-  if (S.tab === 'Questions') {
+  if (S.tab === 'Chat') {
+    const stage = S;
+    body.innerHTML = `<p class="sub">Live messages disappear when you leave. They are separate from the transcript.</p>
+      <div id="chatFeed" aria-live="polite"></div>
+      <form id="roomChat"><input class="input" name="message" maxlength="750" aria-label="Message" placeholder="Write a message…" required>
+        <button type="submit" class="btn btn-primary btn-sm">Send</button></form>`;
+    $('[data-drawer-tab="Chat"]', root).textContent = 'Chat';
+    const field = $('#roomChat input', root);
+    field.value = stage.chatDraft;
+    field.oninput = () => { stage.chatDraft = field.value; };
+    paintChat(root);
+    bindForm($('#roomChat', root), async ({message}) => {
+      const sent = await post(`/interviews/${stage.id}/room/chat`, {text: message});
+      if (stage !== S) return;
+      if (stage.chatDraft === message) { stage.chatDraft = ''; field.value = ''; }
+      addMessage(root, sent);
+    });
+  } else if (S.tab === 'Job') {
+    body.innerHTML = `<h3>${esc(data.interview.jobTitle)}</h3><p class="sub">${esc([data.orgName, data.details?.department, data.details?.location].filter(Boolean).join(' · '))}</p>
+      <p style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(data.details?.description || 'No description available.')}</p>`;
+  } else if (S.tab === 'Questions') {
     body.innerHTML = data.questions.map((q, i) => `<div class="list-item" style="display:block"><div style="font-weight:650;font-size:.84rem">Q${i + 1}. ${esc(q.q)}</div><div class="sub" style="margin-top:3px"><b>Sample answer:</b> ${esc(q.sample)}</div></div>`).join('') || '<p class="sub">No questions in this round\'s kit.</p>';
   } else if (S.tab === 'Resume') {
     const c = data.candidate;
-    body.innerHTML = `<p style="font-weight:650;margin-bottom:4px">${esc(c.name)}</p><p class="sub" style="margin-bottom:10px">${esc(c.email || '')}</p><p style="font-size:.84rem;margin-bottom:12px;white-space:pre-wrap">${esc(c.resume || 'No resume summary.')}</p>${c.match != null ? `<span class="badge b-blue">AI profile match: ${c.match}%</span>` : ''}`;
+    body.innerHTML = `<p style="font-weight:650;margin-bottom:4px">${esc(c.name)}</p><p class="sub" style="margin-bottom:10px">${esc(c.email || '')}</p><p style="font-size:.84rem;margin-bottom:12px;white-space:pre-wrap">${esc(data.details?.resume || c.resume || 'No resume summary.')}</p>${c.match != null ? `<span class="badge b-blue">AI profile match: ${c.match}%</span>` : ''}`;
   } else {
-    body.innerHTML = `${S.transcript.map((t) => `<div class="list-item" style="display:block"><b>${esc(t.name)}</b> <span class="sub" style="display:inline">${fmtMs(t.startMs)}</span><div class="sub" style="color:#334155">${esc(t.text)}</div></div>`).join('') || `<p class="sub">${S.isAi ? 'The conversation appears here.' : SR ? 'Live captions appear here as people speak (turn on CC).' : 'Speech recognition is not available in this browser, so no live captions.'}</p>`}
+    body.innerHTML = `${S.transcript.map((t) => `<div class="list-item" style="display:block"><b>${esc(t.name)}</b> <span class="sub" style="display:inline">${fmtMs(t.startMs)}</span><div class="sub" style="color:#334155">${esc(t.text)}</div></div>`).join('') || `<p class="sub">${S.isAi ? 'The conversation appears here.' : (SR || S.data.media.captions) ? 'Live captions appear here as people speak (turn on CC).' : 'Speech recognition is not available in this browser, so no live captions.'}</p>`}
       ${S.bookmarks.length ? `<div style="margin-top:12px"><b style="font-size:.78rem;color:var(--brand-dark)">★ Bookmarked Evidence (${S.bookmarks.length})</b>${S.bookmarks.map((b) => `<div class="sub bm-note">${esc(b.note)}</div>`).join('')}</div>` : ''}`;
     body.scrollTop = body.scrollHeight;
   }
@@ -450,16 +533,80 @@ function paintDock(root) {
   const cam = $('#dCam', root);
   if (mic) { mic.textContent = local.micOn ? 'Mic On' : 'Mic Off'; mic.classList.toggle('muted', !local.micOn); }
   if (cam) { cam.textContent = local.camOn ? 'Cam On' : 'Cam Off'; cam.classList.toggle('muted', !local.camOn); }
+  const share = $('#dShare', root);
+  if (share) {
+    share.disabled = !S.localShare && (Boolean(S.remoteShare) || (S.data.media.enabled && !S.meeting));
+    share.textContent = S.localShare ? 'Stop sharing' : S.meeting ? 'Share screen' : 'Preview screen';
+    share.classList.toggle('active', Boolean(S.localShare));
+  }
   $('#dCC', root)?.classList.toggle('active', S.captionsOn);
   $('#dWb', root)?.classList.toggle('active', S.wbOpen);
 }
 
+function monitorLatency(stage, root) {
+  const ping = async () => {
+    const start = performance.now();
+    let label;
+    try {
+      const r = await fetch('/healthz', { cache: 'no-store', signal: AbortSignal.timeout(4500) });
+      if (!r.ok) throw new Error();
+      label = 'Server · ' + Math.round(performance.now() - start) + ' ms';
+    } catch { label = 'Server unreachable'; }
+    if (S === stage) $('#roomLatency', root).textContent = label;
+  };
+  ping();
+  stage.pingTimer = setInterval(ping, 15000);
+}
+function paintChat(root) {
+  const feed = $('#chatFeed', root);
+  if (!feed) return;
+  feed.innerHTML = S.messages.map(m => `<p><b>${esc(m.name)}</b> · ${esc(new Date(m.at).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}))}<br>${esc(m.text)}</p>`).join('');
+  feed.scrollTop = feed.scrollHeight;
+}
+function addMessage(root, message) {
+  if (S.messages.some(m => m.id === message.id)) return;
+  S.messages.push(message);
+  if (S.messages.length > 100) S.messages.shift();
+  if (S.drawerOpen && S.tab === 'Chat') paintChat(root);
+  else {
+    const tab = $('[data-drawer-tab="Chat"]', root);
+    if (tab) tab.textContent = 'Chat •';
+  }
+}
+
 function bindDock(root) {
+  const share = $('#dShare', root);
+  share?.addEventListener('click', async () => {
+    const stage = S;
+    share.disabled = true;
+    try {
+      if (stage.meeting) {
+        if (stage.localShare) await stage.meeting.disableScreenShare();
+        else await stage.meeting.enableScreenShare();
+      } else if (stage.localShare) {
+        stage.localShare.getTracks().forEach(track => track.stop());
+        stage.localShare = null;
+      } else {
+        if (!navigator.mediaDevices?.getDisplayMedia) throw new Error('Screen capture is unavailable in this browser.');
+        const stream = await navigator.mediaDevices.getDisplayMedia({ video:true, audio:false });
+        if (S !== stage) { stream.getTracks().forEach(t => t.stop()); return; }
+        stage.localShare = stream;
+        stream.getVideoTracks()[0].onended = () => {
+          if (S === stage && stage.localShare === stream) { stage.localShare = null; paintDock(root); attachVideos(root); }
+        };
+        if (stage.wbOpen) { stage.wbOpen = false; renderStage(root); }
+        toast('Preview only. This local room has no video relay.');
+      }
+    } catch (err) { if (err.name !== 'NotAllowedError') fail(err); }
+    finally { if (stage === S) { paintDock(root); attachVideos(root); } }
+  });
   $('#dMic', root).addEventListener('click', () => {
     local.micOn = !local.micOn;
     applyTrackState();
     if (S.meeting) { try { local.micOn ? S.meeting.unmuteMic() : S.meeting.muteMic(); } catch { /* sdk */ } }
-    if (!local.micOn) S.rec?.stop(); else if (S.captionsOn && !S.isAi) S.rec?.start();
+    if (S.isAi) S.syncDictation?.();
+    else if (!local.micOn) S.rec?.stop();
+    else if (S.captionsOn) S.rec?.start();
     paintDock(root);
   });
   $('#dCam', root).addEventListener('click', () => {
@@ -470,7 +617,7 @@ function bindDock(root) {
     paintDock(root);
   });
   $('#dCC', root)?.addEventListener('click', () => {
-    if (!SR) return toast('Live captions need a browser with speech recognition (e.g. Chrome or Edge).', 'error');
+    if (!SR && !S.data.media.captions) return toast('Live captions need a browser with speech recognition (e.g. Chrome or Edge).', 'error');
     S.captionsOn = !S.captionsOn;
     if (S.captionsOn && local.micOn) S.rec?.start(); else S.rec?.stop();
     showCaption(root);
@@ -491,7 +638,10 @@ function bindDock(root) {
       : 'Leave the call? You can rejoin while it is still running.';
     if (!(await confirmModal(data.canEnd ? (role === 'candidate' ? 'Finish interview?' : 'End call?') : 'Leave call?', msg, { confirmLabel: data.canEnd ? (role === 'candidate' ? 'Finish' : 'End Call') : 'Leave', danger: true }))) return;
     try {
-      const r = await post(`/interviews/${S.id}/room/end`, {});
+      const stage = S;
+      await stage.stopRecording?.();
+      if (S !== stage) return;
+      const r = await post(`/interviews/${stage.id}/room/end`, {});
       if (r.ended) { toast(role === 'candidate' ? 'Interview ended' : 'Interview ended — ready for quick AI-assisted feedback'); refresh(); } else go(isAi || role !== 'candidate' ? '#/interviews' : '#/interviews');
     } catch (err) { fail(err); }
   });
@@ -504,7 +654,7 @@ function bindDock(root) {
 
 function startTimer(root) {
   const started = S.data.interview.startedAt ? new Date(S.data.interview.startedAt).getTime() : Date.now();
-  const tick = () => { const el = $('#recTimer', root); if (el) el.textContent = `REC · ${fmtMs(Date.now() - started)}`; };
+  const tick = () => { const el = $('#recTimer', root); if (el) el.textContent = `Elapsed · ${fmtMs(Date.now() - started)}`; };
   tick();
   S.timer = setInterval(tick, 1000);
 }
@@ -513,6 +663,8 @@ function openEvents(root) {
   const es = new EventSource(`/api/interviews/${S.id}/room/events`);
   S.es = es;
   const on = (name, fn) => es.addEventListener(name, (e) => { if (!S || S.es !== es) return; try { fn(JSON.parse(e.data)); } catch (err) { console.error(err); } });
+  on('capture', ({active}) => { $('#captureStatus',root).hidden = !active; });
+  on('chat', message => addMessage(root, message));
   on('transcript', (seg) => {
     if (S.transcript.some((t) => t.id === seg.id)) return;
     S.transcript.push(seg);
@@ -521,7 +673,7 @@ function openEvents(root) {
   });
   on('presence', (p) => { S.presence = p.count; const el = $('#presencePill', root); if (el) el.textContent = `${p.count} in room`; });
   on('joined', (p) => { if (p.name !== S.data.me.name) toast(`${p.name} joined`); });
-  on('left', (p) => { if (p.name !== S.data.me.name) toast(`${p.name} left the call`); });
+  on('left', (p) => { if (p.role === 'candidate') S.stopRecording?.(); if (p.name !== S.data.me.name) toast(`${p.name} left the call`); });
   on('wb_stroke', ({ stroke, from }) => { if (from === S.myId) return; S.strokes.push(stroke); drawStroke($('#wbCanvas', root), stroke); });
   on('wb_clear', () => { S.strokes = []; const c = $('#wbCanvas', root); c?.getContext('2d').clearRect(0, 0, c.width, c.height); });
   on('wb_text', ({ text }) => { const t = $('#wbText', root); S.data.whiteboard.text = text; if (t && document.activeElement !== t) t.value = text; });
@@ -537,7 +689,7 @@ function openEvents(root) {
 
 /* ------------------------------------------------------------------ captions (human calls) */
 function startCaptions(root) {
-  if (!SR || !hasAudio()) return;
+  if (!SR || (!hasAudio() && !S.meeting)) return;
   S.rec = makeRecognizer({
     onInterim: (t) => { if (t) showCaption(root, t); },
     onFinal: async (text) => {
@@ -554,53 +706,120 @@ async function startAiInterview(root) {
   const micBtn = $('#aiMic', root);
   let finalBuf = '';
   const setStatus = (s) => { const el = $('#heroStatus', root); if (el) el.textContent = s; };
-  const setOrb = (speaking) => $('#heroAvatar', root)?.classList.toggle('talking', speaking);
-  const progress = () => { if (S.progress) $('#aiProgress', root).textContent = `Question ${S.progress.current} of ${S.progress.total}`; };
-
-  if (SR) {
-    S.rec = makeRecognizer({
-      onInterim: (t) => { text.value = `${finalBuf}${finalBuf && t ? ' ' : ''}${t}`; },
-      onFinal: (t) => { finalBuf = `${finalBuf}${finalBuf ? ' ' : ''}${t}`; text.value = finalBuf; send.disabled = false; }
-    });
-    micBtn?.addEventListener('click', () => {
-      if (S.rec.active) { S.rec.stop(); micBtn.textContent = '🎙 Resume mic'; } else { S.rec.start(); micBtn.textContent = '🎙 Pause mic'; }
+  const stage = S;
+  const replay = $('#aiReplay', root);
+  const prompt = $('#spokenPrompt', root);
+  let promptId = null;
+  stage.voice = speaker(root, media => stage.captureAudio?.(media));
+  let speaking = false, paused = false, answering = false, recording = false;
+  const offline = session.features.localSpeech && micBtn;
+  if (offline) {
+    stage.cancelAnswer = voiceAnswer({
+      button: micBtn, field: text, status: $('#heroStatus', root), stream: () => stage.localAudio || local.stream,
+      onBusy(busy) {
+        recording = busy;
+        replay.disabled = text.disabled = busy;
+        send.disabled = busy || !text.value.trim();
+      }
     });
   }
-  text.addEventListener('input', () => { finalBuf = text.value; send.disabled = !text.value.trim(); });
+  stage.syncDictation = () => {
+    if (S !== stage || !answering) return;
+    if (offline) {
+      if (!local.micOn) stage.cancelAnswer();
+      micBtn.disabled = !local.micOn || !(hasAudio() || stage.localAudio);
+      if (!recording) {
+        micBtn.textContent = micBtn.disabled ? 'Mic off' : 'Speak answer';
+        setStatus('Waiting for your answer');
+      }
+      return;
+    }
+    const available = SR && local.micOn && (hasAudio() || stage.meeting);
+    if (micBtn) {
+      micBtn.disabled = !available;
+      micBtn.textContent = !available ? 'Mic off' : paused ? 'Resume dictation' : 'Pause dictation';
+    }
+    if (available && !paused) stage.rec?.start();
+    else stage.rec?.stop();
+    setStatus(stage.rec?.active ? 'Listening…' : 'Waiting for your answer');
+  };
+  const read = async line => {
+    prompt.textContent = line;
+    speaking = true;
+    answering = false;
+    stage.rec?.stop();
+    if (micBtn) micBtn.disabled = true;
+    replay.disabled = false;
+    replay.textContent = 'Skip audio';
+    setStatus('Speaking…');
+    const ok = await stage.voice.say(line);
+    speaking = false;
+    if (stage !== S) return;
+    replay.textContent = 'Replay';
+    if (!ok) $('#aiHint', root).textContent = 'Read the question below. You can type your answer.';
+  };
+  replay.onclick = async () => {
+    if (speaking) { stage.voice.stop(); return; }
+    if (stage.aiBusy) return;
+    if (!promptId) return turn(null);
+    stage.aiBusy = true;
+    send.disabled = true;
+    await read(prompt.textContent);
+    if (S !== stage) return;
+    stage.aiBusy = false;
+    listen();
+  };
+  const progress = () => { if (S.progress) $('#aiProgress', root).textContent = `Question ${S.progress.current} of ${S.progress.total}`; };
+
+  if (SR && !offline) {
+    S.rec = makeRecognizer({
+      onError: () => { paused = true; stage.syncDictation(); },
+      onInterim: (t) => { if (!answering || !stage.rec.active) return; text.value = `${finalBuf}${finalBuf && t ? ' ' : ''}${t}`; },
+      onFinal: (t) => { if (!answering || !stage.rec.active) return; finalBuf = `${finalBuf}${finalBuf ? ' ' : ''}${t}`; text.value = finalBuf; send.disabled = false; }
+    });
+    micBtn?.addEventListener('click', () => {
+      paused = !paused;
+      stage.syncDictation();
+    });
+  }
+  text.addEventListener('input', () => { finalBuf = text.value; send.disabled = recording || !answering || !text.value.trim(); });
 
   const listen = () => {
-    if (!S) return;
+    if (S !== stage) return;
+    answering = true;
     text.disabled = false;
     send.disabled = !text.value.trim();
-    setStatus(SR && local.micOn && hasAudio() ? 'Listening…' : 'Waiting for your answer');
-    if (SR && local.micOn && hasAudio()) S.rec?.start();
+    stage.syncDictation();
     text.focus();
   };
 
   const turn = async (answer) => {
-    if (S.aiBusy) return;
+    if (S.aiBusy || recording) return;
     S.aiBusy = true;
+    answering = false;
+    replay.disabled = true;
+    if (micBtn) micBtn.disabled = true;
     S.rec?.stop();
     text.disabled = true;
     send.disabled = true;
     setStatus('Thinking…');
     try {
-      const r = await post(`/interviews/${S.id}/room/ai-turn`, answer ? { answer } : {});
-      if (!S) return;
+      const r = await post(`/interviews/${S.id}/room/ai-turn`, answer ? { answer, answerTo:promptId } : {});
+      if (S !== stage) return;
       finalBuf = '';
       text.value = '';
       if (r.progress) { S.progress = r.progress; progress(); }
       if (r.say) {
+        promptId = r.segment?.id;
         if (r.segment && !S.transcript.some((t) => t.id === r.segment.id)) S.transcript.push(r.segment);
         showCaption(root);
         if (S.drawerOpen && S.tab === 'Transcript') renderDrawer(root);
-        setStatus('Speaking…');
-        setOrb(true);
-        await speak(r.say);
-        setOrb(false);
+        await read(r.say);
       }
-      if (!S) return;
+      if (S !== stage) return;
       if (r.done) {
+        await stage.stopRecording?.();
+        if (S !== stage) return;
         setStatus('Interview complete');
         $('#aiAnswer', root).innerHTML = '<b>That completes your interview — thank you!</b><span class="sub">Taking you to a short feedback form…</span>';
         setTimeout(refresh, 1500);
@@ -609,9 +828,16 @@ async function startAiInterview(root) {
       listen();
     } catch (err) {
       fail(err);
-      if (S) listen();
+      if (S === stage) {
+        replay.disabled = false;
+        if (promptId) listen();
+        else {
+          replay.textContent = 'Retry question';
+          setStatus('Could not load the question. Please retry.');
+        }
+      }
     } finally {
-      if (S) S.aiBusy = false;
+      stage.aiBusy = false;
     }
   };
 
@@ -619,7 +845,7 @@ async function startAiInterview(root) {
   text.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); send.click(); } });
 
   const st = S.data.aiState || {};
-  const total = S.data.questions.length;
+  const total = st.questionCount ?? S.data.questions.length;
   const lastAi = lastLine((t) => t.role === 'ai_agent');
   if (st.questionIndex == null || !lastAi) {
     await turn(null); // greeting + first question
@@ -627,7 +853,7 @@ async function startAiInterview(root) {
     S.progress = { current: Math.min(st.questionIndex + 1, total || st.questionIndex + 1), total: total || st.questionIndex + 1 };
     progress();
     const lastIsAi = S.transcript[S.transcript.length - 1]?.role === 'ai_agent';
-    if (lastIsAi) { setStatus('Speaking…'); setOrb(true); await speak(lastAi.text); setOrb(false); listen(); } else await turn(null);
+    if (lastIsAi) { promptId = lastAi.id; await read(lastAi.text); if (S === stage) listen(); } else await turn(null);
   }
 }
 

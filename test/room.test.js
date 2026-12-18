@@ -66,6 +66,18 @@ async function candidateFromInvite(token) {
   return { c, id };
 }
 
+test('candidate room code locks after five incorrect attempts', async () => {
+  const { c, id } = await candidateFromInvite('dev-invite-maya-chen');
+  const { devCode } = (await c.post(`/api/interviews/${id}/room/otp`)).body;
+  assert.match(devCode, /^\d{6}$/);
+  const join = (code) => c.post(`/api/interviews/${id}/room/join`, { code, consents: ALL_CONSENTS, device: DEVICE });
+  for (let i = 0; i < 5; i++) {
+    assert.equal((await join(devCode === '000000' ? '111111' : '000000')).status, 400);
+  }
+  assert.equal((await join(devCode)).status, 429);
+  assert.equal((await c.get('/api/me/profile')).body.otpVerified, false);
+});
+
 test('human interview room: OTP, consent, live events, whiteboard, scorecard and report', async () => {
   const { c: maya, id } = await candidateFromInvite('dev-invite-maya-chen');
 
@@ -90,11 +102,13 @@ test('human interview room: OTP, consent, live events, whiteboard, scorecard and
   });
   assert.equal(noConsent.status, 400);
   assert.match(noConsent.body.error, /consent/i);
+  assert.equal((await maya.get('/api/me/profile')).body.otpVerified, true, 'verification persists separately from consent');
 
   const joined = await maya.post(`/api/interviews/${id}/room/join`, { consents: ALL_CONSENTS, device: DEVICE });
   assert.equal(joined.status, 200, JSON.stringify(joined.body));
   assert.equal(joined.body.joined, true);
-  assert.equal(joined.body.antiSpoof?.simulated, true, 'anti-spoof is clearly labelled as simulated');
+  assert.equal(joined.body.antiSpoof, null, 'never manufacture an identity score');
+  assert.equal(joined.body.motion, 'unavailable');
 
   // Host joins
   const hostId = joined.body.interview.interviewerUserId;
@@ -105,12 +119,26 @@ test('human interview room: OTP, consent, live events, whiteboard, scorecard and
   assert.equal(hostRoom.me.role, 'host');
   assert.equal(hostRoom.candidate.name, 'Maya Chen');
 
+  assert.ok(hostRoom.details.description);
+  assert.equal(joined.body.details, undefined);
   // Live events reach the other side
   const stream = listen(host, id);
   await stream.ready;
   await stream.waitFor((e) => e.event === 'presence');
+  const chat = '/api/interviews/' + id + '/room/chat';
+  assert.equal((await maya.post(chat,{ text:'   ' })).status,400);
+  assert.equal((await (await signIn('Sam Iyer')).post(chat,{text:'hello'})).status,404);
+  const sent = await maya.post(chat,{text:'  Can we use the board?  ',name:'Fake'});
+  assert.equal(sent.status,200);
+  const message = await stream.waitFor(e => e.event === 'chat');
+  assert.equal(message.data.name,'Maya Chen');
+  assert.equal(message.data.text,'Can we use the board?');
+  assert.ok(!(await host.get('/api/interviews/'+id+'/room')).body.transcript.some(s => s.text === message.data.text));
   const line = 'I would shard the table by tenant and use a GSI for lookups.';
-  assert.equal((await maya.post(`/api/interviews/${id}/room/transcript`, { text: line })).status, 200);
+  const caption = () => maya.post(`/api/interviews/${id}/room/transcript`, { text: line, eventId: 'sdk-1' });
+  const first = await caption();
+  assert.equal(first.status, 200);
+  assert.equal((await caption()).body.id, first.body.id);
   const t = await stream.waitFor((e) => e.event === 'transcript');
   assert.equal(t.data.text ?? t.data.segment?.text, line);
 
@@ -154,7 +182,13 @@ test('human interview room: OTP, consent, live events, whiteboard, scorecard and
   const rep = (await recruiter.get(`/api/reports/${id}`)).body;
   assert.equal(rep.scorecards.length, 1);
   assert.equal(rep.scorecards[0].score, 84);
-  assert.ok(rep.transcript.some((s) => s.text === line));
+  assert.equal(rep.transcript.filter(s => s.text === line).length, 1);
+  const vtt = await recruiter.get(`/api/reports/${id}/transcript.vtt`);
+  assert.equal(vtt.status, 200);
+  assert.match(vtt.body, /^WEBVTT/);
+  assert.ok(vtt.body.includes('Maya Chen: ' + line));
+  assert.match(vtt.headers.get('content-type'), /text\/vtt/);
+  assert.equal((await maya.get(`/api/reports/${id}/transcript.vtt`)).status, 403);
   assert.ok(rep.bookmarks.some((b) => b.note === 'Strong partitioning answer'));
   assert.deepEqual(rep.consents.map((x) => x.type).sort(), ['ai_face_anti_spoof', 'data_processing_dpdp', 'recording_transcription']);
   assert.ok(rep.consents.every((x) => x.policy === 'dpdp-2026.1' && x.granted));
@@ -176,17 +210,37 @@ test('human interview room: OTP, consent, live events, whiteboard, scorecard and
 test('AI interviewer runs the round and produces an AI report', async () => {
   const { c: rohan, id } = await candidateFromInvite('dev-invite-rohan');
   const otp = (await rohan.post(`/api/interviews/${id}/room/otp`)).body;
-  const joined = await rohan.post(`/api/interviews/${id}/room/join`, { code: otp.devCode, consents: ALL_CONSENTS, device: DEVICE });
+  const joined = await rohan.post(`/api/interviews/${id}/room/join`, { code: otp.devCode, consents: ALL_CONSENTS, device: DEVICE, motion: 'completed' });
+  assert.equal(joined.body.motion, 'completed');
+  assert.equal(joined.body.antiSpoof, null);
   assert.equal(joined.status, 200, JSON.stringify(joined.body));
   assert.notEqual(joined.body.interview.modeCode, 'human_video');
 
   let turn = (await rohan.post(`/api/interviews/${id}/room/ai-turn`, {})).body;
   assert.ok(turn.say, 'the AI opens the interview');
   assert.equal(turn.engine, 'rules', 'no API key in tests, so the rules engine runs');
+  const again = await rohan.post('/api/interviews/'+id+'/room/ai-turn',{});
+  assert.equal(again.body.say,turn.say);
+  assert.equal(again.body.segment.id,turn.segment.id);
+  const submit = data => rohan.post('/api/interviews/'+id+'/room/ai-turn',data);
+  const answer = {answer:'We worked as a team.',answerTo:turn.segment.id};
+  assert.equal((await submit({answer:answer.answer})).status,400);
+  assert.equal((await rohan.post('/api/interviews/'+id+'/room/transcript',{text:'extra answer'})).status,400);
+  const follow = await submit(answer);
+  assert.match(follow.body.say,/handle personally/);
+  assert.equal(follow.body.progress.current,1);
+  const retry = await submit(answer);
+  assert.equal(retry.body.segment.id,follow.body.segment.id);
+  assert.equal((await submit({...answer,answer:'different'})).status,409);
+  const resumed = (await rohan.get('/api/interviews/'+id+'/room')).body;
+  assert.equal(resumed.aiState.questionCount,turn.progress.total);
+  assert.equal(resumed.aiState.answeredCount,1);
+  assert.equal(resumed.transcript.filter(t=>t.role==='candidate').length,1);
+  turn = follow.body;
   let guard = 0;
   while (!turn.done && guard++ < 30) {
     const r = await rohan.post(`/api/interviews/${id}/room/ai-turn`, {
-      answer: 'I would design it with idempotent consumers, a dead-letter queue and per-tenant partitions, and measure p99 latency.'
+      answerTo: turn.segment.id, answer: 'I would design it with idempotent consumers, a dead-letter queue and per-tenant partitions, and measure p99 latency.'
     });
     assert.equal(r.status, 200, JSON.stringify(r.body));
     turn = r.body;
@@ -209,4 +263,16 @@ test('a round without its own questions shows the job question kit to the interv
   assert.equal(room.status, 200, JSON.stringify(room.body));
   const texts = room.body.questions.map((q) => q.q);
   assert.ok(texts.includes('Tell us about a complex enterprise workflow you simplified.'), `got: ${texts.join(' | ')}`);
+});
+
+test('a follow-up adds evidence without counting as a second completed question', async () => {
+  const { generateInterviewReport } = await import('../src/services/ai.js');
+  const report = await generateInterviewReport({
+    candidateName:'Rohan', jobTitle:'Developer', answeredCount:1,
+    questions:[{question_text:'Describe your project.'},{question_text:'How did you measure impact?'}],
+    transcript:['We worked on a dashboard.', 'I built the API.'].map(transcript_text => ({speaker_role:'candidate',transcript_text}))
+  });
+  assert.equal(report.engine,'rules');
+  assert.match(report.summary,/answered 1 of 2/);
+  assert.ok(!report.strengths.includes('Completed the screening'));
 });

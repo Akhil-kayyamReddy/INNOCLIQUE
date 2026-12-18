@@ -9,6 +9,20 @@ import { openTaskCount, teamsFor } from './queue.js';
 
 const verdictLabel = (v) => (v ? cap(v) : null);
 
+// Generate plain-text cues. Never interpret transcript content as WebVTT markup.
+export function toWebVtt(transcript) {
+  const stamp = ms => {
+    const pad = (n, width = 2) => String(Math.floor(n)).padStart(width, '0');
+    return pad(ms / 3600000) + ':' + pad(ms / 60000 % 60) + ':' + pad(ms / 1000 % 60) + '.' + pad(ms % 1000, 3);
+  };
+  const safe = value => String(value).replace(/\s+/g, ' ').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+  const rows = [...transcript].sort((a, b) => a.atMs - b.atMs);
+  return 'WEBVTT\n\n' + rows.map(({ atMs, endMs, text, name }, i) => {
+    const end = endMs > atMs ? endMs : Math.min(atMs + 4000, rows[i+1]?.atMs ?? Infinity);
+    return stamp(atMs) + ' --> ' + stamp(Math.max(atMs + 1, end)) + '\n' + safe(name) + ': ' + safe(text) + '\n\n';
+  }).join('');
+}
+
 function spoofLabel(s) {
   if (!s) return { label: 'Not captured', status: 'pending' };
   if (s.is_spoof_detected) return { label: s.flag_reason || 'Flagged for review', status: 'flagged', score: s.liveness_score, simulated: s.simulated };
@@ -74,7 +88,7 @@ export async function getReport(db, ctx, interviewId) {
     : [];
   const ai = await db.one('SELECT * FROM ai_interview_reports WHERE interview_id = $1', [interviewId]);
   const spoof = await db.one(`SELECT *, (raw_signal_json->>'simulated')::boolean AS simulated FROM anti_spoof_events WHERE interview_id = $1 ORDER BY captured_at DESC LIMIT 1`, [interviewId]);
-  const transcript = await db.many('SELECT speaker_role, speaker_name, start_ms, transcript_text FROM interview_transcript_segments WHERE interview_id = $1 ORDER BY sequence_no', [interviewId]);
+  const transcript = await db.many('SELECT speaker_role, speaker_name, start_ms, end_ms, transcript_text FROM interview_transcript_segments WHERE interview_id = $1 ORDER BY sequence_no', [interviewId]);
   const bookmarks = await db.many(
     `SELECT b.note, b.timestamp_ms, u.full_name AS by, r.snapshot_media_id FROM interview_bookmarks b
      LEFT JOIN users u ON u.id = b.created_by LEFT JOIN whiteboard_revisions r ON r.id = b.whiteboard_rev_id
@@ -86,7 +100,7 @@ export async function getReport(db, ctx, interviewId) {
      WHERE interview_id = $1 AND subject_type = 'candidate' ORDER BY consent_type, recorded_at DESC`,
     [interviewId]
   );
-  const media = await db.many(`SELECT id, asset_type, created_at, retention_until FROM room_media_assets WHERE interview_id = $1 AND deleted_at IS NULL ORDER BY created_at`, [interviewId]);
+  const media = await db.many(`SELECT id, asset_type, created_at, retention_until FROM room_media_assets WHERE interview_id = $1 AND deleted_at IS NULL AND retention_until > NOW() ORDER BY created_at`, [interviewId]);
   const roomFeedback = await db.one('SELECT experience_rating, audio_video_rating, comments FROM candidate_room_feedback WHERE interview_id = $1', [interviewId]);
   const scoreboard = await db.one('SELECT * FROM job_scoreboard_entries WHERE application_id = $1', [iv.application_id]);
   const human = scorecards.length ? Math.round(scorecards.reduce((s, x) => s + x.overall_score, 0) / scorecards.length) : null;
@@ -100,6 +114,7 @@ export async function getReport(db, ctx, interviewId) {
     verdict: verdictLabel(latest?.recommendation) || 'Pending review',
     strengths: latest?.strengths || (ai ? (ai.strengths_json || []).join('; ') : ''),
     gaps: latest?.areas_to_develop || (ai ? (ai.weaknesses_json || []).join('; ') : ''),
+    motion: await db.val("SELECT motion_check FROM interview_participants WHERE interview_id=$1 AND participant_type='candidate'", [interviewId]),
     antiSpoof: spoofLabel(spoof),
     scorecards: scorecards.map((s) => ({
       id: s.id, reviewer: s.reviewer_name || 'AI', reviewerRole: s.reviewer_role, score: s.overall_score, verdict: verdictLabel(s.recommendation),
@@ -110,7 +125,7 @@ export async function getReport(db, ctx, interviewId) {
       score: ai.overall_ai_score, model: ai.model_name, summary: ai.summary_text, strengths: ai.strengths_json, weaknesses: ai.weaknesses_json,
       actions: ai.recommended_actions, skills: ai.skill_scores_json, generatedAt: ai.generated_at
     } : null,
-    transcript: transcript.map((t) => ({ role: t.speaker_role, name: t.speaker_name, atMs: t.start_ms, text: t.transcript_text })),
+    transcript: transcript.map((t) => ({ role: t.speaker_role, name: t.speaker_name, atMs: t.start_ms, endMs: t.end_ms, text: t.transcript_text })),
     bookmarks: bookmarks.map((b) => ({ note: b.note, atMs: b.timestamp_ms, by: b.by, mediaId: b.snapshot_media_id })),
     consents: consents.map((c) => ({ type: c.consent_type, granted: c.granted, policy: c.policy_version, at: c.recorded_at })),
     media: media.map((m) => ({ id: m.id, type: m.asset_type, at: m.created_at, retentionUntil: m.retention_until })),
@@ -133,6 +148,7 @@ export function reportToText(r, orgName) {
     `Interviewer:    ${r.interview.interviewer}`,
     `Overall score:  ${r.score ?? '—'} / 100 (benchmark ${r.benchmark})`,
     `Recommendation: ${r.verdict}`,
+    `Camera motion:  ${r.motion || 'Not run'} (browser observation only)`,
     `Anti-spoof:     ${r.antiSpoof.label}`,
     ''
   ];

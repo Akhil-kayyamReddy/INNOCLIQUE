@@ -217,7 +217,7 @@ export const sourceLabel = (s) => ({ copilot_chat: 'Copilot', copilot_voice: 'Co
 export const CONSENT_LABEL = {
   recording_transcription: ['Recording & Transcription', 'I consent to session recording and live captions for this interview.'],
   data_processing_dpdp: ['Data Processing (DPDP Act 2023)', 'I consent to my interview data being processed for this hiring decision and retained per the employer\'s policy.'],
-  ai_face_anti_spoof: ['AI Face Verification & Anti-Spoofing', 'I consent to liveness verification during this interview.']
+  ai_face_anti_spoof: ['Camera motion check', 'I consent to a blink and head-turn check on this device. Only the outcome is saved. This check does not verify identity.']
 };
 
 /* ------------------------------------------------------------------ navigation */
@@ -229,21 +229,24 @@ const HIRING_MORE = [['Question Bank', '#/question-bank'], ['Alerts & Comms', '#
 
 export const ROLE_NAV = {
   recruiter: { main: HIRING_NAV, more: HIRING_MORE },
-  ai_operator: { main: HIRING_NAV, more: HIRING_MORE },
+  ai_operator: { main: [['AI Interviews', '#/ai-interviews'], ['Avatar Practice', '#/avatar-practice'], ['Question Bank', '#/question-bank'], ...HIRING_NAV], more: HIRING_MORE.slice(1) },
   org_admin: { main: [...HIRING_NAV, ['Settings & Team', '#/settings']], more: HIRING_MORE },
   internal_interviewer: {
-    main: [['Assigned Interviews', '#/interviews'], ['Interview Room', '#/room'], ['Availability', '#/availability'], ['Work Queue', '#/queue']],
+    main: [['Assigned Interviews', '#/interviews'], ['Interview Room', '#/room'], ['Availability', '#/availability'], ['Work Queue', '#/queue'], ['My Reports', '#/reports']],
     more: [['Alerts', '#/alerts']]
   },
+  expert_applicant: {
+    main: [['My application', '#/expert'], ['Availability', '#/availability']], more: []
+  },
   external_expert: {
-    main: [['Assigned Interviews', '#/interviews'], ['Interview Room', '#/room'], ['Availability', '#/availability'], ['Onboarding & KYC', '#/expert'], ['Earnings', '#/earnings'], ['Work Queue', '#/queue']],
+    main: [['Assigned Interviews', '#/interviews'], ['Interview Room', '#/room'], ['Availability', '#/availability'], ['Onboarding & KYC', '#/expert'], ['Earnings', '#/earnings'], ['Work Queue', '#/queue'], ['My Reports', '#/reports']],
     more: [['Alerts', '#/alerts']]
   },
   platform_admin: {
     main: [['Overview', '#/overview'], ['Organizations', '#/platform/orgs'], ['Plans & Billing', '#/platform/plans'], ['AI Console', '#/platform/ai'], ['Question Bank', '#/question-bank'], ['Expert Review', '#/platform/experts'], ['Background Jobs', '#/platform/jobs']],
     more: []
   },
-  candidate: { main: [['My Interviews', '#/interviews'], ['Interview Room', '#/room'], ['My Profile', '#/profile']], more: [] }
+  candidate: { main: [['My Interviews', '#/interviews'], ['Interview Room', '#/room'], ['Avatar Practice', '#/avatar-practice'], ['My Profile', '#/profile']], more: [] }
 };
 
 export const HIRING_ROLES = ['org_admin', 'recruiter', 'ai_operator'];

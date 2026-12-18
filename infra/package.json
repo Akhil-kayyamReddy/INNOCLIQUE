@@ -1,0 +1,11 @@
+{
+  "name": "innoclique-infrastructure",
+  "private": true,
+  "scripts": {
+    "synth": "node synth.cjs"
+  },
+  "dependencies": {
+    "aws-cdk-lib": "2.278.0",
+    "constructs": "^10.4.2"
+  }
+}

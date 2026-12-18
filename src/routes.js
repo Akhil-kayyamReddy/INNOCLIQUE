@@ -3,11 +3,13 @@
 import express from 'express';
 import { withTx } from './db.js';
 import { HttpError, forbidden, notFound } from './lib/util.js';
-import { ROLES, allow, requireAuth } from './auth.js';
+import { ROLES, allow, requireAuth, checkOtpAttempt } from './auth.js';
 import * as jobs from './services/jobs.js';
 import * as candidates from './services/candidates.js';
 import * as merge from './services/merge.js';
 import * as bgJobs from './services/backgroundJobs.js';
+import { audit } from './services/events.js';
+import { calendarEvent } from './services/calendar.js';
 import * as interviews from './services/interviews.js';
 import * as room from './services/room.js';
 import * as queue from './services/queue.js';
@@ -24,6 +26,7 @@ import { runCopilot } from './services/copilot.js';
 import { subscribe } from './services/realtime.js';
 import { getObject } from './services/storage.js';
 import { runInlineJobs } from './worker.js';
+import { hasLocalSpeech, renderSpeech } from './services/localSpeech.js';
 
 export const api = express.Router();
 
@@ -51,6 +54,24 @@ const PLATFORM = allow(ROLES.PLATFORM);
 const TENANT_STAFF = allow(ROLES.STAFF); // tenant members only (platform admins use /platform)
 
 api.use(requireAuth);
+
+// Public applicants have only this small set of self-service routes.
+const AVAILABILITY = allow(ROLES.STAFF, 'expert_applicant');
+const ONBOARDING = allow('external_expert', 'expert_applicant');
+api.get('/availability', AVAILABILITY, tx((db, ctx, req) => experts.getAvailability(db, ctx, req.query.userId || null)));
+api.post('/availability', AVAILABILITY, tx((db, ctx, req) => experts.addWindow(db, ctx, req.body)));
+api.delete('/availability/:id', AVAILABILITY, tx((db, ctx, req) => experts.removeWindow(db, ctx, req.params.id)));
+api.post('/expert/introduction', ONBOARDING, express.raw({type:'video/webm',limit:'15mb'}),
+  tx((db,ctx,req) => experts.submitIntroduction(db,ctx,req.body,req.get('X-Recording-Consent'))));
+api.get('/expert/onboarding', ONBOARDING, tx((db, ctx) => experts.getOnboarding(db, ctx)));
+api.post('/expert/onboarding/step', ONBOARDING, tx((db, ctx, req) => experts.completeStep(db, ctx, req.body)));
+api.use((req, _res, next) => req.ctx.kind === 'applicant' ? next(forbidden()) : next());
+
+// The local preview can use Windows speech services without a provider account.
+api.post('/speech/:mode', allow('candidate', 'ai_operator'),
+  (req, res, next) => hasLocalSpeech(req) ? next() : next(notFound('Route')),
+  express.raw({ type: 'application/octet-stream', limit: 16000 * 2 * 61 }),
+  renderSpeech);
 
 /* ------------------------------------------------------------------ overview */
 api.get('/overview', allow([...ROLES.STAFF, ...ROLES.PLATFORM]), tx((db, ctx) => reports.overview(db, ctx)));
@@ -117,7 +138,7 @@ api.get('/me/profile', allow('candidate'), tx(async (db, ctx) => {
      WHERE subject_type = 'candidate' AND subject_id = ANY($1::uuid[]) ORDER BY consent_type, recorded_at DESC`,
     [[ctx.candidateId, ...(await merge.mergedIds(db, ctx.candidateId))]]);
   return {
-    name: c.name, email: c.email, phone: c.phone, location: c.location, resume: c.resume, otpVerified: c.otpVerified || consents.length > 0,
+    name: c.name, email: c.email, phone: c.phone, location: c.location, resume: c.resume, otpVerified: c.otpVerified,
     applications: c.applications.map((a) => ({ jobTitle: a.jobTitle, stage: a.stage })), interviews: c.interviews.map(({ hasScorecard, ...i }) => i),
     consents: consents.map((x) => ({ type: x.consent_type, granted: x.granted, policy: x.policy_version, at: x.recorded_at })), org: ctx.tenantName
   };
@@ -126,6 +147,12 @@ api.get('/me/profile', allow('candidate'), tx(async (db, ctx) => {
 /* ------------------------------------------------------------------ interviews */
 api.get('/interviews', allow([...ROLES.STAFF, 'candidate']), tx((db, ctx, req) => interviews.listInterviews(db, ctx, { status: req.query.status || 'All' })));
 api.post('/interviews', HIRING, tx((db, ctx, req) => interviews.scheduleInterview(db, ctx, req.body)));
+api.get('/interviews/slots', HIRING, tx((db, ctx, req) => interviews.suggestSlots(db, ctx, req.query)));
+api.get('/interviews/:id/calendar.ics', allow([...ROLES.STAFF, 'candidate']), tx(async (db, ctx, req, res) => {
+  const iv = await interviews.loadInterview(db, req.params.id);
+  if (!interviews.canAccessInterview(ctx, iv)) throw forbidden();
+  res.set('Cache-Control','private, no-store').attachment('interview.ics').type('text/calendar').send(calendarEvent(iv, ctx.email));
+}));
 api.get('/interviews/:id', allow([...ROLES.STAFF, 'candidate']), tx(async (db, ctx, req) => {
   const iv = await interviews.loadInterview(db, req.params.id);
   if (!interviews.canAccessInterview(ctx, iv)) throw forbidden();
@@ -138,6 +165,8 @@ api.get('/interviews/:id', allow([...ROLES.STAFF, 'candidate']), tx(async (db, c
 api.post('/interviews/:id/accept', STAFF, tx((db, ctx, req) => interviews.acceptAssignment(db, ctx, req.params.id)));
 api.post('/interviews/:id/decline', STAFF, tx((db, ctx, req) => interviews.declineAssignment(db, ctx, req.params.id, req.body)));
 api.post('/interviews/:id/reschedule', HIRING, tx((db, ctx, req) => interviews.rescheduleInterview(db, ctx, req.params.id, req.body)));
+api.get('/interviews/:id/available-times', allow('candidate'), tx((db,ctx,req) => interviews.candidateSlots(db,ctx,req.params.id)));
+api.post('/interviews/:id/available-times', allow('candidate'), tx((db,ctx,req) => interviews.selectCandidateSlot(db,ctx,req.params.id,req.body)));
 api.post('/interviews/:id/request-reschedule', allow([...ROLES.STAFF, 'candidate']), tx((db, ctx, req) => interviews.requestReschedule(db, ctx, req.params.id, req.body)));
 api.post('/interviews/:id/cancel', HIRING, tx((db, ctx, req) => interviews.cancelInterview(db, ctx, req.params.id, req.body)));
 api.post('/interviews/:id/resend-invite', HIRING, tx((db, ctx, req) => interviews.resendInvite(db, ctx, req.params.id, req.body)));
@@ -149,14 +178,19 @@ const ROOM = allow([...ROLES.STAFF, 'candidate']);
 api.get('/interviews/:id/room', ROOM, tx((db, ctx, req) => room.getRoom(db, ctx, req.params.id)));
 api.post('/interviews/:id/room/otp', ROOM, tx((db, ctx, req) => room.sendRoomOtp(db, ctx, req.params.id)));
 api.post('/interviews/:id/room/join', ROOM, async (req, res) => {
-  // The OTP check commits on its own so failed attempts count toward the limit.
-  if (req.ctx.kind === 'candidate' && req.body?.code) await withTx(req.ctx, (db) => room.verifyRoomOtp(db, req.ctx, req.params.id, req.body.code));
+  if (req.ctx.kind === 'candidate' && req.body?.code) {
+    await checkOtpAttempt(req.ctx, (db) => room.verifyRoomOtp(db, req.ctx, req.params.id, req.body.code));
+  }
   res.json(await withTx(req.ctx, (db) => room.joinRoom(db, req.ctx, req.params.id, { ...req.body, userAgent: req.get('user-agent') })));
 });
 api.get('/interviews/:id/room/events', ROOM, async (req, res) => {
   await withTx(req.ctx, (db) => room.roomParticipantCheck(db, req.ctx, req.params.id));
   subscribe(req.params.id, res, { role: req.ctx.role, name: req.ctx.name });
 });
+api.post('/interviews/:id/room/recording', ROOM, tx((db,ctx,req) => room.captureControl(db,ctx,req.params.id,req.body)));
+api.post('/interviews/:id/room/recording/clip', ROOM, express.raw({type:'video/webm',limit:'24mb'}),
+  tx((db,ctx,req) => room.saveCapture(db,ctx,req.params.id,req.get('X-Capture-Key'),req.body)));
+api.post('/interviews/:id/room/chat', ROOM, tx((db, ctx, req) => room.sendChat(db, ctx, req.params.id, req.body)));
 api.post('/interviews/:id/room/transcript', ROOM, tx((db, ctx, req) => room.addTranscript(db, ctx, req.params.id, req.body)));
 api.post('/interviews/:id/room/bookmarks', STAFF, tx((db, ctx, req) => room.addBookmark(db, ctx, req.params.id, req.body)));
 api.post('/interviews/:id/room/whiteboard/stroke', ROOM, tx((db, ctx, req) => room.addStroke(db, ctx, req.params.id, req.body)));
@@ -180,24 +214,38 @@ api.post('/queue/:id/handoff', TENANT_STAFF, tx((db, ctx, req) => queue.handoffT
 /* ------------------------------------------------------------------ reports */
 api.get('/reports', STAFF, tx((db, ctx, req) => reports.listReports(db, ctx, { jobId: req.query.jobId || null })));
 api.get('/reports/:id', STAFF, tx((db, ctx, req) => reports.getReport(db, ctx, req.params.id)));
+api.get('/reports/:id/transcript.vtt', STAFF, tx(async (db, ctx, req, res) => {
+  const report = await reports.getReport(db, ctx, req.params.id);
+  await audit(db, ctx, { entityType: 'report', entityId: report.id, action: 'exported',
+    summary: 'Exported interview captions', refs: { interview_id: report.id, candidate_id: report.candidateId } });
+  res.set('Cache-Control', 'no-store').attachment('interview.vtt').type('text/vtt').send(reports.toWebVtt(report.transcript));
+}));
 api.get('/reports/:id/export.txt', STAFF, tx(async (db, ctx, req, res) => {
   const r = await reports.getReport(db, ctx, req.params.id);
-  const { audit } = await import('./services/events.js');
   await audit(db, ctx, { entityType: 'report', entityId: req.params.id, action: 'exported', summary: `Exported evidence report for ${r.candidateName}`, refs: { candidate_id: r.candidateId, interview_id: req.params.id } });
   res.type('text/plain; charset=utf-8').attachment(`innoclique-report-${r.candidateName.replace(/\W+/g, '-').toLowerCase()}.txt`).send(reports.reportToText(r, ctx.tenantName));
 }));
 api.get('/media/:id', STAFF, tx(async (db, ctx, req, res) => {
-  const m = await db.one('SELECT m.*, i.interviewer_user_id FROM room_media_assets m JOIN interviews i ON i.id = m.interview_id WHERE m.id = $1 AND m.deleted_at IS NULL', [req.params.id]);
+  const m = await db.one('SELECT m.*, i.interviewer_user_id FROM room_media_assets m JOIN interviews i ON i.id = m.interview_id WHERE m.id = $1 AND m.deleted_at IS NULL AND m.retention_until > NOW()', [req.params.id]);
   if (!m) throw notFound('File');
   if (!ROLES.HIRING.includes(ctx.role) && m.interviewer_user_id !== ctx.userId) throw forbidden();
   const body = await getObject(m.s3_bucket, m.s3_key);
+  if (m.asset_type === 'video_recording') {
+    await audit(db, ctx, {entityType:'interview',entityId:m.interview_id,action:'recording_viewed',
+      summary:'Opened a browser recording', refs:{interview_id:m.interview_id}});
+    res.set({'Cache-Control':'private, no-store','Accept-Ranges':'bytes'}).type('video/webm');
+    const range = req.range(body.length);
+    if (range === -1) return res.status(416).set('Content-Range','bytes */'+body.length).end();
+    if (Array.isArray(range) && range.type === 'bytes' && range.length === 1) {
+      const {start,end} = range[0];
+      return res.status(206).set('Content-Range',`bytes ${start}-${end}/${body.length}`).send(body.subarray(start,end+1));
+    }
+    return res.send(body);
+  }
   res.type(m.asset_type === 'whiteboard_png' ? 'image/png' : 'application/octet-stream').set('Cache-Control', 'private, max-age=300').send(body);
 }));
 
 /* ------------------------------------------------------------------ availability & calendar */
-api.get('/availability', TENANT_STAFF, tx((db, ctx, req) => experts.getAvailability(db, ctx, req.query.userId || null)));
-api.post('/availability', TENANT_STAFF, tx((db, ctx, req) => experts.addWindow(db, ctx, req.body)));
-api.delete('/availability/:id', TENANT_STAFF, tx((db, ctx, req) => experts.removeWindow(db, ctx, req.params.id)));
 api.get('/calendar/google/start', TENANT_STAFF, (req, res) => res.redirect(experts.googleAuthUrl(req.ctx)));
 api.get('/calendar/google/callback', TENANT_STAFF, async (req, res) => {
   try {
@@ -238,8 +286,17 @@ api.get('/history.csv', HIRING, tx(async (db, ctx, req, res) => {
 }));
 
 /* ------------------------------------------------------------------ external experts */
-api.get('/expert/onboarding', allow('external_expert'), tx((db, ctx) => experts.getOnboarding(db, ctx)));
-api.post('/expert/onboarding/step', allow('external_expert'), tx((db, ctx, req) => experts.completeStep(db, ctx, req.body)));
+api.get('/platform/experts/:id/documents/:docId', PLATFORM, async (req,res) => {
+  const file = await withTx(req.ctx, db => platform.downloadKyc(db,req.ctx,req.params.id,req.params.docId));
+  sendFile(res,file);
+});
+api.post('/platform/experts/:id/documents/:docId', PLATFORM,
+  tx((db,ctx,req) => platform.reviewKyc(db,ctx,req.params.id,req.params.docId,req.body)));
+api.get('/platform/experts/:id/introduction', PLATFORM, tx(async (db,ctx,req,res) => {
+  const row = await db.one('SELECT intro_bucket, intro_key FROM expert_profiles WHERE id=$1 AND intro_key IS NOT NULL AND intro_expires_at>NOW()',[req.params.id]);
+  if (!row) throw notFound('Introduction');
+  res.type('video/webm').set('Cache-Control','private, no-store').send(await getObject(row.intro_bucket,row.intro_key));
+}));
 api.get('/expert/earnings', allow('external_expert'), tx((db, ctx) => experts.earnings(db, ctx)));
 api.get('/expert/earnings/:invoice/invoice.txt', allow('external_expert'), tx(async (db, ctx, req, res) => {
   const inv = await experts.payoutInvoice(db, ctx, req.params.invoice);

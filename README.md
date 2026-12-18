@@ -14,8 +14,11 @@ single-file prototype has been turned into:
   API keys at all.
 
 The supplied schema is `db/migrations/001_initial_schema.sql`, kept byte-for-byte
-as supplied. Everything the app needed on top of it lives in `002` and `003`
+as supplied. Later changes live in numbered migrations
 (see [Database](#database)).
+
+For public expert applications, apply migration 016 and open `/#/apply-expert` while signed out.
+See [Expert registration and review](docs/expert-registration.md) for the local walkthrough, access rules and production settings.
 
 ---
 
@@ -27,8 +30,10 @@ You need **Node.js 20+** (22 recommended) and **PostgreSQL 16** with the
 ### Option A — Docker Compose
 
 ```bash
-docker compose up --build
-docker compose run --rm migrate node scripts/seed.js   # demo data (dev only)
+docker compose up -d --build --wait db
+docker compose run --rm --build migrate
+docker compose run --rm migrate node scripts/seed.js   # optional, empty demo database only
+docker compose up -d --build
 ```
 
 Open http://localhost:3000. Compose starts Postgres with pgvector, runs the
@@ -52,6 +57,29 @@ cp .env.example .env                               # optional: add API keys
 npm run db:reset                                   # migrate + seed demo data
 npm start                                          # http://localhost:3000
 ```
+
+### Windows development with Docker PostgreSQL and local Node.js
+
+From a fresh checkout with Docker Desktop running, use PowerShell. These
+commands use a separate Compose project and loopback port for development.
+Only run the seed on a disposable database. It erases existing application data.
+
+```powershell
+$env:DB_PORT = '55432'
+docker compose -p innoclique_dev up -d --wait db
+$env:DATABASE_URL = 'postgres://innoclique_app:app_dev_pw@127.0.0.1:55432/innoclique'
+$env:MIGRATION_DATABASE_URL = 'postgres://innoclique_owner:owner_dev_pw@127.0.0.1:55432/innoclique'
+$env:TEST_DATABASE_URL = "${env:DATABASE_URL}_test"
+$env:TEST_MIGRATION_DATABASE_URL = "${env:MIGRATION_DATABASE_URL}_test"
+npm.cmd ci
+npm.cmd run db:migrate
+npm.cmd run db:seed
+npm.cmd test
+npm.cmd start
+```
+
+The variables apply to this PowerShell session. Open http://localhost:3000.
+To stop, press Ctrl+C and run `docker compose -p innoclique_dev stop db`.
 
 `setup-local-db.sh` creates two databases:
 
@@ -77,11 +105,24 @@ person. You can also use email + OTP: the code appears on screen while
 |---|---|---|
 | Jordan Lee, Priya Shah | Recruiter | Northstar Tech India |
 | Isha Rao | Organization admin | Northstar Tech India |
+| Nila Patel | AI operator | Northstar Tech India |
 | Avery Brooks | Internal interviewer | Northstar Tech India |
 | Alex Morgan | External expert (onboarding) | Northstar Tech India |
 | Sam Iyer | Organization admin | Meridian FinServe (second tenant) |
 | Morgan Hale | Platform admin | — |
 | Aarav, Anika, Kabir, Maya, Rohan, Neha | Candidates | Northstar |
+
+Use **Preview Role** in the sidebar to switch between the seven development roles.
+If multiple people have that role, **Preview as** lets you choose the account.
+Each switch signs you in as that demo account. Changes apply to its workspace.
+
+To try the animated 3D interviewer, select **Candidate** or **AI Operator**
+and open **Avatar Practice**. Press **Play question** to hear Mira.
+Type an answer, or choose **Speak answer** and then **Stop recording**.
+Review the text and press **Send answer** to hear the next question.
+For a full demo interview,
+choose **Candidate**, select **Rohan Verma**, and open **My Interviews**.
+See the [walkthrough and browser checks](docs/interview-integration.md).
 
 Other seeded credentials:
 
@@ -103,7 +144,7 @@ Neither the dev sign-in nor the on-screen OTP exists in production
 | **Candidates** | Add a candidate (resume scored against the job's must-have skills). Upload resumes, portfolios and ID proof (PDF, Word or text, up to 5 MB): the text is extracted, a new resume re-scores every application, downloads are audited, and files are deleted after the retention period. Import a CSV, with duplicate and invalid-row reporting. Message a candidate (email/SMS/WhatsApp). View the full timeline. |
 | **Interviews** | Schedule, reschedule, cancel and resend invites. Overlaps are refused for both the interviewer and the candidate, including under concurrent requests (enforced by a database exclusion constraint). Candidates can ask for a new time. |
 | **Interviewer accept/decline** | Each human interview waits for its interviewer to **Accept** or **Decline** (with a reason) from Assigned Interviews. Booking yourself counts as accepted; moving the time or assigning someone new asks again. A decline takes the interviewer off the interview and frees their slot, keeps the time without telling the candidate, alerts and emails whoever booked it, and opens a "Find a new interviewer" task. The task closes when someone is assigned (Interviews → Assign Interviewer) or the interview is cancelled. Candidates never see the response or the reason. |
-| **Interview room** | Lobby: device check, email OTP, recorded consents (DPDP policy `dpdp-2026.1`), simulated liveness check. Stage: camera tiles, live captions (browser speech recognition), shared whiteboard with snapshots, shared notes, bookmarks, presence and an end call. **AI rounds**: the AI interviewer asks questions and follow-ups by voice; the candidate answers by voice or text. |
+| **Interview room** | Lobby: device check, email OTP, recorded consents (DPDP policy `dpdp-2026.1`), consent-based browser motion check. Stage: camera tiles, live captions (browser speech recognition), shared whiteboard with snapshots, shared notes, bookmarks, presence and an end call. **AI rounds**: the AI interviewer asks questions and follow-ups by voice; the candidate answers by voice or text. |
 | **Feedback & reports** | AI-drafted scorecard (editable, voice dictation), scorecard submission, candidate experience rating. Report with AI summary, transcript, bookmarks, consents, evidence images, ranking and a text export. |
 | **Duplicate candidates** | Likely duplicates are flagged on the Candidates page and on each profile: the same email ignoring +tags and Gmail dots, the same last 10 phone digits, or the same full name in any order (a name shared by more than five profiles is too common to suggest). Merge two profiles (or pick any two from a profile): applications, interviews, scorecards and files move to the profile you keep, the stronger application wins when both applied to the same job, empty details are filled in, and the other profile is snapshotted and removed from lists. Old links open the combined profile. Pairs can be marked "not the same person". Recruiters and admins only. |
 | **Job labels** | Coloured, per-organization labels ("Urgent", "Campus 2027"). Tag jobs from the job page, filter the jobs list by label, and rename, recolour or delete labels in one dialog. |
@@ -129,7 +170,7 @@ app reads `.env` from the project root if one exists.
 | Integration | Set | Without it |
 |---|---|---|
 | **Claude** (questions, resume match, AI interviewer, feedback drafts, reports, Copilot) | `ANTHROPIC_API_KEY` (model: `AI_MODEL`, default `claude-opus-5-5`) | Deterministic rules engine. Every AI feature still works, more simply. |
-| **VideoSDK** (rooms, recording) | `VIDEOSDK_API_KEY`, `VIDEOSDK_SECRET` | In-browser room: local camera, shared live events over SSE. No remote video between people. |
+| **VideoSDK** (rooms, optional human captions) | `VIDEOSDK_API_KEY`, `VIDEOSDK_SECRET` | In-browser room: local camera, shared live events over SSE. No remote video between people. |
 | **Email** (Amazon SES) | `SES_FROM_EMAIL`, AWS credentials, `AWS_REGION` | Dev outbox: messages print to the server console and appear in the delivery log as "not sent". |
 | **SMS / WhatsApp** (Twilio) | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_SMS_FROM`, `TWILIO_WHATSAPP_FROM` | Dev outbox. |
 | **Object storage** (S3, SSE-KMS) | `S3_BUCKET`, optional `S3_KMS_KEY_ID` | `./storage` on local disk. |
@@ -307,7 +348,7 @@ const ok = crypto.createHmac('sha256', secret).update(`${t}.${rawBody}`).digest(
 npm test
 ```
 
-There are 102 API tests. They reset and seed `innoclique_test`, start the server
+The API tests reset and seed `innoclique_test`, start the server
 on port 3999 and run the worker synchronously. No external services are called:
 AI uses the rules engine, and messages go to the dev outbox. Override the
 connection with `TEST_DATABASE_URL` / `TEST_MIGRATION_DATABASE_URL`.
@@ -315,7 +356,8 @@ connection with `TEST_DATABASE_URL` / `TEST_MIGRATION_DATABASE_URL`.
 What the tests cover:
 
 - **Auth:**
-  - OTP sign-in; wrong or reused codes rejected;
+    - OTP sign-in, replacement codes, suspension and five-attempt limits for staff and candidates;
+    - OTP delivery without seed templates and redaction of stored codes;
   - account-existence privacy;
   - logout;
   - invite links;
@@ -482,20 +524,15 @@ These are stated plainly so nothing is mistaken for finished.
   join (`VideoSDK.config` → `initMeeting` → `join`) need a real
   key/secret to verify. Check the SDK version in `VIDEOSDK_JS_URL` against
   your account. Cloud recording (start/stop and fetching the file into
-  storage) is not implemented. Evidence is the transcript, bookmarks and
-  whiteboard snapshots.
-- **AI interviewer voice** uses the browser's speech synthesis and speech
-  recognition (best in Chrome or Edge). The VideoSDK AI-agent voices in the
+  storage) is not implemented. The optional browser recorder saves WebM clips separately. See [release verification](docs/release-verification.md) for storage, consent and testing details.
+- **AI interviewer voice** uses local practice clips, Windows speech in loopback development or browser speech where available. The VideoSDK AI-agent voices in the
   voice-profile list are configuration only. No streaming voice agent is wired
   up.
-- **Anti-spoof / liveness is simulated.** Scores are labelled "simulated"
-  everywhere they appear. Plug a real provider into `joinRoom` in
-  `src/services/room.js` (the "Liveness / anti-spoof" block).
+- **Camera motion checks** use the local MediaPipe model after consent. Browser outcomes can be manipulated and must not be used to verify identity or reject candidates. The demo seed includes historical simulated events. New joins create no simulated scores.
 - **SES, Twilio, S3 and Google Calendar adapters are implemented but untested
   against live accounts.** Without credentials the dev fallbacks are used, and
   those are tested.
-- **SES bounce/complaint webhooks (SNS) are not wired.** Bounces from the seed
-  are demo data.
+- **SES delivery, bounce and complaint handling** requires the worker queue and identity notification settings described in [release verification](docs/release-verification.md). The seed uses demo events.
 - **Razorpay checkout is not implemented.** The billing page reads plans,
   credits and invoices from the database. Top-ups and subscription changes
   need a payment flow.
@@ -554,8 +591,17 @@ These are stated plainly so nothing is mistaken for finished.
   with at most one open review per round. The status itself stays in the
   original `job_rounds.kit_status`.
 
+- **011_room_evidence.sql** adds candidate motion outcomes and per-interview caption event keys.
+
+See [Interview integration](docs/interview-integration.md) for the avatar, captions, offline AWS synthesis and remaining production checks.
+
 Useful commands:
 
 - `npm run db:migrate` applies pending migrations. Applied files are
   checksummed.
+- `npm run db:seed` is limited to local demo targets and refuses to overwrite existing organizations or people outside the isolated test database. `db:reset` is destructive.
+  Never run it on a database containing data you need to keep.
+- Production email verification requires `SES_FROM_EMAIL`, AWS credentials
+  and the correct region. Without a sender, code requests return HTTP 503.
+  The built-in verification message works without seeding demo data.
 - `npm run db:reset` wipes and re-seeds the database (refused in production).

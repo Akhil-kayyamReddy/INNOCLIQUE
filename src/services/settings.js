@@ -30,6 +30,12 @@ export async function listTeam(db, ctx) {
   }));
 }
 
+async function checkExpertApproval(db,userId,role) {
+  if (role !== 'external_expert') return;
+  const profile = await db.one('SELECT approval_status FROM expert_profiles WHERE user_id=$1 AND self_registered_at IS NOT NULL FOR UPDATE',[userId]);
+  if (profile && profile.approval_status !== 'approved') throw conflict('The expert must complete platform review before activation.');
+}
+
 export async function inviteMember(db, ctx, input) {
   admin(ctx);
   const d = parse(z.object({ name: z.string().trim().min(2).max(120), email: z.string().trim().email(), role: z.string() }), input);
@@ -39,6 +45,7 @@ export async function inviteMember(db, ctx, input) {
   if (!user) {
     user = await db.one(`INSERT INTO users (email, full_name, status) VALUES ($1,$2,'invited') RETURNING id, full_name, status`, [d.email, d.name]);
   }
+  await checkExpertApproval(db,user.id,role);
   const existing = await db.one('SELECT id, status, role FROM organization_memberships WHERE user_id = $1 AND role = $2', [user.id, role]);
   if (existing && existing.status !== 'revoked') throw conflict(`${user.full_name} is already a ${ROLE_LABEL[role]} here.`);
   if (existing) {
@@ -65,6 +72,7 @@ export async function updateMember(db, ctx, membershipId, input) {
   const role = d.role ? ASSIGNABLE.find((r) => r === d.role || ROLE_LABEL[r] === d.role) : m.role;
   if (!role) throw badRequest('Choose a valid role.');
   const status = d.status || m.status;
+  if (['active','invited'].includes(status)) await checkExpertApproval(db,m.user_id,role);
   if (m.role === 'org_admin' && (role !== 'org_admin' || status !== 'active')) {
     const admins = Number(await db.val(`SELECT COUNT(*) FROM organization_memberships WHERE role = 'org_admin' AND status = 'active' AND id <> $1`, [m.id]));
     if (!admins) throw badRequest('An organization needs at least one active admin.');

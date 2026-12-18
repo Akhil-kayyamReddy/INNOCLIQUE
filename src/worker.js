@@ -10,8 +10,10 @@ import { pathToFileURL } from 'node:url';
 import { withSystem, withTx, pool } from './db.js';
 import { config } from './config.js';
 import { MODE_LABEL } from './lib/util.js';
+import { pollFeedback } from './services/emailFeedback.js';
 import { dispatchQueuedDelivery, notifyEvent } from './services/notify.js';
 import { refreshJobScoreboard } from './services/scoreboard.js';
+import { KIT_SCOPE } from './services/interviews.js';
 import { generateInterviewReport } from './services/ai.js';
 import { audit, createAlert, enqueueJob } from './services/events.js';
 import { attemptDelivery, fanOut } from './services/webhooks.js';
@@ -49,11 +51,11 @@ const handlers = {
       [interviewId]
     );
     if (!iv) return 'skipped (missing)';
-    const questions = await db.many(`SELECT question_text, sample_answer FROM job_round_questions WHERE job_id = $1 AND ($2::uuid IS NULL OR round_id = $2) ORDER BY question_order`, [iv.job_id, iv.round_id]);
+    const questions = await db.many(`SELECT question_text, sample_answer FROM job_round_questions WHERE job_id = $1 AND ${KIT_SCOPE} ORDER BY question_order, created_at`, [iv.job_id, iv.round_id]);
     const transcript = await db.many('SELECT speaker_role, speaker_name, transcript_text FROM interview_transcript_segments WHERE interview_id = $1 ORDER BY sequence_no', [interviewId]);
     const skills = (await db.many(`SELECT s.canonical_name FROM entity_skill_links l JOIN skills_taxonomy s ON s.id = l.skill_id WHERE l.entity_type = 'job' AND l.entity_id = $1`, [iv.job_id])).map((s) => s.canonical_name);
     const spoof = await db.one('SELECT liveness_score, is_spoof_detected, flag_reason, raw_signal_json FROM anti_spoof_events WHERE interview_id = $1 ORDER BY captured_at DESC LIMIT 1', [interviewId]);
-    const r = await generateInterviewReport({ jobTitle: iv.job_title, candidateName: iv.candidate_name, skills, questions, transcript, db, tenantId: iv.tenant_id, interviewId });
+    const r = await generateInterviewReport({ answeredCount: iv.ai_agent_state_json?.answeredCount, jobTitle: iv.job_title, candidateName: iv.candidate_name, skills, questions, transcript, db, tenantId: iv.tenant_id, interviewId });
     const spoofSummary = spoof
       ? spoof.is_spoof_detected ? `Flagged: ${spoof.flag_reason || 'possible spoofing'}` : `Liveness ${Math.round(spoof.liveness_score)}%, no flags${spoof.raw_signal_json?.simulated ? ' (simulated signal)' : ''}`
       : 'No liveness signal captured';
@@ -100,9 +102,18 @@ const handlers = {
 
   async dpdp_retention_sweep(db) {
     let files = 0;
+    const expiredIntros = await db.many("SELECT id,intro_bucket,intro_key FROM expert_profiles WHERE intro_key IS NOT NULL AND intro_expires_at<=NOW() LIMIT 100 FOR UPDATE SKIP LOCKED");
+    for (const row of expiredIntros) {
+      try { await deleteObject(row.intro_bucket,row.intro_key); }
+      catch (err) { log('intro delete failed',row.id,err.message); continue; }
+      await db.query(`UPDATE expert_profiles SET intro_key=NULL, intro_bucket=NULL,
+        onboarding_step=CASE WHEN approval_status='in_review' THEN 4 ELSE onboarding_step END WHERE id=$1`,[row.id]);
+      files++;
+    }
     const media = await db.many(`SELECT id, tenant_id, interview_id, s3_bucket, s3_key FROM room_media_assets WHERE deleted_at IS NULL AND retention_until < NOW() LIMIT 500`);
     for (const m of media) {
-      await deleteObject(m.s3_bucket, m.s3_key).catch((e) => log('media delete failed', m.id, e.message));
+      try { await deleteObject(m.s3_bucket, m.s3_key); }
+      catch (err) { log('media delete failed', m.id, err.message); continue; }
       await db.query('UPDATE room_media_assets SET deleted_at = NOW() WHERE id = $1', [m.id]);
       files++;
     }
@@ -274,6 +285,10 @@ let timers = [];
 export function startWorker({ intervalMs = 3000 } = {}) {
   log(`started (${WORKER_ID}); feedback overdue after ${FEEDBACK_OVERDUE_MIN} min`);
   const safe = (fn) => () => fn().catch((e) => console.error('[worker]', e.message));
+  if (process.env.SES_FEEDBACK_QUEUE_URL && !config.isTest && config.email.enabled) {
+    timers.push(setInterval(safe(pollFeedback), 15000));
+    safe(pollFeedback)();
+  }
   timers.push(setInterval(safe(() => tick()), intervalMs));
   timers.push(setInterval(safe(sweepOverdueFeedback), 60_000));
   timers.push(setInterval(safe(scheduleDaily), 3600_000));

@@ -3,11 +3,13 @@
 import {
   api, post, esc, $, $$, toast, fail, closeModal, session, initials, ROLE_NAV, homeRoute, role, isTenantStaff, ApiError
 } from './js/core.js';
+import { showExpertSignup } from './js/expert-signup.js';
 import * as hiring from './js/views/hiring.js';
 import * as admin from './js/views/admin.js';
 import { questionBank } from './js/views/bank.js';
 import { platformJobs } from './js/views/jobsConsole.js';
 import { kitReview } from './js/views/kitReview.js';
+import { practice } from './js/avatar.js';
 import { room, leaveRoom } from './js/room.js';
 import { initCopilot, toggleCopilot, resetCopilot } from './js/copilot.js';
 
@@ -20,7 +22,9 @@ const ROUTES = {
   overview: [hiring.overview, [...H, 'platform_admin']],
   jobs: [hiring.jobs, H],
   candidates: [hiring.candidates, H],
+  'ai-interviews': [args => hiring.interviews({ ...args, aiOnly: true }), ['ai_operator']],
   interviews: [hiring.interviews, [...STAFF, 'candidate']],
+  'avatar-practice': [practice, ['candidate', 'ai_operator']],
   room: [room, [...STAFF, 'candidate']],
   queue: [hiring.queue, STAFF],
   'kit-review': [kitReview, STAFF],
@@ -29,8 +33,8 @@ const ROUTES = {
   alerts: [admin.alerts, STAFF],
   history: [admin.history, H],
   'question-bank': [questionBank, [...H, 'platform_admin']],
-  availability: [admin.availability, STAFF],
-  expert: [admin.expert, ['external_expert']],
+  availability: [admin.availability, [...STAFF, 'expert_applicant']],
+  expert: [admin.expert, ['external_expert','expert_applicant']],
   earnings: [admin.earnings, ['external_expert']],
   profile: [admin.profile, ['candidate']],
   'platform/orgs': [admin.platformOrgs, ['platform_admin']],
@@ -86,6 +90,9 @@ function showLogin(note = '') {
   $('#appShell').hidden = true;
   const wrap = $('#authScreen');
   wrap.hidden = false;
+  if (session.features.expertSignup && parseHash().head === 'apply-expert') {
+    return showExpertSignup(wrap,afterSignIn);
+  }
   const dev = session.dev;
   const groups = {};
   for (const u of dev?.users || []) (groups[u.tenant_name || 'Innoclique Platform'] ||= []).push(u);
@@ -102,6 +109,7 @@ function showLogin(note = '') {
           <div class="field" id="codeField" hidden><label for="loginCode">6-digit code</label><input id="loginCode" name="code" class="input" inputmode="numeric" maxlength="6" autocomplete="one-time-code"><span class="sub" id="codeNote"></span></div>
           <button type="submit" class="btn btn-primary" style="width:100%" id="loginBtn">Email me a code</button>
         </form>
+        ${session.features.expertSignup ? '<p style="margin-top:16px"><a href="#/apply-expert">Apply to become an interview expert</a></p>' : ''}
         <p class="sub" style="margin-top:14px">Candidates: open the link in your interview invitation email to join your interview.</p>
       </div>
       ${dev ? `<div class="auth-card dev-card">
@@ -170,10 +178,15 @@ function renderSidebar(activeHead, activeHash) {
     return h === activeHead || (activeHash === href);
   };
   const switcher = () => {
+    if (me.role === 'expert_applicant') return '<div class="role-box"><label>Workspace</label><div class="ws-name">My expert application</div></div>';
     if (session.dev) {
       // Prototype "Preview Role": one entry per role, each signing in as that role's demo user.
       const opts = PREVIEW_ROLES.map(([r, label]) => ({ r, label, target: previewTarget(r) })).filter((o) => o.target);
-      return `<div class="role-box"><label for="roleSelect">Preview Role</label><select id="roleSelect">${opts.map((o) => `<option value="${esc(o.r)}" ${o.r === me.role ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select></div>`;
+      const people = previewPeople(me.role);
+      const profiles = people.length > 1 ? `<label for="previewPerson">Preview as</label>
+        <select id="previewPerson">${people.map(p => `<option value="${esc(p.id)}" ${p.id === me.user.id && p.tenant_id === me.tenant?.id ? 'selected' : ''}>${esc(p.name)}${people.some(other => other.tenant_id !== p.tenant_id) ? ' · ' + esc(p.tenant_name) : ''}</option>`).join('')}</select>` : '';
+      return `<div class="role-box"><label for="roleSelect">Preview Role</label><select id="roleSelect">${opts.map((o) => `<option value="${esc(o.r)}" ${o.r === me.role ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>
+        ${profiles}<small class="preview-context">${esc(me.tenant?.name || 'Innoclique Platform')} · Demo</small></div>`;
     }
     if (me.memberships.length > 1 || (me.isPlatformAdmin && me.memberships.length)) {
       return `<div class="role-box"><label for="wsSwitch">Workspace</label><select id="wsSwitch">${me.isPlatformAdmin ? `<option value="platform" ${me.role === 'platform_admin' ? 'selected' : ''}>Innoclique Platform</option>` : ''}${me.memberships.map((m) => `<option value="${esc(m.tenantId)}" ${m.tenantId === me.tenant?.id ? 'selected' : ''}>${esc(m.tenantName)} · ${esc(m.roleLabel)}</option>`).join('')}</select></div>`;
@@ -195,6 +208,10 @@ function renderSidebar(activeHead, activeHash) {
     const t = previewTarget(e.target.value);
     if (t) devSwitch(t);
   });
+  $('#previewPerson')?.addEventListener('change', e => {
+    const person = previewPeople(me.role)[e.target.selectedIndex];
+    if (person) devSwitch(previewBody(person, me.role));
+  });
   $('#wsSwitch')?.addEventListener('change', async (e) => {
     try {
       await post('/auth/switch', e.target.value === 'platform' ? { platform: true } : { tenantId: e.target.value });
@@ -213,17 +230,38 @@ function renderSidebar(activeHead, activeHash) {
 }
 
 /** Dev sign-in as another demo user, then land on `hash` if they may open it (else their home). */
+let switching = false;
 async function devSwitch(body, hash = null, message = '') {
+  if (switching) return;
+  switching = true;
+  const previous = session.me;
+  const ui = $('#appShell');
+  ui.inert = true;
+  ui.setAttribute('aria-busy', 'true');
+  closeModal();
+  ++renderSeq;
   try {
     await post('/auth/dev-login', body);
     leaveRoom('');
     await loadSession();
     resetCopilot();
     const head = hash && parseHash(hash).head;
-    location.hash = head && allowed(head) ? hash : homeRoute();
-    route();
+    const target = head && allowed(head) ? hash : homeRoute();
+    if (location.hash === target) await route();
+    else location.replace(target);
     if (message) toast(message);
-  } catch (err) { fail(err); }
+  } catch (err) {
+    if (session.me === previous) {
+      try { await loadSession(); } catch { return location.reload(); }
+    }
+    if (session.me) { location.replace(homeRoute()); await route(); }
+    else showLogin();
+    fail(err);
+  } finally {
+    switching = false;
+    ui.inert = false;
+    ui.removeAttribute('aria-busy');
+  }
 }
 // Views (e.g. the work queue's "Acting as" switch) ask for a dev sign-in through this event.
 window.addEventListener('ic:dev-login', (e) => devSwitch(e.detail.body, e.detail.hash, e.detail.toast));
@@ -235,19 +273,24 @@ const PREVIEW_ROLES = [
   ['ai_operator', 'AI Operator'], ['platform_admin', 'Platform Superadmin']
 ];
 
+function previewPeople(r) {
+  return r === 'candidate' ? session.dev.candidates : session.dev.users.filter(u => u.role === r);
+}
+
+function previewBody(person, r) {
+  if (r === 'candidate') return { candidateId: person.id };
+  return { userId: person.id, ...(person.tenant_id ? { tenantId: person.tenant_id } : {}) };
+}
+
 /** Dev sign-in body for a role: the current user if they hold it, else the first demo user (same workspace first). */
 function previewTarget(r) {
   const dev = session.dev;
   const me = session.me;
   if (!dev) return null;
   const tenant = me?.tenant?.id || null;
-  if (r === 'candidate') {
-    const c = dev.candidates?.find((x) => x.tenant_id === tenant) || dev.candidates?.[0];
-    return c ? { candidateId: c.id } : null;
-  }
-  const users = dev.users.filter((u) => u.role === r);
+  const users = previewPeople(r);
   const u = users.find((x) => x.id === me?.user.id) || users.find((x) => (x.tenant_id || null) === tenant) || users[0];
-  return u ? { userId: u.id, ...(u.tenant_id ? { tenantId: u.tenant_id } : {}) } : null;
+  return u ? previewBody(u, r) : null;
 }
 
 let counts = {};
@@ -262,11 +305,17 @@ function badgeFor(href) {
 async function refreshCounts(head, hash) {
   if (!session.me || !isTenantStaff()) { counts = {}; return; }
   try {
-    counts = await api('/nav-counts');
+    const viewer = session.me;
+    const next = await api('/nav-counts');
+    if (switching || session.me !== viewer || location.hash !== hash) return;
+    counts = next;
     const dot = $('#alertUnreadBadge');
     dot.textContent = counts.alerts > 99 ? '99+' : String(counts.alerts || 0);
     dot.hidden = !counts.alerts;
-    if (head && session.me) renderSidebar(head, hash);
+    for (const link of $$('#sidebar a.nav-btn')) {
+      link.querySelector('.nav-count')?.remove();
+      link.insertAdjacentHTML('beforeend', badgeFor(link.getAttribute('href')));
+    }
   } catch { /* badges are best-effort */ }
 }
 
@@ -296,6 +345,7 @@ async function route({ keepScroll = false } = {}) {
   const content = $('#content');
   const scroll = keepScroll ? window.scrollY : 0;
   renderSidebar(head, hash);
+  delete content.dataset.route;
   if (!keepScroll) content.innerHTML = '<div class="loading"><span class="spinner"></span> Loading…</div>';
 
   let view;
@@ -323,7 +373,10 @@ async function route({ keepScroll = false } = {}) {
   paintTopbar(view.crumb || 'Innoclique');
   window.scrollTo(0, scroll);
   try { await view.mount?.(content); } catch (err) { fail(err); }
-  if (head !== 'room') refreshCounts(head, hash);
+  if (seq === renderSeq) {
+    content.dataset.route = hash;
+    if (head !== 'room') refreshCounts(head, hash);
+  }
 }
 
 boot();

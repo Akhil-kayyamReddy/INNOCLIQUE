@@ -22,15 +22,15 @@ export async function renderTemplate(db, tenantId, trigger, channel, vars) {
 }
 
 /** Creates a queued delivery and a send job. Returns the delivery row. */
-export async function queueDelivery(db, tenantId, { trigger, channel, to, subject, body, entityType = null, entityId = null, idempotencyKey = null, runAfter = null }) {
+export async function queueDelivery(db, tenantId, { trigger, channel, to, subject, body, calendar = null, entityType = null, entityId = null, idempotencyKey = null, runAfter = null }) {
   const provider = providerFor(channel);
   const d = await db.one(
     `INSERT INTO notification_deliveries
-       (tenant_id, trigger_event, channel, provider, recipient_address, entity_type, entity_id, subject, body, idempotency_key)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+       (tenant_id, trigger_event, channel, provider, recipient_address, entity_type, entity_id, subject, body, idempotency_key, calendar_ics)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
      ON CONFLICT (idempotency_key) DO NOTHING
      RETURNING *`,
-    [tenantId, trigger, channel, provider, to, entityType, entityId, subject, body, idempotencyKey]
+    [tenantId, trigger, channel, provider, to, entityType, entityId, subject, body, idempotencyKey, calendar]
   );
   if (d) {
     await enqueueJob(db, { tenantId, jobType: 'send_notification', payload: { deliveryId: d.id }, priority: 2, runAfter });
@@ -42,7 +42,7 @@ export async function queueDelivery(db, tenantId, { trigger, channel, to, subjec
  * Fans a hiring event out to a candidate and/or staff users according to the
  * tenant's notification_rules (email / sms / whatsapp / in-app toggles).
  */
-export async function notifyEvent(db, tenantId, trigger, { candidate = null, users = [], vars = {}, entityType = null, entityId = null, severity = 'info', dedupeKey = null, runAfter = null }) {
+export async function notifyEvent(db, tenantId, trigger, { calendar = null, candidate = null, users = [], vars = {}, entityType = null, entityId = null, severity = 'info', dedupeKey = null, runAfter = null }) {
   const rule = (await db.one('SELECT * FROM notification_rules WHERE tenant_id = $1 AND trigger_event = $2', [tenantId, trigger])) ||
     { email_enabled: true, sms_enabled: false, whatsapp_enabled: false, in_app_enabled: true };
   const created = [];
@@ -56,8 +56,10 @@ export async function notifyEvent(db, tenantId, trigger, { candidate = null, use
     ];
     for (const [channel, on, to] of channels) {
       if (!on || !to) continue;
-      const { subject, body } = await renderTemplate(db, tenantId, trigger, channel, vars);
-      const d = await queueDelivery(db, tenantId, { trigger, channel, to, subject, body, entityType, entityId, idempotencyKey: key(`${channel}:${to}`), runAfter });
+      const message = await renderTemplate(db, tenantId, trigger, channel, vars);
+      const subject = message.subject || vars.subject;
+      const body = [message.body, vars.join_url && !message.body.includes(vars.join_url) ? vars.join_url : '', vars.deadline || ''].filter(Boolean).join('\n');
+      const d = await queueDelivery(db, tenantId, { trigger, channel, to, subject, body, calendar: channel === 'email' ? calendar : null, entityType, entityId, idempotencyKey: key(`${channel}:${to}`), runAfter });
       if (d) created.push(d);
     }
   }
@@ -75,16 +77,29 @@ export async function notifyEvent(db, tenantId, trigger, { candidate = null, use
   return created;
 }
 
-/** Sends a one-time code immediately. The stored delivery body is redacted. */
+export function requireOtpDelivery(channel = 'email') {
+  if (config.isProd && providerFor(channel) === 'dev_outbox') {
+    throw new HttpError(503, 'Verification delivery is not configured.');
+  }
+}
+
+/** Sends a one-time code immediately. Never store the code in the delivery log. */
 export async function sendOtpNow(db, tenantId, { channel = 'email', to, code, entityType = null, entityId = null }) {
-  const { subject, body } = await renderTemplate(db, tenantId, 'otp', channel, { code });
+  requireOtpDelivery(channel);
+  const template = await renderTemplate(db, tenantId, 'otp', channel, { code });
+  // Fresh production databases have no demo templates. A custom template
+  // missing the code placeholder must also yield a usable message.
+  const subject = template.subject || (channel === 'email' ? 'Your Innoclique verification code' : null);
+  const body = template.body.includes(code) ? template.body
+    : `Your Innoclique verification code is ${code}. It expires in 10 minutes.`;
+  const redact = (text) => text?.replaceAll(code, '••••••') ?? null;
   const provider = providerFor(channel);
   // Staff login OTPs have no tenant; deliveries require one, so only tenant OTPs are logged.
   const d = tenantId
     ? await db.one(
       `INSERT INTO notification_deliveries (tenant_id, trigger_event, channel, provider, recipient_address, entity_type, entity_id, subject, body)
        VALUES ($1,'otp',$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
-      [tenantId, channel, provider, to, entityType, entityId, subject, body.replace(code, '••••••')]
+      [tenantId, channel, provider, to, entityType, entityId, redact(subject), redact(body)]
     )
     : null;
   try {
@@ -102,7 +117,10 @@ export async function dispatchQueuedDelivery(db, deliveryId) {
   const d = await db.one('SELECT * FROM notification_deliveries WHERE id = $1', [deliveryId]);
   if (!d || d.status !== 'queued') return;
   try {
-    const r = await sendViaProvider({ provider: d.provider, channel: d.channel, to: d.recipient_address, subject: d.subject, body: d.body });
+    if (d.provider === 'aws_ses' && await db.val(`SELECT EXISTS(SELECT 1 FROM notification_deliveries
+      WHERE tenant_id=$1 AND provider='aws_ses' AND lower(recipient_address)=lower($2) AND error_detail='SES complaint')`,
+      [d.tenant_id, d.recipient_address])) throw new Error('Email suppressed after a complaint');
+    const r = await sendViaProvider({ provider: d.provider, channel: d.channel, to: d.recipient_address, subject: d.subject, body: d.body, calendar: d.calendar_ics });
     await db.query(
       `UPDATE notification_deliveries SET status=$2, provider_message_id=$3, sent_at=NOW() WHERE id=$1`,
       [d.id, r.status, r.providerMessageId || null]

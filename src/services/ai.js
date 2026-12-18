@@ -197,7 +197,24 @@ export async function interviewerTurn({ jobTitle, candidateName, questions, tran
     const lead = next === 0 ? `Hi ${candidateName.split(' ')[0]}, I'm the Innoclique AI interviewer for the ${jobTitle} role. Let's begin. ` : 'Thank you. ';
     return { say: lead + questions[next].question_text, questionIndex: next, done: false };
   };
-  if (idx < 0 || !config.ai.enabled) return { ...rulesTurn(), engine: 'rules' };
+  const offlineTurn = () => {
+    const latest = transcript.at(-1);
+    if (idx < 0 || !questions[idx] || state.followUps || latest?.speaker_role !== 'candidate') return rulesTurn();
+    const answer = latest.transcript_text.trim();
+    const question = questions[idx].question_text;
+    let say;
+    if (/^(pass|skip|next|i (do not|don't) know)\b/i.test(answer)) return rulesTurn();
+    if (/\b(team|together|we)\b/i.test(answer)) say = 'Which part did you handle personally, and what changed as a result?';
+    else if (/\d+\s*(%|percent|milliseconds|seconds|hours|days|users)\b/i.test(answer) || /\d%/.test(answer))
+      say = 'How did you measure that result, and what was the baseline?';
+    else if (answer.split(/\s+/).length < 12) {
+      if (/\b(api|tenant|security|access|authentication)\b/i.test(question)) say = 'Can you walk me through an example and explain how you would test that the access rules work?';
+      else if (/\b(performance|scale|latency|load)\b/i.test(question)) say = 'Which metric would you monitor first, and how would you test the change under load?';
+      else say = 'Could you give a specific example of how you would apply that in the ' + jobTitle + ' role?';
+    }
+    return say ? {say, questionIndex:idx, followUps:1, done:false} : rulesTurn();
+  };
+  if (idx < 0 || !config.ai.enabled) return { ...offlineTurn(), engine: 'rules' };
   return tryClaude(async () => {
     const current = questions[idx];
     const out = await structured({
@@ -211,7 +228,7 @@ export async function interviewerTurn({ jobTitle, candidateName, questions, tran
     const r = rulesTurn();
     if (out.interview_complete || r.done) return { say: out.say, questionIndex: questions.length, done: true };
     return { say: out.say, questionIndex: r.questionIndex, followUps: 0, done: false };
-  }, rulesTurn, 'interviewerTurn');
+  }, offlineTurn, 'interviewerTurn');
 }
 
 /* ------------------------------------------------------------------ post-interview report */
@@ -224,7 +241,7 @@ const REPORT_SCHEMA = obj({
   skill_scores: { type: 'array', items: obj({ skill: { type: 'string' }, score: { type: 'integer' } }) }
 });
 
-export async function generateInterviewReport({ jobTitle, candidateName, skills = [], questions = [], transcript = [], db = null, tenantId = null, interviewId = null }) {
+export async function generateInterviewReport({ answeredCount, jobTitle, candidateName, skills = [], questions = [], transcript = [], db = null, tenantId = null, interviewId = null }) {
   return tryClaude(async () => {
     const out = await structured({
       db, tenantId, interviewId, effort: 'medium',
@@ -243,7 +260,7 @@ export async function generateInterviewReport({ jobTitle, candidateName, skills 
     // Rubric keyword coverage: share of distinctive rubric words that appear in the answers.
     const rubricWords = [...new Set(questions.flatMap((q) => String(q.sample_answer || '').toLowerCase().match(/[a-z]{6,}/g) || []))];
     const coverage = rubricWords.length ? rubricWords.filter((w) => answerText.includes(w)).length / rubricWords.length : 0;
-    const answered = Math.min(answers.length, questions.length || answers.length);
+    const answered = Math.min(answeredCount ?? answers.length, answers.length, questions.length || answers.length);
     const completion = questions.length ? answered / questions.length : answers.length ? 1 : 0;
     const score = answers.length ? clamp(Math.round(45 + 30 * completion + 20 * coverage + Math.min(words / 60, 5)), 0, 100) : 0;
     return {
@@ -251,7 +268,7 @@ export async function generateInterviewReport({ jobTitle, candidateName, skills 
       summary: answers.length
         ? `${candidateName} answered ${answered} of ${questions.length || answered} questions (${words} words total). Rubric keyword coverage ${Math.round(coverage * 100)}%. Automated estimate — review the transcript before deciding.`
         : 'No candidate answers were captured, so no score was produced.',
-      strengths: answers.length ? ['Completed the screening', ...(coverage > 0.3 ? ['Answers touched several rubric points'] : [])] : [],
+      strengths: answers.length ? [...(completion === 1 ? ['Completed the screening'] : []), ...(coverage > 0.3 ? ['Answers touched several rubric points'] : [])] : [],
       weaknesses: completion < 1 ? ['Not all questions were answered'] : coverage < 0.2 ? ['Answers covered few rubric points'] : [],
       actions: [score >= 70 ? 'Review transcript and consider advancing' : 'Review transcript before deciding'],
       skillScores: Object.fromEntries(skills.slice(0, 5).map((s) => [s, answerText.includes(s.toLowerCase()) ? clamp(score + 5, 0, 100) : clamp(score - 10, 0, 100)]))

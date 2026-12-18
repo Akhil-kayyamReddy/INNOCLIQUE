@@ -1,7 +1,8 @@
 // Seeds demo data that mirrors the original clickable prototype, stored in the
 // real schema. Two tenants are created so tenant isolation can be exercised.
-// Usage: node scripts/seed.js   (wipes existing data first; refuses in production)
+// Usage: node scripts/seed.js on an empty local demo database. Only the test target can be reseeded.
 import crypto from 'node:crypto';
+import { pathToFileURL } from 'node:url';
 import pg from 'pg';
 import { config } from '../src/config.js';
 import { zonedToUtc, todayIn, encrypt, sha256 } from '../src/lib/util.js';
@@ -23,6 +24,11 @@ const at = (dayOffset, time) => zonedToUtc(todayIn(IST, dayOffset), time, IST);
 
 export async function seed({ url = config.migrationDatabaseUrl, log = console.log } = {}) {
   if (config.isProd) throw new Error('Seeding is disabled in production.');
+  const target = new URL(url);
+  if (!['localhost', '127.0.0.1', '[::1]', 'db'].includes(target.hostname) ||
+      !/^\/innoclique(?:_dev|_test)?$/.test(target.pathname) || [...target.searchParams.keys()].some(k => !['sslmode'].includes(k))) {
+    throw new Error('Demo seeding requires a local innoclique, innoclique_dev or innoclique_test database.');
+  }
   const client = new pg.Client({ connectionString: url });
   await client.connect();
   const q = (sql, params) => client.query(sql, params);
@@ -36,8 +42,13 @@ export async function seed({ url = config.migrationDatabaseUrl, log = console.lo
 
   try {
     await q('BEGIN');
-    const { rows: tables } = await q(`SELECT tablename FROM pg_tables WHERE schemaname='public' AND tablename <> 'schema_migrations'`);
-    await q(`TRUNCATE ${tables.map((t) => `"${t.tablename}"`).join(', ')} CASCADE`);
+    if (!config.isTest || target.pathname !== '/innoclique_test') {
+      const { rows } = await q("SELECT EXISTS (SELECT 1 FROM organizations UNION ALL SELECT 1 FROM users) AS populated");
+      if (rows[0].populated) throw new Error('Refusing to overwrite a populated database. Use a fresh disposable development database.');
+    } else {
+      const { rows: tables } = await q(`SELECT tablename FROM pg_tables WHERE schemaname='public' AND tablename <> 'schema_migrations'`);
+      await q(`TRUNCATE ${tables.map(t => '"' + t.tablename.replaceAll('"','""') + '"').join(', ')} CASCADE`);
+    }
 
     /* ---------------- platform catalogs ---------------- */
     const voices = [
@@ -138,6 +149,7 @@ export async function seed({ url = config.migrationDatabaseUrl, log = console.lo
       ['u-isha', 'Isha Rao', 'isha.rao@northstar.example', '+919800000001', T1, 'org_admin'],
       ['u-jordan', 'Jordan Lee', 'jordan.lee@northstar.example', '+919800000002', T1, 'recruiter'],
       ['u-priya', 'Priya Shah', 'priya.shah@northstar.example', '+919800000003', T1, 'recruiter'],
+      ['u-operator', 'Nila Patel', 'nila.patel@northstar.example', null, T1, 'ai_operator'],
       ['u-avery', 'Avery Brooks', 'avery.brooks@northstar.example', '+919800000004', T1, 'internal_interviewer'],
       ['u-alex', 'Alex Morgan', 'alex.morgan@experts.example', '+919800000005', T1, 'external_expert'],
       ['u-morgan', 'Morgan Hale', 'morgan.hale@innoclique.example', null, null, null],
@@ -324,7 +336,7 @@ export async function seed({ url = config.migrationDatabaseUrl, log = console.lo
       await ins('availability_windows', { id: sid(`av-alex-${i}`), tenant_id: null, user_id: U('u-alex'), day_of_week: day, start_time: s, end_time: e });
     }
     await ins('calendar_connections', { tenant_id: T1, user_id: U('u-avery'), provider: 'google', external_account_id: 'avery.brooks@northstar.example',
-      primary_calendar_id: 'primary', encrypted_access_token: encrypt('seed-placeholder-token'), status: 'connected' });
+      primary_calendar_id: 'primary', encrypted_access_token: 'revoked', status: 'disconnected' });
     await ins('expert_profiles', { id: sid('exp-alex'), user_id: U('u-alex'), headline: 'Staff Engineer · Distributed Systems', years_experience: 11,
       primary_skills: ['system design', 'aws', 'node.js'], onboarding_step: 3, approval_status: 'in_review', payout_rate_inr: 2400,
       bank_account_encrypted: encrypt('XXXXXX4821'), ifsc_code: 'HDFC0001234', pan_encrypted: encrypt('ABCDE1234F') });
@@ -443,6 +455,6 @@ export async function seed({ url = config.migrationDatabaseUrl, log = console.lo
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   seed().catch((e) => { console.error(e); process.exit(1); });
 }

@@ -3,10 +3,18 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { pathToFileURL } from 'node:url';
 import pg from 'pg';
 import { config } from '../src/config.js';
 
 export async function migrate({ reset = false, url = config.migrationDatabaseUrl, log = console.log } = {}) {
+  if (reset) {
+    const target = new URL(url);
+    if (!['127.0.0.1', 'localhost', '[::1]', 'db'].includes(target.hostname) ||
+        !/^\/innoclique(?:_dev|_test)?$/.test(target.pathname) || [...target.searchParams.keys()].some(k => k !== 'sslmode')) {
+      throw new Error('Schema reset requires a local disposable Innoclique database.');
+    }
+  }
   const client = new pg.Client({ connectionString: url });
   await client.connect();
   try {
@@ -50,6 +58,6 @@ export async function migrate({ reset = false, url = config.migrationDatabaseUrl
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   migrate({ reset: process.argv.includes('--reset') }).catch((e) => { console.error(e.message); process.exit(1); });
 }

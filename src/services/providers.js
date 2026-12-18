@@ -18,8 +18,9 @@ export function providerFor(channel) {
   return config.twilio.enabled ? 'twilio' : 'dev_outbox';
 }
 
-export async function sendViaProvider({ provider, channel, to, subject, body }) {
+export async function sendViaProvider({ provider, channel, to, subject, body, calendar }) {
   if (provider === 'dev_outbox') {
+    if (config.isProd) throw new Error('Delivery provider not configured for ' + channel);
     if (!config.isTest) {
       console.log(`\n[dev-outbox] ${channel.toUpperCase()} → ${to}${subject ? `\n  Subject: ${subject}` : ''}\n  ${String(body).replace(/\n/g, '\n  ')}\n`);
     }
@@ -31,7 +32,11 @@ export async function sendViaProvider({ provider, channel, to, subject, body }) 
     const out = await (await ses()).send(new SendEmailCommand({
       FromEmailAddress: config.email.from,
       Destination: { ToAddresses: [to] },
-      Content: { Simple: { Subject: { Data: subject || 'Innoclique' }, Body: { Text: { Data: body } } } }
+      Content: { Simple: { Subject: { Data: subject || 'Innoclique' }, Body: { Text: { Data: body } }, ...(calendar ? {
+        Attachments: [{ FileName: 'interview.ics', ContentType: 'text/calendar; charset=UTF-8; method=' +
+          (calendar.includes('\r\nMETHOD:CANCEL\r\n') ? 'CANCEL' : 'REQUEST'),
+          ContentDisposition: 'ATTACHMENT', ContentTransferEncoding: 'BASE64', RawContent: Buffer.from(calendar) }]
+      } : {}) } }
     }));
     return { status: 'sent', providerMessageId: out.MessageId };
   }
