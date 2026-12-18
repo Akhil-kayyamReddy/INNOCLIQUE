@@ -1,12 +1,14 @@
-# Innoclique — AI-enabled interview platform
+# Senoryx — AI-enabled interview platform
 
-A working, multi-tenant build of the Innoclique prototype. The clickable
-single-file prototype has been turned into:
+Senoryx is a multi-tenant interview platform built from the Innoclique prototype.
+See [Senoryx branding](docs/senoryx-branding.md) for asset sources, template
+migration details and browser checks.
+
+The application includes
 
 - a **Node.js API** (Express 5) on the supplied **PostgreSQL 16** schema, with
   row-level security enforced for every request;
-- a **web app** that keeps the prototype's look and screens but reads and
-  writes real data;
+- a **web app** with seven role-specific workspaces in the Senoryx theme;
 - a **background worker** (notifications, AI reports, scoreboards, signed ATS
   webhooks, DPDP retention);
 - **integrations** with Claude, VideoSDK, Amazon SES, Twilio, S3 and Google

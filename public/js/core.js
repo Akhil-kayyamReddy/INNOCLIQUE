@@ -151,7 +151,7 @@ export async function busy(btn, fn) {
 export function confirmModal(title, message, { confirmLabel = 'Confirm', danger = false, withReason = false } = {}) {
   return new Promise((resolve) => {
     const box = openModal(title, `
-      <p style="margin-bottom:12px;color:#334155">${esc(message)}</p>
+      <p style="margin-bottom:12px;color:var(--copy)">${esc(message)}</p>
       ${withReason ? '<div class="field"><label for="confirmReason">Reason (optional)</label><input id="confirmReason" class="input" maxlength="500"></div>' : ''}
       <div class="btn-row" style="justify-content:flex-end">
         <button type="button" class="btn" data-no>Cancel</button>
@@ -200,7 +200,7 @@ export function timelineCard(title, subtitle, items = []) {
             <span class="badge b-blue">${esc(a.module || labelEntity(a.entityType))}</span>
             ${a.source && !['web', 'ui'].includes(a.source) ? `<span class="badge b-gray">${esc(sourceLabel(a.source))}</span>` : ''}
           </div>
-          <div style="font-size:.84rem;color:#334155;margin-top:3px">${esc(a.detail)}</div>
+          <div style="font-size:.84rem;color:var(--copy);margin-top:3px">${esc(a.detail)}</div>
           <div class="tl-meta">${esc(a.atLabel || fmtWhen(a.at))}</div>
         </div>`).join('')}</div>` : '<p class="sub">No timeline events recorded yet.</p>'}
     </div>`;

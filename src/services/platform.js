@@ -56,7 +56,7 @@ export async function provisionOrg(db, ctx, input) {
     [org.id, user.id, ctx.userId]
   );
   const { subject, body } = await renderTemplate(db, org.id, 'team_invite', 'email', {
-    name: d.adminName, inviter: `${ctx.name} (Innoclique)`, org_name: d.name, role: ROLE_LABEL.org_admin, login_url: `${config.baseUrl}/#/login`
+    name: d.adminName, inviter: `${ctx.name} (Senoryx)`, org_name: d.name, role: ROLE_LABEL.org_admin, login_url: `${config.baseUrl}/#/login`
   });
   await queueDelivery(db, org.id, { trigger: 'team_invite', channel: 'email', to: d.adminEmail, subject, body, entityType: 'team', entityId: user.id });
   await audit(db, { ...ctx, roleLabel: ROLE_LABEL.platform_admin }, {

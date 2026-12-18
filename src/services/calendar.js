@@ -21,7 +21,7 @@ export function calendarEvent(iv, recipient, cancelled = iv.status === 'cancelle
   const email = config.email.from?.match(/<([^>]+)>/)?.[1] || config.email.from || 'calendar@innoclique.invalid';
   const mailbox = value => encodeURI(value).replace(/[,;]/g, c => encodeURIComponent(c));
   const lines = [
-    'BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Innoclique//Interviews//EN','CALSCALE:GREGORIAN',
+    'BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Senoryx//Interviews//EN','CALSCALE:GREGORIAN',
     'METHOD:' + method,'BEGIN:VEVENT','UID:' + iv.id + '@interviews.innoclique',
     'SEQUENCE:' + iv.version, 'DTSTAMP:' + stamp(new Date()),
     'DTSTART:' + stamp(iv.scheduled_start_at),'DTEND:' + stamp(iv.scheduled_end_at),
@@ -29,7 +29,7 @@ export function calendarEvent(iv, recipient, cancelled = iv.status === 'cancelle
     'STATUS:' + (cancelled ? 'CANCELLED' : 'CONFIRMED'), 'CLASS:PRIVATE',
     'ORGANIZER:mailto:' + mailbox(email),
     ...(recipient ? ['ATTENDEE:mailto:' + mailbox(recipient)] : []),
-    'DESCRIPTION:' + escapeText(cancelled ? 'Interview cancelled.' : 'Open your private Innoclique invitation to join.' +
+    'DESCRIPTION:' + escapeText(cancelled ? 'Interview cancelled.' : 'Open your private Senoryx invitation to join.' +
       (iv.completion_deadline_at ? ' Complete by ' + new Date(iv.completion_deadline_at).toUTCString() + '.' : '')),
     'END:VEVENT','END:VCALENDAR'
   ];

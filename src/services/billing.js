@@ -65,7 +65,7 @@ async function createLink(id,q) {
   const link = await paymentLink('',{method:'POST',
     body:JSON.stringify({amount:q.total,currency:'INR',reference_id:id,accept_partial:false,
       expire_by:Math.floor(Date.now()/1000)+3600,notify:{email:false,sms:false},reminder_enable:false,
-      description:'Innoclique test checkout for '+q.credits+' credits'})
+      description:'Senoryx test checkout for '+q.credits+' credits'})
   });
   const url = new URL(link.short_url);
   if (url.protocol !== 'https:' || !['rzp.io','rzp.in','razorpay.com'].includes(url.hostname) ||
@@ -197,7 +197,7 @@ export async function invoice(db,ctx,id) {
   const q = row.checkout_details;
   const org = await db.one('SELECT name,gstin,billing_email FROM organizations WHERE id=$1',[ctx.tenantId]);
   const money = n => 'INR '+Number(n).toFixed(2);
-  const lines = ['INNOCLIQUE   |   '+row.invoice_number, q ? 'SANDBOX ONLY - No funds transferred' : 'Invoice summary',
+  const lines = ['SENORYX   |   '+row.invoice_number, q ? 'SANDBOX ONLY - No funds transferred' : 'Invoice summary',
     'For review only. Not a tax invoice.', '', 'Organization    '+(q?.organization || org.name),
     'Billing email   '+(q ? q.email || '-' : org.billing_email || '-'),
     'GSTIN           '+(q ? q.gstin || '-' : org.gstin || '-'),

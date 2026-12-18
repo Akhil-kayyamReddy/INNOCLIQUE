@@ -89,9 +89,9 @@ export async function sendOtpNow(db, tenantId, { channel = 'email', to, code, en
   const template = await renderTemplate(db, tenantId, 'otp', channel, { code });
   // Fresh production databases have no demo templates. A custom template
   // missing the code placeholder must also yield a usable message.
-  const subject = template.subject || (channel === 'email' ? 'Your Innoclique verification code' : null);
+  const subject = template.subject || (channel === 'email' ? 'Your Senoryx verification code' : null);
   const body = template.body.includes(code) ? template.body
-    : `Your Innoclique verification code is ${code}. It expires in 10 minutes.`;
+    : `Your Senoryx verification code is ${code}. It expires in 10 minutes.`;
   const redact = (text) => text?.replaceAll(code, '••••••') ?? null;
   const provider = providerFor(channel);
   // Staff login OTPs have no tenant; deliveries require one, so only tenant OTPs are logged.

@@ -98,7 +98,7 @@ export async function getRoom(db, ctx, id) {
     },
     joined,
     ended: ['completed', 'cancelled', 'no_show', 'failed'].includes(iv.status),
-    partnerLabel: isAi ? `Innoclique ${MODE_LABEL[iv.interview_mode]}` : role === 'candidate' ? `${iv.interviewer_name || 'Interviewer'} (Interviewer)` : cand.full_name,
+    partnerLabel: isAi ? `Senoryx ${MODE_LABEL[iv.interview_mode]}` : role === 'candidate' ? `${iv.interviewer_name || 'Interviewer'} (Interviewer)` : cand.full_name,
     candidate: { name: cand.full_name, email: isStaff ? cand.email : undefined, resume: isStaff ? cand.resume_summary : undefined, match: isStaff ? cand.ai_match_score : undefined },
     questions: questions.map((q) => ({ id: q.id, q: q.question_text, sample: q.sample_answer, type: q.question_type })),
     transcript: isStaff || joined ? transcript.map(segDto) : [],
@@ -464,7 +464,7 @@ export async function aiTurn(ctx, id, input = {}) {
     // Commit the answer and prompt together only after winning the state transition.
     if (answer) await appendSegment(db, iv, { role:'candidate', name:iv.candidate_name, text:answer,
       startMs:prep.answerAt, endMs:prep.answerAt });
-    const seg = await appendSegment(db, iv, { role: 'ai_agent', name: `Innoclique ${MODE_LABEL[iv.interview_mode]}`, text: turn.say });
+    const seg = await appendSegment(db, iv, { role: 'ai_agent', name: `Senoryx ${MODE_LABEL[iv.interview_mode]}`, text: turn.say });
     if (turn.done) {
       await completeInterview(db, ctx, id, 'ai_agent');
       db.afterCommit(() => publish(id, 'ended', { by: 'ai_agent' }));

@@ -102,7 +102,7 @@ async function runTool(ctx, name, input) {
         const r = await createJob(db, ctx, {
           title: clean(input.title) || 'Software Engineer', department: clean(input.department) || 'Engineering',
           roundType: ROUND_PRESETS[input.round_setup] ? input.round_setup : 'AI Voice + Human 1:1',
-          description: clean(input.description).length >= 10 ? input.description : `${input.title} role in ${input.department || 'Engineering'}, drafted with Innoclique Copilot.`
+          description: clean(input.description).length >= 10 ? input.description : `${input.title} role in ${input.department || 'Engineering'}, drafted with Senoryx Copilot.`
         });
         return {
           summary: `Created the "${r.title}" role in ${r.department} (${r.roundType}) with ${r.questionCount} interview question${r.questionCount === 1 ? '' : 's'}.`,
@@ -285,7 +285,7 @@ export function ruleIntent(text, tz = 'Asia/Kolkata') {
     else if (/human|1:1/.test(low) && !/voice/.test(low)) setup = 'Human 1:1 Video';
     else if (/voice/.test(low) && !/human|1:1/.test(low)) setup = 'AI Voice';
     const department = dept ? dept[1].trim() : 'Engineering';
-    return [{ name: 'create_job', input: { title, department, round_setup: setup, description: `${title} in ${department}. Drafted with Innoclique Copilot; structured screening with evidence-linked evaluation.` } }];
+    return [{ name: 'create_job', input: { title, department, round_setup: setup, description: `${title} in ${department}. Drafted with Senoryx Copilot; structured screening with evidence-linked evaluation.` } }];
   }
   if (/(add|create|register)\s+(a\s+)?candidate\b/i.test(text)) {
     const email = (text.match(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/i) || [''])[0];
@@ -325,7 +325,7 @@ export function ruleIntent(text, tz = 'Asia/Kolkata') {
     const channel = /whatsapp/.test(low) ? 'whatsapp' : /\bsms\b|text message/.test(low) ? 'sms' : 'email';
     const to = text.match(/\bto\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)/) || text.match(/\b(?:remind|notify)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)/);
     const msg = text.match(/["“](.+?)["”]/);
-    return [{ name: 'send_message', input: { candidate_name: to ? to[1] : text, channel, message: msg ? msg[1] : 'This is a reminder about your upcoming Innoclique interview. Use the link in your invitation email to join.' } }];
+    return [{ name: 'send_message', input: { candidate_name: to ? to[1] : text, channel, message: msg ? msg[1] : 'This is a reminder about your upcoming Senoryx interview. Use the link in your invitation email to join.' } }];
   }
   if (/\b(feedback|scorecard|rate|evaluate|score)\b/i.test(text)) {
     const score = text.match(/\b(100|[1-9]?\d)\s*(?:\/\s*100|%|points?)?\b/);
@@ -346,7 +346,7 @@ const claude = () => (client ||= new Anthropic({ apiKey: config.ai.apiKey, maxRe
 
 async function claudeLoop(ctx, sessionId, prompt, context) {
   const system = [
-    'You are Innoclique Copilot, an action assistant inside an AI interview platform used by hiring teams in India.',
+    'You are Senoryx Copilot, an action assistant inside an AI interview platform used by hiring teams in India.',
     'Use the tools to do what the user asks. Ask a short clarifying question instead of guessing when a required detail (like a candidate\'s email) is missing.',
     'Never invent candidates, jobs or teammates that are not in the context. After acting, reply in one or two plain sentences; the app shows action cards separately.',
     `Today is ${context.today} (${context.tz}). The user is ${ctx.name}, ${ROLE_LABEL[ctx.role]} at ${ctx.tenantName}.`,

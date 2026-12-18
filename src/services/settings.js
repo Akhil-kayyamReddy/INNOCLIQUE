@@ -171,7 +171,7 @@ export async function testWebhook(db, ctx, id) {
   if (!hook) throw notFound('Webhook');
   const r = await db.one(
     `INSERT INTO ats_webhook_deliveries (tenant_id, webhook_id, event_type, payload_json) VALUES ($1,$2,'webhook.test',$3) RETURNING id`,
-    [ctx.tenantId, id, JSON.stringify({ message: 'Test event from Innoclique', sent_by: ctx.name, org: ctx.tenantName })]
+    [ctx.tenantId, id, JSON.stringify({ message: 'Test event from Senoryx', sent_by: ctx.name, org: ctx.tenantName })]
   );
   const out = await attemptDelivery(db, r.id);
   await audit(db, ctx, { entityType: 'ats', entityId: id, action: 'webhook_tested', summary: `Sent test event to ${hook.target_url} → ${out.status ? `HTTP ${out.status}` : out.excerpt}` });

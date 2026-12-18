@@ -16,7 +16,7 @@ const tabs = (base, items, active) => `<div class="tabs">${items.map(([k, label]
 function showSecret(title, label, value, note) {
   const box = openModal(title, `
     <div class="field"><label>${esc(label)}</label><div class="btn-row"><input class="input" id="secretVal" value="${esc(value)}" readonly style="flex:1;font-family:ui-monospace,monospace"><button type="button" class="btn btn-sm" id="copySecret">Copy</button></div></div>
-    <p class="sub" style="color:#92400E;margin-bottom:12px">${esc(note)}</p>
+    <p class="sub" style="color:var(--amber);margin-bottom:12px">${esc(note)}</p>
     <button type="button" class="btn btn-primary" style="width:100%" data-done>I have copied it</button>`);
   $('#copySecret', box).addEventListener('click', () => navigator.clipboard?.writeText(value).then(() => toast('Copied')));
   $('[data-done]', box).addEventListener('click', () => { closeModal(); refresh(); });

@@ -128,7 +128,7 @@ function errorHandler(err, req, res, _next) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const app = createApp();
   const server = app.listen(config.port, () => {
-    console.log(`Innoclique running at ${config.baseUrl}`);
+    console.log(`Senoryx running at ${config.baseUrl}`);
     console.log(`  AI: ${config.ai.enabled ? `Claude (${config.ai.model})` : 'rules engine (set ANTHROPIC_API_KEY for Claude)'}`);
     console.log(`  Video: ${config.videosdk.enabled ? 'VideoSDK' : 'local browser room (set VIDEOSDK_API_KEY/SECRET for VideoSDK)'}`);
     console.log(`  Email/SMS: ${config.email.enabled || config.twilio.enabled ? [config.email.enabled && 'SES', config.twilio.enabled && 'Twilio'].filter(Boolean).join(' + ') : 'dev outbox (printed to this console)'}`);

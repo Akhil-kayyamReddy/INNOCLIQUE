@@ -1,4 +1,4 @@
-// Innoclique web app entry: session bootstrap, sign-in screen, app shell
+// Senoryx web app entry: session bootstrap, sign-in screen, app shell
 // (sidebar, topbar, alerts badge, Copilot) and the hash router.
 import {
   api, post, esc, $, $$, toast, fail, closeModal, session, initials, ROLE_NAV, homeRoute, role, isTenantStaff, ApiError
@@ -79,7 +79,7 @@ async function boot() {
 }
 
 function showFatal(err) {
-  document.body.innerHTML = `<div class="auth-wrap"><div class="auth-card"><img src="/logo.png" alt="Innoclique" class="auth-logo"><h1>We could not reach the server</h1><p class="sub" style="margin:8px 0 14px">${esc(err.message)}</p><button class="btn btn-primary" id="fatalRetry">Retry</button></div></div>`;
+  document.body.innerHTML = `<div class="auth-wrap"><div class="auth-card"><img src="/brand/senoryx-wordmark-reverse.png" alt="Senoryx" class="auth-logo"><h1>We could not reach the server</h1><p class="sub" style="margin:8px 0 14px">${esc(err.message)}</p><button class="btn btn-primary" id="fatalRetry">Retry</button></div></div>`;
   document.getElementById('fatalRetry').addEventListener('click', () => location.reload());
 }
 
@@ -90,35 +90,54 @@ function showLogin(note = '') {
   $('#appShell').hidden = true;
   const wrap = $('#authScreen');
   wrap.hidden = false;
+  document.title = (parseHash().head === 'apply-expert' ? 'Expert application' : 'Sign in') + ' · Senoryx';
   if (session.features.expertSignup && parseHash().head === 'apply-expert') {
     return showExpertSignup(wrap,afterSignIn);
   }
   const dev = session.dev;
   const groups = {};
-  for (const u of dev?.users || []) (groups[u.tenant_name || 'Innoclique Platform'] ||= []).push(u);
+  for (const u of dev?.users || []) (groups[u.tenant_name || 'Senoryx Platform'] ||= []).push(u);
+  const directory = Object.entries(groups).sort(([,a],[,b])=>b.length-a.length);
   const ROLE_LABEL = { platform_admin: 'Platform Superadmin', org_admin: 'Organization Admin', recruiter: 'Recruiter', ai_operator: 'AI Operator', internal_interviewer: 'Internal Interviewer', external_expert: 'External Expert' };
   wrap.innerHTML = `
-    <div class="auth-wrap">
-      <div class="auth-card">
-        <img src="/logo.png" alt="Innoclique" class="auth-logo">
-        <h1>Sign in</h1>
-        <p class="sub" style="margin:4px 0 16px">AI interview platform for hiring teams. We email you a one-time code — no passwords.</p>
+    <div class="entry">
+      <header class="entry-header"><div class="entry-inner">
+        <a href="https://senoryx.com/" aria-label="Senoryx home"><img src="/brand/senoryx-wordmark-reverse.png" alt="Senoryx" class="brand-logo"></a>
+        ${session.features.expertSignup ? '<a class="btn" href="#/apply-expert">Become an expert <span aria-hidden="true">↗</span></a>' : ''}
+      </div></header>
+      <section class="entry-hero"><div class="entry-inner">
+        <div class="entry-copy">
+          <span class="eyebrow">Senoryx interview platform</span>
+          <h1>One workspace for<br><span class="highlight">every interview.</span></h1>
+          <p>Prepare questions, run live or AI-led interviews and review candidate responses with your team.</p>
+          ${dev ? '<button class="btn entry-jump" type="button" id="jumpToRoles">Explore demo roles <span aria-hidden="true">↓</span></button>' : ''}
+        </div>
+        <div class="auth-card">
+        <h2>Sign in</h2>
+        <p class="sub" style="margin:6px 0 20px">We'll send a one-time code to your work email.</p>
         ${note ? `<p class="auth-note">${esc(note)}</p>` : ''}
         <form id="loginForm">
           <div class="field"><label for="loginEmail">Work email</label><input id="loginEmail" name="email" type="email" class="input" required autocomplete="email"></div>
           <div class="field" id="codeField" hidden><label for="loginCode">6-digit code</label><input id="loginCode" name="code" class="input" inputmode="numeric" maxlength="6" autocomplete="one-time-code"><span class="sub" id="codeNote"></span></div>
           <button type="submit" class="btn btn-primary" style="width:100%" id="loginBtn">Email me a code</button>
         </form>
-        ${session.features.expertSignup ? '<p style="margin-top:16px"><a href="#/apply-expert">Apply to become an interview expert</a></p>' : ''}
-        <p class="sub" style="margin-top:14px">Candidates: open the link in your interview invitation email to join your interview.</p>
-      </div>
-      ${dev ? `<div class="auth-card dev-card">
-        <h2>Development sign-in</h2>
-        <p class="sub" style="margin-bottom:10px">Shown because DEV_LOGIN is enabled. Disable it in production.</p>
-        ${Object.entries(groups).map(([org, users]) => `<div class="dev-group"><b>${esc(org)}</b>${users.map((u) => `<button type="button" class="dev-user" data-dev-user="${esc(u.id)}" data-dev-tenant="${esc(u.tenant_id || '')}"><span class="avatar sm">${esc(initials(u.name))}</span><span>${esc(u.name)}<small>${esc(ROLE_LABEL[u.role] || u.role)}</small></span></button>`).join('')}</div>`).join('')}
+        <p class="invite-tip"><b>Joining as a candidate?</b> Open the interview link in your invitation email.</p>
+        </div>
+      </div></section>
+      ${dev ? `<section class="dev-card entry-inner" id="demoRoles" tabindex="-1">
+        <div class="demo-head"><h2>Preview a role</h2><span class="eyebrow">Development only</span></div>
+        <p class="sub">Choose a demo account to explore its workspace.</p>
+        <div class="dev-directory">
+        ${directory.map(([org, users]) => `<div class="dev-group"><b>${esc(org)}</b>${users.map((u) => `<button type="button" class="dev-user" data-dev-user="${esc(u.id)}" data-dev-tenant="${esc(u.tenant_id || '')}"><span class="avatar sm">${esc(initials(u.name))}</span><span>${esc(u.name)}<small>${esc(ROLE_LABEL[u.role] || u.role)}</small></span></button>`).join('')}</div>`).join('')}
         ${dev.candidates?.length ? `<div class="dev-group"><b>Candidates</b>${dev.candidates.map((c) => `<button type="button" class="dev-user" data-dev-cand="${esc(c.id)}"><span class="avatar sm">${esc(initials(c.name))}</span><span>${esc(c.name)}<small>Candidate · ${esc(c.tenant_name)}</small></span></button>`).join('')}</div>` : ''}
-      </div>` : ''}
+        </div>
+      </section>` : ''}
     </div>`;
+  $('#jumpToRoles',wrap)?.addEventListener('click',()=>{
+    const roles = $('#demoRoles',wrap);
+    roles.focus({preventScroll:true});
+    roles.scrollIntoView({block:'start'});
+  });
   let stage = 'email';
   $('#loginForm', wrap).addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -186,16 +205,16 @@ function renderSidebar(activeHead, activeHash) {
       const profiles = people.length > 1 ? `<label for="previewPerson">Preview as</label>
         <select id="previewPerson">${people.map(p => `<option value="${esc(p.id)}" ${p.id === me.user.id && p.tenant_id === me.tenant?.id ? 'selected' : ''}>${esc(p.name)}${people.some(other => other.tenant_id !== p.tenant_id) ? ' · ' + esc(p.tenant_name) : ''}</option>`).join('')}</select>` : '';
       return `<div class="role-box"><label for="roleSelect">Preview Role</label><select id="roleSelect">${opts.map((o) => `<option value="${esc(o.r)}" ${o.r === me.role ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>
-        ${profiles}<small class="preview-context">${esc(me.tenant?.name || 'Innoclique Platform')} · Demo</small></div>`;
+        ${profiles}<small class="preview-context">${esc(me.tenant?.name || 'Senoryx Platform')} · Demo</small></div>`;
     }
     if (me.memberships.length > 1 || (me.isPlatformAdmin && me.memberships.length)) {
-      return `<div class="role-box"><label for="wsSwitch">Workspace</label><select id="wsSwitch">${me.isPlatformAdmin ? `<option value="platform" ${me.role === 'platform_admin' ? 'selected' : ''}>Innoclique Platform</option>` : ''}${me.memberships.map((m) => `<option value="${esc(m.tenantId)}" ${m.tenantId === me.tenant?.id ? 'selected' : ''}>${esc(m.tenantName)} · ${esc(m.roleLabel)}</option>`).join('')}</select></div>`;
+      return `<div class="role-box"><label for="wsSwitch">Workspace</label><select id="wsSwitch">${me.isPlatformAdmin ? `<option value="platform" ${me.role === 'platform_admin' ? 'selected' : ''}>Senoryx Platform</option>` : ''}${me.memberships.map((m) => `<option value="${esc(m.tenantId)}" ${m.tenantId === me.tenant?.id ? 'selected' : ''}>${esc(m.tenantName)} · ${esc(m.roleLabel)}</option>`).join('')}</select></div>`;
     }
-    return `<div class="role-box"><label>Workspace</label><div class="ws-name">${esc(me.tenant?.name || 'Innoclique Platform')}</div></div>`;
+    return `<div class="role-box"><label>Workspace</label><div class="ws-name">${esc(me.tenant?.name || 'Senoryx Platform')}</div></div>`;
   };
   const link = ([label, href]) => `<a class="nav-btn ${isActive(href) ? 'active' : ''}" href="${href}"><span class="nav-left">${esc(label)}</span>${badgeFor(href)}</a>`;
   $('#sidebar').innerHTML = `
-    <div class="brand-wrap"><img src="/logo.png" alt="Innoclique" class="brand-logo"><div class="brand-sub">AI Interview Platform · India (ap-south-1)</div></div>
+    <div class="brand-wrap"><img src="/brand/senoryx-wordmark-reverse.png" alt="Senoryx" class="brand-logo"><div class="brand-sub">Interview platform</div></div>
     ${switcher()}
     <nav class="nav-group" aria-label="Primary navigation">${nav.main.map(link).join('')}</nav>
     ${nav.more.length ? `<div class="nav-section">More</div><nav class="nav-group" aria-label="More">${nav.more.map(link).join('')}</nav>` : ''}
@@ -325,7 +344,7 @@ function paintTopbar(crumb) {
   $('#alertsTopBtn').hidden = !staff;
   $('#alertsTopBtn').classList.toggle('active', parseHash().head === 'alerts');
   $('#copilotToggleBtn').hidden = !staff;
-  document.title = `${crumb} · Innoclique`;
+  document.title = `${crumb} · Senoryx`;
 }
 
 /* ------------------------------------------------------------------ router */
@@ -370,7 +389,7 @@ async function route({ keepScroll = false } = {}) {
   if (current?.view && current.view !== view) current.view.unmount?.(hash);
   current = { hash, view };
   content.innerHTML = view.html;
-  paintTopbar(view.crumb || 'Innoclique');
+  paintTopbar(view.crumb || 'Senoryx');
   window.scrollTo(0, scroll);
   try { await view.mount?.(content); } catch (err) { fail(err); }
   if (seq === renderSeq) {

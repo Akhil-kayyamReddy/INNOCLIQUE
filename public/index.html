@@ -3,9 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Innoclique · AI Interview Platform</title>
-<meta name="description" content="Innoclique AI-enabled interview platform: jobs, AI voice and human interviews, evidence reports.">
-<link rel="icon" href="/logo.png">
+<title>Senoryx · AI Interview Platform</title>
+<meta name="description" content="Senoryx AI-enabled interview platform: jobs, AI voice and human interviews, evidence reports.">
+<meta name="theme-color" content="#0A1022">
+<link rel="icon" href="/brand/favicon-32.png" type="image/png" sizes="32x32">
+<link rel="apple-touch-icon" href="/brand/apple-touch-icon.png">
+<link rel="preload" href="/brand/archivo.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/styles.css">
 <link rel="stylesheet" href="/app.css">
 <script type="module" src="/app.js"></script>
@@ -20,24 +23,24 @@
     <header class="topbar">
       <div class="topbar-left">
         <button type="button" class="menu-btn" id="menuToggle" aria-label="Toggle menu">☰</button>
-        <div class="crumb">Innoclique <span>/</span> <b id="crumb">Overview</b></div>
+        <img class="mobile-brand" src="/brand/senoryx-wordmark-reverse.png" alt="Senoryx"><div class="crumb">Senoryx <span>/</span> <b id="crumb">Overview</b></div>
       </div>
       <div class="topbar-right">
-        <button type="button" class="top-pill-btn" id="alertsTopBtn">🔔 Alerts <span class="alert-dot" id="alertUnreadBadge" hidden>0</span></button>
-        <button type="button" class="copilot-trigger" id="copilotToggleBtn" aria-expanded="false" aria-controls="copilotPanel">✦ Copilot · Voice & Chat <kbd>⌘K</kbd></button>
+        <button type="button" class="top-pill-btn" id="alertsTopBtn"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 9a6 6 0 0 0-12 0c0 6-2 6-2 8h16c0-2-2-2-2-8M10 20q2 2 4 0"/></svg> Alerts <span class="alert-dot" id="alertUnreadBadge" hidden>0</span></button>
+        <button type="button" class="copilot-trigger" id="copilotToggleBtn" aria-expanded="false" aria-controls="copilotPanel">✦ Copilot <kbd>Ctrl K</kbd></button>
       </div>
     </header>
     <main class="content" id="content"><div class="loading"><span class="spinner"></span> Loading…</div></main>
   </div>
 </div>
 
-<aside class="copilot-panel" id="copilotPanel" aria-label="Innoclique Action Copilot">
+<aside class="copilot-panel" id="copilotPanel" aria-label="Senoryx Action Copilot">
   <div class="cp-head">
     <div class="cp-title">
       <span class="cp-dot"></span>
       <div>
-        <b style="display:block;font-size:.9rem">Innoclique Copilot</b>
-        <small style="font-size:.72rem;color:var(--muted)">Chat or speak — zero manual forms</small>
+        <b style="display:block;font-size:.9rem">Senoryx Copilot</b>
+        <small style="font-size:.72rem;color:var(--muted)">Type or speak a request</small>
       </div>
     </div>
     <button type="button" class="btn btn-sm" id="closeCopilotBtn" aria-label="Close Copilot">×</button>

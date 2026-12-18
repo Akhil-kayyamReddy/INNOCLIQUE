@@ -192,7 +192,7 @@ async function jobDetail(id) {
           ${statusBadge(job.status)}
         </div>
         ${job.mustHaveSkills?.length ? `<p style="margin-bottom:8px">${job.mustHaveSkills.map((s) => `<span class="badge b-gray" style="margin:0 4px 4px 0">${esc(s)}</span>`).join('')}</p>` : ''}
-        <p style="font-size:.9rem;color:#334155;line-height:1.6;white-space:pre-wrap">${esc(job.description)}</p>
+        <p style="font-size:.9rem;color:var(--copy);line-height:1.6;white-space:pre-wrap">${esc(job.description)}</p>
         ${job.rounds.length ? `<p class="sub" style="margin-top:10px"><b>Rounds:</b> ${job.rounds.map((r) => `${esc(r.order)}. ${esc(r.title)} (${esc(r.modeLabel)}, ${r.duration} min, pass ${r.passingScore})`).join(' → ')}</p>` : ''}
         <div class="btn-row" style="margin-top:12px;align-items:center">
           <b class="sub" style="margin:0">JD files:</b>
@@ -425,7 +425,7 @@ async function candidateDetail(id) {
       <div class="grid-2">
         <div class="card">
           <div class="card-head"><div><h2>Profile & Resume Summary</h2><p>${esc(c.location || '')}${c.experienceYears ? ` · ${c.experienceYears} yrs` : ''} · Source: ${esc((c.source || 'manual').replace('_', ' '))}</p></div><div class="btn-row">${c.stage ? `<span class="badge b-blue">${esc(c.stage)}</span>` : ''}${c.otpVerified ? '<span class="badge b-green">OTP Verified</span>' : ''}</div></div>
-          <p style="font-size:.88rem;color:#334155;white-space:pre-wrap">${esc(c.resume || 'No resume summary yet.')}</p>
+          <p style="font-size:.88rem;color:var(--copy);white-space:pre-wrap">${esc(c.resume || 'No resume summary yet.')}</p>
         </div>
         <div class="card">
           <div class="card-head"><div><h2>Applications (${c.applications.length})</h2></div></div>
@@ -809,7 +809,7 @@ function showScheduled(r) {
   const iv = r.interview;
   const box = openModal('Interview Scheduled', `
     <p style="margin-bottom:10px"><b>${esc(iv.candidateName)}</b> · ${esc(iv.mode)} · ${esc(iv.date)} ${esc(iv.time)} ${esc(iv.tz)} · ${esc(iv.interviewer)}</p>
-    ${(r.warnings || []).map((w) => `<p class="sub" style="color:#92400E;background:var(--amber-soft);padding:6px 8px;border-radius:8px;margin-bottom:8px">⚠ ${esc(w)}</p>`).join('')}
+    ${(r.warnings || []).map((w) => `<p class="sub" style="color:var(--amber);background:var(--amber-soft);padding:6px 8px;border-radius:8px;margin-bottom:8px">⚠ ${esc(w)}</p>`).join('')}
     <div class="field"><label>Candidate join link (also sent by email${session.features.sms ? ' and SMS' : ''})</label>
       <div class="btn-row"><input class="input" id="joinUrl" value="${esc(r.joinUrl || '')}" readonly style="flex:1"><button type="button" class="btn btn-sm" id="copyJoin">Copy</button></div></div>
     <p class="sub" style="margin-bottom:12px">The link signs the candidate in to this interview only. They verify a one-time code sent to their email before joining.</p>
@@ -829,7 +829,7 @@ export async function openRescheduleModal(interviewId) {
   const box = openModal(assigning ? 'Assign Interviewer' : 'Reschedule Interview', `
     <form id="reschedForm">
       <p class="sub" style="margin-bottom:10px">${esc(iv.candidateName)} · ${esc(iv.mode)} · currently ${esc(iv.date)} ${esc(iv.time)} ${esc(iv.tz)}</p>
-      ${declined && assigning ? `<p class="sub" style="color:#991B1B;background:var(--danger-soft);padding:6px 8px;border-radius:8px;margin-bottom:10px">${esc(declined.interviewerName)} declined${declined.declineReason ? `: ${esc(declined.declineReason)}` : ''}</p>` : ''}
+      ${declined && assigning ? `<p class="sub" style="color:var(--danger);background:var(--danger-soft);padding:6px 8px;border-radius:8px;margin-bottom:10px">${esc(declined.interviewerName)} declined${declined.declineReason ? `: ${esc(declined.declineReason)}` : ''}</p>` : ''}
       ${iv.modeCode === 'human_video' ? `<div class="field"><label>Interviewer</label><select name="interviewerUserId" class="input" ${assigning ? 'required' : ''}>${ivOpts}</select></div>` : ''}
       <div class="field-row">
         <div class="field"><label>${assigning ? 'Date' : 'New Date'}</label><input name="date" type="date" class="input" value="${esc(iv.date)}" required></div>
@@ -1042,7 +1042,7 @@ async function reportDetail(id) {
               <video controls playsinline preload="none" style="width:100%;background:#101827" src="/api/media/${esc(m.id)}"></video>
               <p class="sub">Browser capture · Expires ${esc(fmtDateTime(m.retentionUntil))}</p></details>`).join('')}
             <div class="card-head"><h2>Transcript (${r.transcript.length})</h2><span class="badge b-blue">${r.media?.some((m) => /recording|audio|video/.test(m.type)) ? 'Browser recording' : 'Live captions'}</span></div>
-            <div style="max-height:420px;overflow:auto">${r.transcript.map((t) => `<div class="list-item" style="display:block"><b>${esc(t.name)}</b> <span class="sub" style="display:inline">${fmtMs(t.atMs)}</span><div style="font-size:.86rem;color:#334155">${esc(t.text)}</div></div>`).join('') || '<p class="sub">No transcript captured.</p>'}</div>
+            <div style="max-height:420px;overflow:auto">${r.transcript.map((t) => `<div class="list-item" style="display:block"><b>${esc(t.name)}</b> <span class="sub" style="display:inline">${fmtMs(t.atMs)}</span><div style="font-size:.86rem;color:var(--copy)">${esc(t.text)}</div></div>`).join('') || '<p class="sub">No transcript captured.</p>'}</div>
           </div>
           <div class="card">
             <div class="card-head"><h2>Bookmarked Evidence (${r.bookmarks.length})</h2></div>

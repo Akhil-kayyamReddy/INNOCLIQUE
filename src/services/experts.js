@@ -278,7 +278,7 @@ export async function payoutInvoice(db, ctx, invoiceNumber) {
   const pan = p.pan_encrypted ? decrypt(p.pan_encrypted) : '';
   const tdsPct = Number(r.amount_inr) ? Math.round((Number(r.tds_inr) / Number(r.amount_inr)) * 100) : 0;
   const text = [
-    'INNOCLIQUE — EXPERT PAYOUT INVOICE',
+    'SENORYX — EXPERT PAYOUT INVOICE',
     '='.repeat(40),
     `Invoice:        ${r.invoice_number}`,
     `Date:           ${day(r.created_at)}`,

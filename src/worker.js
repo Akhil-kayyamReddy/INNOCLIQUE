@@ -22,7 +22,7 @@ import { deleteObject } from './services/storage.js';
 
 const WORKER_ID = `${os.hostname()}:${process.pid}`;
 const FEEDBACK_OVERDUE_MIN = Number(process.env.FEEDBACK_OVERDUE_MINUTES || 120);
-const SYSTEM = { name: 'Innoclique Automation', roleLabel: 'Automation', source: 'background_job' };
+const SYSTEM = { name: 'Senoryx Automation', roleLabel: 'Automation', source: 'background_job' };
 const log = (...a) => { if (!config.isTest) console.log('[worker]', ...a); };
 
 /* ------------------------------------------------------------------ job handlers */

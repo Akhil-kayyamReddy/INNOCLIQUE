@@ -6,9 +6,9 @@
 @keyframes blink-eyes { 0%,94%,100% {transform:scaleY(1)} 97% {transform:scaleY(.08)} }
 @keyframes voice-shape { 0%,100% {transform:scale(.92,.5)} 42% {transform:scale(.7,1.9)} 72% {transform:scale(1,1.15)} }
 @keyframes gentle-nod { from {transform:rotate(-2deg)} to {transform:translateY(3px) rotate(1deg)} }
-#motionNote:not(:empty) { padding:12px; margin:8px 0; background:#eff6ff; border-radius:10px; font-weight:600; color:#18478c; }
+#motionNote:not(:empty) { padding:12px; margin:8px 0; background:var(--brand-soft); border-radius:10px; font-weight:600; color:var(--brand-dark); }
 @media (prefers-reduced-motion: reduce) { .interviewer * {animation:none!important} }
-.studio-portrait {width:100%;height:100%;isolation:isolate;overflow:hidden;position:relative;background:radial-gradient(ellipse at 48% 38%,#d7edef,#9ec8d1 51%,#7199b1)}
+.studio-portrait {width:100%;height:100%;isolation:isolate;overflow:hidden;position:relative;background:radial-gradient(ellipse at 48% 38%,#395e87,#183353 51%,#111b38)}
 .studio-portrait canvas,.portrait-fallback {position:absolute;inset:0;width:100%;height:100%}
 .portrait-fallback:not([hidden]) {display:grid;place-items:center}
 .studio-portrait.talking .voice-mouth{animation:voice-shape .39s infinite alternate}
@@ -20,11 +20,11 @@
 .avatar-room .hero-name {background:#102c41d9}
 .ai-question {display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin:10px 0 14px;line-height:1.5}
 .ai-question button {white-space:nowrap;flex-shrink:0}
-.practice-studio {display:grid;grid-template-columns:1fr 1fr;border:1px solid var(--line);border-radius:20px;overflow:hidden;background:white;box-shadow:0 14px 36px #143e6510}
+.practice-studio {display:grid;grid-template-columns:1fr 1fr;border:1px solid var(--line);border-radius:20px;overflow:hidden;background:var(--card);box-shadow:0 14px 36px #143e6510}
 .practice-scene {position:relative;min-height:390px}
 .practice-scene .studio-portrait {position:absolute;inset:0}
 .practice-script {display:flex;align-items:flex-start;flex-direction:column;gap:15px;padding:clamp(24px,3.5vw,54px)}
-.practice-step {font-size:.78rem;font-weight:700;color:#075dcf;letter-spacing:.06em;text-transform:uppercase}
+.practice-step {font-size:.78rem;font-weight:700;color:var(--brand);letter-spacing:.06em;text-transform:uppercase}
 .practice-script h2 {font-size:clamp(1.16rem,1.65vw,1.55rem);line-height:1.35;letter-spacing:-.02em}
 .practice-actions {display:flex;gap:10px;flex-wrap:wrap}
 .practice-draft,.practice-review {width:100%;min-width:0}
@@ -33,7 +33,7 @@
 .practice-review details {padding:9px 0;border-top:1px solid var(--line);font-size:.89rem}
 .practice-review summary {cursor:pointer;font-weight:600}
 .practice-review p {white-space:pre-wrap;overflow-wrap:anywhere;margin-top:8px}
-.btn.recording {border-color:#ef4444;background:#fff1f2;color:#9f1239}
+.btn.recording {border-color:#ef4444;background:var(--danger-soft);color:var(--danger)}
 .practice-script textarea {resize:vertical;width:100%}
 .practice-script .btn-row {width:100%;justify-content:space-between}
 @media(max-width:850px){
@@ -45,7 +45,7 @@
 }
 
 #chatFeed {max-height:44vh;overflow-y:auto;overflow-wrap:anywhere;font-size:.86rem}
-#chatFeed p {margin:10px 0;line-height:1.5;padding:8px 10px;background:#f2f7fc;border-radius:10px}
+#chatFeed p {margin:10px 0;line-height:1.5;padding:8px 10px;background:var(--raised);border-radius:10px}
 #roomChat {display:flex;gap:6px;margin-top:10px}
 #roomChat input {flex:1;min-width:0}
 .meet-shell .meet-dock {flex-wrap:wrap;gap:8px}

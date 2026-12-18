@@ -224,7 +224,7 @@ api.get('/reports/:id/transcript.vtt', STAFF, tx(async (db, ctx, req, res) => {
 api.get('/reports/:id/export.txt', STAFF, tx(async (db, ctx, req, res) => {
   const r = await reports.getReport(db, ctx, req.params.id);
   await audit(db, ctx, { entityType: 'report', entityId: req.params.id, action: 'exported', summary: `Exported evidence report for ${r.candidateName}`, refs: { candidate_id: r.candidateId, interview_id: req.params.id } });
-  res.type('text/plain; charset=utf-8').attachment(`innoclique-report-${r.candidateName.replace(/\W+/g, '-').toLowerCase()}.txt`).send(reports.reportToText(r, ctx.tenantName));
+  res.type('text/plain; charset=utf-8').attachment(`senoryx-report-${r.candidateName.replace(/\W+/g, '-').toLowerCase()}.txt`).send(reports.reportToText(r, ctx.tenantName));
 }));
 api.get('/media/:id', STAFF, tx(async (db, ctx, req, res) => {
   const m = await db.one('SELECT m.*, i.interviewer_user_id FROM room_media_assets m JOIN interviews i ON i.id = m.interview_id WHERE m.id = $1 AND m.deleted_at IS NULL AND m.retention_until > NOW()', [req.params.id]);
@@ -290,7 +290,7 @@ api.post('/notifications/send', HIRING, tx((db, ctx, req) => settings.sendManual
 api.get('/history', HIRING, tx((db, ctx, req) => settings.history(db, ctx, { user: req.query.user || '', module: req.query.module || '', before: req.query.before || null })));
 api.get('/history.csv', HIRING, tx(async (db, ctx, req, res) => {
   const csv = await settings.historyCsv(db, ctx, { user: req.query.user || '', module: req.query.module || '' });
-  res.type('text/csv; charset=utf-8').attachment(`innoclique-audit-${new Date().toISOString().slice(0, 10)}.csv`).send(csv);
+  res.type('text/csv; charset=utf-8').attachment(`senoryx-audit-${new Date().toISOString().slice(0, 10)}.csv`).send(csv);
 }));
 
 /* ------------------------------------------------------------------ external experts */
@@ -308,7 +308,7 @@ api.get('/platform/experts/:id/introduction', PLATFORM, tx(async (db,ctx,req,res
 api.get('/expert/earnings', allow('external_expert'), tx((db, ctx) => experts.earnings(db, ctx)));
 api.get('/expert/earnings/:invoice/invoice.txt', allow('external_expert'), tx(async (db, ctx, req, res) => {
   const inv = await experts.payoutInvoice(db, ctx, req.params.invoice);
-  res.type('text/plain; charset=utf-8').attachment(`innoclique-${inv.invoice.toLowerCase()}.txt`).send(inv.text);
+  res.type('text/plain; charset=utf-8').attachment(`senoryx-${inv.invoice.toLowerCase()}.txt`).send(inv.text);
 }));
 
 /* ------------------------------------------------------------------ platform superadmin */
