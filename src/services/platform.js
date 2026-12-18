@@ -56,7 +56,7 @@ export async function provisionOrg(db, ctx, input) {
     [org.id, user.id, ctx.userId]
   );
   const { subject, body } = await renderTemplate(db, org.id, 'team_invite', 'email', {
-    name: d.adminName, inviter: `${ctx.name} (Innoclique)`, org_name: d.name, role: ROLE_LABEL.org_admin, login_url: `${config.baseUrl}/#/login`
+    name: d.adminName, inviter: `${ctx.name} (Senoryx)`, org_name: d.name, role: ROLE_LABEL.org_admin, login_url: `${config.baseUrl}/#/login`
   });
   await queueDelivery(db, org.id, { trigger: 'team_invite', channel: 'email', to: d.adminEmail, subject, body, entityType: 'team', entityId: user.id });
   await audit(db, { ...ctx, roleLabel: ROLE_LABEL.platform_admin }, {
@@ -85,11 +85,11 @@ export async function listPlans(db, ctx) {
   const plans = await db.many(
     `SELECT p.*, (SELECT COUNT(*) FROM subscriptions s WHERE s.plan_id = p.id AND s.status IN ('active','trialing'))::int AS tenants FROM plans p ORDER BY monthly_price_inr`
   );
-  const coupons = await db.many('SELECT code, discount_type, discount_value, redeemed_count, max_redemptions, valid_until, is_active FROM coupons ORDER BY created_at');
-  const revenue = await db.one(`SELECT COALESCE(SUM(total_inr) FILTER (WHERE status = 'paid' AND paid_at > date_trunc('month', NOW())), 0) AS month, COALESCE(SUM(total_inr) FILTER (WHERE status = 'pending'), 0) AS pending FROM invoices_inr`);
+  const coupons = await db.many('SELECT code, discount_type, discount_value, redeemed_count, reserved_count, max_redemptions, valid_until, is_active FROM coupons ORDER BY created_at');
+  const revenue = await db.one(`SELECT COALESCE(SUM(total_inr) FILTER (WHERE status = 'paid' AND paid_at > date_trunc('month', NOW())), 0) AS month, COALESCE(SUM(total_inr) FILTER (WHERE status = 'pending'), 0) AS pending FROM invoices_inr WHERE checkout_mode IS NULL`);
   return {
     plans: plans.map((p) => ({ id: p.id, code: p.code, name: p.name, priceInr: p.monthly_price_inr, credits: p.included_credits, features: p.features_json, active: p.is_active, tenants: p.tenants })),
-    coupons: coupons.map((c) => ({ code: c.code, type: c.discount_type, value: c.discount_value, used: c.redeemed_count, max: c.max_redemptions, validUntil: c.valid_until, active: c.is_active })),
+    coupons: coupons.map((c) => ({ code: c.code, type: c.discount_type, value: c.discount_value, used: c.redeemed_count, reserved:c.reserved_count, max: c.max_redemptions, validUntil: c.valid_until, active: c.is_active })),
     revenue: { month: revenue.month, pending: revenue.pending }
   };
 }

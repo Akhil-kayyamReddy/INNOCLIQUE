@@ -194,7 +194,7 @@ export async function interviewerTurn({ jobTitle, candidateName, questions, tran
     if (next >= questions.length) {
       return { say: `Thank you, ${candidateName.split(' ')[0]}. That completes this screening — the hiring team will review your responses and be in touch.`, questionIndex: next, done: true };
     }
-    const lead = next === 0 ? `Hi ${candidateName.split(' ')[0]}, I'm the Innoclique AI interviewer for the ${jobTitle} role. Let's begin. ` : 'Thank you. ';
+    const lead = next === 0 ? `Hi ${candidateName.split(' ')[0]}, I'm the Senoryx AI interviewer for the ${jobTitle} role. Let's begin. ` : 'Thank you. ';
     return { say: lead + questions[next].question_text, questionIndex: next, done: false };
   };
   const offlineTurn = () => {

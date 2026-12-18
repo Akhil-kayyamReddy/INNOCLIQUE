@@ -107,9 +107,9 @@ export async function seed({ url = config.migrationDatabaseUrl, log = console.lo
       ['scorecard_ready', 'email', 'Scorecard ready: {{candidate_name}} · {{job_title}}', '{{detail}}'],
       ['invite_bounced', 'email', 'Invitation bounced: {{candidate_name}}', '{{detail}}'],
       ['invite_bounced', 'sms', null, '{{org_name}}: we could not reach you by email. Your interview link: {{join_url}}'],
-      ['otp', 'email', 'Your Innoclique verification code', 'Your one-time code is {{code}}. It expires in 10 minutes. If you did not request it, ignore this email.'],
-      ['otp', 'sms', null, 'Innoclique code: {{code}} (expires in 10 min)'],
-      ['team_invite', 'email', "You've been invited to {{org_name}} on Innoclique", 'Hi {{name}},\n\n{{inviter}} invited you to join {{org_name}} as {{role}}.\nSign in with this email address at {{login_url}}.']
+      ['otp', 'email', 'Your Senoryx verification code', 'Your one-time code is {{code}}. It expires in 10 minutes. If you did not request it, ignore this email.'],
+      ['otp', 'sms', null, 'Senoryx code: {{code}} (expires in 10 min)'],
+      ['team_invite', 'email', "You've been invited to {{org_name}} on Senoryx", 'Hi {{name}},\n\n{{inviter}} invited you to join {{org_name}} as {{role}}.\nSign in with this email address at {{login_url}}.']
     ];
     for (const [i, [trigger, channel, subject, body]] of tpl.entries()) {
       await ins('notification_templates', { id: sid(`tpl-${i}`), tenant_id: null, trigger_event: trigger, channel, subject_template: subject, body_template: body });
@@ -278,9 +278,9 @@ export async function seed({ url = config.migrationDatabaseUrl, log = console.lo
     await ins('interview_device_checks', { tenant_id: T1, interview_id: I4, participant_id: sid('int-4-p-cand'), camera_ok: true, microphone_ok: true, latency_ms: 28, browser_info: 'Chrome 131 / macOS' });
     await ins('anti_spoof_events', { tenant_id: T1, interview_id: I4, candidate_id: sid('cand-3'), provider: 'videosdk', liveness_score: 98, face_match_score: 96, is_spoof_detected: false, captured_at: at(-1, '16:01') });
     const seg = [
-      ['ai_agent', 'Innoclique AI Voice', 'How do you validate funnel data before sharing with leadership?'],
+      ['ai_agent', 'Senoryx AI Voice', 'How do you validate funnel data before sharing with leadership?'],
       ['candidate', 'Anika Shah', 'I start by reconciling unique candidate IDs against raw event timestamps and checking timezone normalization across regions.'],
-      ['ai_agent', 'Innoclique AI Voice', 'How would you alert on a sudden drop in interview completion rate?'],
+      ['ai_agent', 'Senoryx AI Voice', 'How would you alert on a sudden drop in interview completion rate?'],
       ['candidate', 'Anika Shah', 'I would compare against a rolling baseline per tenant and alert when it falls beyond two standard deviations, with a runbook link.']
     ];
     for (const [i, [role, name, text]] of seg.entries()) {

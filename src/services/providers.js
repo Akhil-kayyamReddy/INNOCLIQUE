@@ -32,7 +32,7 @@ export async function sendViaProvider({ provider, channel, to, subject, body, ca
     const out = await (await ses()).send(new SendEmailCommand({
       FromEmailAddress: config.email.from,
       Destination: { ToAddresses: [to] },
-      Content: { Simple: { Subject: { Data: subject || 'Innoclique' }, Body: { Text: { Data: body } }, ...(calendar ? {
+      Content: { Simple: { Subject: { Data: subject || 'Senoryx' }, Body: { Text: { Data: body } }, ...(calendar ? {
         Attachments: [{ FileName: 'interview.ics', ContentType: 'text/calendar; charset=UTF-8; method=' +
           (calendar.includes('\r\nMETHOD:CANCEL\r\n') ? 'CANCEL' : 'REQUEST'),
           ContentDisposition: 'ATTACHMENT', ContentTransferEncoding: 'BASE64', RawContent: Buffer.from(calendar) }]

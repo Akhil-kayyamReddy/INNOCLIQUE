@@ -71,7 +71,15 @@ export const config = {
   razorpay: {
     keyId: env.RAZORPAY_KEY_ID || '',
     keySecret: env.RAZORPAY_KEY_SECRET || '',
-    get enabled() { return Boolean(this.keyId && this.keySecret); }
+    webhookSecret: env.RAZORPAY_WEBHOOK_SECRET || '',
+    get mode() {
+      if (isProd) return 'disabled';
+      if (env.BILLING_MODE === 'razorpay_test') {
+        return this.keyId.startsWith('rzp_test_') && this.keySecret && this.webhookSecret ? 'razorpay_test' : 'disabled';
+      }
+      return (isTest || env.NODE_ENV === 'development') && (!env.BILLING_MODE || env.BILLING_MODE === 'demo') ? 'demo' : 'disabled';
+    },
+    get enabled() { return this.mode === 'razorpay_test'; }
   }
 };
 

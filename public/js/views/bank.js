@@ -72,7 +72,7 @@ export async function questionBank({ query }) {
         ${q.active
           ? `<button type="button" class="btn btn-sm btn-danger" data-archive-bank="${esc(q.id)}">Archive</button>`
           : `<button type="button" class="btn btn-sm" data-restore-bank="${esc(q.id)}">Restore</button>`}
-      </div>` : '<span class="badge b-gray" title="Curated by the Innoclique platform team">Read-only</span>'}
+      </div>` : '<span class="badge b-gray" title="Curated by the Senoryx platform team">Read-only</span>'}
     </div>`;
   const list = b.questions;
   const filtered = (term) => list.filter((q) => `${q.question} ${q.sampleAnswer} ${q.skills.join(' ')}`.toLowerCase().includes(term));
@@ -82,12 +82,12 @@ export async function questionBank({ query }) {
       <div class="page-head">
         <div><h1>Question Bank</h1><p>${platform
           ? 'Platform standard interview questions with sample answers and rubrics, shared read-only with every organization.'
-          : 'Reusable interview questions with sample answers and rubrics. Add them to any job\'s kit; platform standard questions are shared by Innoclique.'}</p></div>
+          : 'Reusable interview questions with sample answers and rubrics. Add them to any job\'s kit; platform standard questions are shared by Senoryx.'}</p></div>
         <button type="button" class="btn btn-primary" id="addBankQ">+ Add Question</button>
       </div>
       <div class="metrics" style="grid-template-columns:repeat(${platform ? 2 : 3},minmax(0,1fr))">
         ${platform ? '' : `<div class="metric static"><span>Your custom questions</span><strong>${b.counts.tenant}</strong><small>Visible to your workspace only</small></div>`}
-        <div class="metric static"><span>Platform standard</span><strong>${b.counts.platform}</strong><small>${platform ? 'Shared with every organization' : 'Curated by Innoclique · read-only'}</small></div>
+        <div class="metric static"><span>Platform standard</span><strong>${b.counts.platform}</strong><small>${platform ? 'Shared with every organization' : 'Curated by Senoryx · read-only'}</small></div>
         <div class="metric static"><span>Archived</span><strong>${b.counts.archived}</strong><small>Hidden from job suggestions</small></div>
       </div>
       <div class="search-bar">

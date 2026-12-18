@@ -1,12 +1,14 @@
-# Innoclique — AI-enabled interview platform
+# Senoryx — AI-enabled interview platform
 
-A working, multi-tenant build of the Innoclique prototype. The clickable
-single-file prototype has been turned into:
+Senoryx is a multi-tenant interview platform built from the Innoclique prototype.
+See [Senoryx branding](docs/senoryx-branding.md) for asset sources, template
+migration details and browser checks.
+
+The application includes
 
 - a **Node.js API** (Express 5) on the supplied **PostgreSQL 16** schema, with
   row-level security enforced for every request;
-- a **web app** that keeps the prototype's look and screens but reads and
-  writes real data;
+- a **web app** with seven role-specific workspaces in the Senoryx theme;
 - a **background worker** (notifications, AI reports, scoreboards, signed ATS
   webhooks, DPDP retention);
 - **integrations** with Claude, VideoSDK, Amazon SES, Twilio, S3 and Google
@@ -175,7 +177,7 @@ app reads `.env` from the project root if one exists.
 | **SMS / WhatsApp** (Twilio) | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_SMS_FROM`, `TWILIO_WHATSAPP_FROM` | Dev outbox. |
 | **Object storage** (S3, SSE-KMS) | `S3_BUCKET`, optional `S3_KMS_KEY_ID` | `./storage` on local disk. |
 | **Google Calendar** (interviewers connect read-only free/busy; scheduling warns on busy slots) | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Availability page says sync is not configured. Weekly availability windows still produce warnings. |
-| **Razorpay** | `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` | Billing shows plans, ledger and invoices; there is no checkout either way (see limitations). |
+| **Billing sandbox** | `BILLING_MODE`, `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET` | [Local simulation or Razorpay test checkout](docs/billing-sandbox.md) for top-ups and one-month plans. Production checkout is disabled. |
 
 **Claude requests** (`src/services/ai.js`, `src/services/copilot.js`):
 
@@ -533,9 +535,7 @@ These are stated plainly so nothing is mistaken for finished.
   against live accounts.** Without credentials the dev fallbacks are used, and
   those are tested.
 - **SES delivery, bounce and complaint handling** requires the worker queue and identity notification settings described in [release verification](docs/release-verification.md). The seed uses demo events.
-- **Razorpay checkout is not implemented.** The billing page reads plans,
-  credits and invoices from the database. Top-ups and subscription changes
-  need a payment flow.
+- **Billing is sandbox-only.** Top-ups, plan purchases, downloadable invoice summaries and simulated expert settlements are available. Live charges, recurring mandates, refunds, tax invoices and bank transfers remain outside this implementation.
 - **Semantic search / RAG over resumes is not implemented.** The schema's
   pgvector columns are unused. Resume matching is skill-based, using Claude
   when configured.

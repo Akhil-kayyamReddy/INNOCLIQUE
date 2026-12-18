@@ -522,7 +522,7 @@ function renderDrawer(root) {
     const c = data.candidate;
     body.innerHTML = `<p style="font-weight:650;margin-bottom:4px">${esc(c.name)}</p><p class="sub" style="margin-bottom:10px">${esc(c.email || '')}</p><p style="font-size:.84rem;margin-bottom:12px;white-space:pre-wrap">${esc(data.details?.resume || c.resume || 'No resume summary.')}</p>${c.match != null ? `<span class="badge b-blue">AI profile match: ${c.match}%</span>` : ''}`;
   } else {
-    body.innerHTML = `${S.transcript.map((t) => `<div class="list-item" style="display:block"><b>${esc(t.name)}</b> <span class="sub" style="display:inline">${fmtMs(t.startMs)}</span><div class="sub" style="color:#334155">${esc(t.text)}</div></div>`).join('') || `<p class="sub">${S.isAi ? 'The conversation appears here.' : (SR || S.data.media.captions) ? 'Live captions appear here as people speak (turn on CC).' : 'Speech recognition is not available in this browser, so no live captions.'}</p>`}
+    body.innerHTML = `${S.transcript.map((t) => `<div class="list-item" style="display:block"><b>${esc(t.name)}</b> <span class="sub" style="display:inline">${fmtMs(t.startMs)}</span><div class="sub" style="color:var(--copy)">${esc(t.text)}</div></div>`).join('') || `<p class="sub">${S.isAi ? 'The conversation appears here.' : (SR || S.data.media.captions) ? 'Live captions appear here as people speak (turn on CC).' : 'Speech recognition is not available in this browser, so no live captions.'}</p>`}
       ${S.bookmarks.length ? `<div style="margin-top:12px"><b style="font-size:.78rem;color:var(--brand-dark)">★ Bookmarked Evidence (${S.bookmarks.length})</b>${S.bookmarks.map((b) => `<div class="sub bm-note">${esc(b.note)}</div>`).join('')}</div>` : ''}`;
     body.scrollTop = body.scrollHeight;
   }

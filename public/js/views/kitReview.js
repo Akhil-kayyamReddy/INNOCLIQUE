@@ -99,7 +99,7 @@ export async function kitReview({ params }) {
         ${!k.open && k.decisionNote ? `<p style="margin-top:10px;white-space:pre-wrap"><b>Reviewer’s note:</b> ${esc(k.decisionNote)}</p>` : ''}
         <details style="margin-top:12px"><summary style="cursor:pointer;font-weight:600">About the role</summary>
           ${k.job.skills.length ? `<p style="margin:8px 0">${k.job.skills.map((s) => `<span class="badge b-gray" style="margin:0 4px 4px 0">${esc(s)}</span>`).join('')}</p>` : ''}
-          <p style="font-size:.9rem;color:#334155;line-height:1.6;white-space:pre-wrap">${esc(k.job.description)}</p></details>
+          <p style="font-size:.9rem;color:var(--copy);line-height:1.6;white-space:pre-wrap">${esc(k.job.description)}</p></details>
       </div>
       <div class="card">
         <div class="card-head"><div><h2>Questions (${k.questions.length})</h2><p>${esc(k.round.duration)}-minute round.${k.open ? '' : ' Shown as they are now.'}</p></div>

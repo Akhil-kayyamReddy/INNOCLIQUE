@@ -40,7 +40,7 @@ export async function platformJobs({ query }) {
         <div class="metric static"><span>Queued</span><strong>${c.queued}</strong><small>${esc(waiting(c.queued, c.oldest_queued_sec))}</small></div>
         <div class="metric static"><span>Running</span><strong>${c.running}</strong><small>Claimed by a worker</small></div>
         <div class="metric static"><span>Waiting to retry</span><strong>${c.retrying}</strong><small>Backing off after an error</small></div>
-        <div class="metric static"><span>Failed</span><strong ${c.failed ? 'style="color:#B91C1C"' : ''}>${c.failed}</strong><small>Need a replay or dismissal</small></div>
+        <div class="metric static"><span>Failed</span><strong ${c.failed ? 'style="color:var(--danger)"' : ''}>${c.failed}</strong><small>Need a replay or dismissal</small></div>
         <div class="metric static"><span>Completed (24 h)</span><strong>${c.completed_24h}</strong><small>Finished successfully</small></div>
       </div>
       <div class="card">

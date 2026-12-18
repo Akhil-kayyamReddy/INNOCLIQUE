@@ -4,7 +4,7 @@ export function showExpertSignup(wrap, afterSignIn) {
   wrap.innerHTML = `
     <div class="auth-wrap">
       <div class="auth-card">
-        <img src="/logo.png" alt="Innoclique" class="auth-logo">
+        <img src="/brand/senoryx-wordmark-reverse.png" alt="Senoryx" class="auth-logo">
         <h1>Become an interview expert</h1>
         <p class="sub" style="margin:8px 0 20px">Verify your email to begin. You can return later to add your experience, identity document, availability and a short video introduction.</p>
         <form id="expertSignup">

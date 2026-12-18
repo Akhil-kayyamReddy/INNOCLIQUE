@@ -139,7 +139,7 @@ const mmss = (ms) => `${String(Math.floor((ms || 0) / 60000)).padStart(2, '0')}:
 
 export function reportToText(r, orgName) {
   const lines = [
-    `INNOCLIQUE · INTERVIEW EVIDENCE REPORT`,
+    `SENORYX · INTERVIEW EVIDENCE REPORT`,
     `${orgName || ''}`.trim(),
     '='.repeat(60),
     `Candidate:      ${r.candidateName}`,

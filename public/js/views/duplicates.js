@@ -74,7 +74,7 @@ export async function duplicatesPage() {
 export function openMergeModal(people, suggestedId) {
   const box = openModal('Merge Candidate Profiles', `
     <form id="mergeForm">
-      <p style="margin-bottom:10px;color:#334155">Choose the profile to keep. The other one is merged into it.</p>
+      <p style="margin-bottom:10px;color:var(--copy)">Choose the profile to keep. The other one is merged into it.</p>
       ${people.map((c) => `<label class="merge-choice">
         <input type="radio" name="keep" value="${esc(c.id)}" ${c.id === suggestedId ? 'checked' : ''} required>
         <span><b>Keep ${esc(c.name)}</b><span class="sub">${esc(c.email)}${c.detail ? ` · ${esc(c.detail)}` : ''}</span></span>

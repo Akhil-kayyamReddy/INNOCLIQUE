@@ -83,7 +83,7 @@ test('an expert downloads invoices for their own payouts only', async () => {
   assert.equal(paid.title, 'Senior Full-Stack Panel');
   const inv = await alex.get('/api/expert/earnings/INV-2048/invoice.txt');
   assert.equal(inv.status, 200);
-  assert.match(inv.headers.get('content-disposition'), /attachment; filename="?innoclique-inv-2048\.txt"?/);
+  assert.match(inv.headers.get('content-disposition'), /attachment; filename="?senoryx-inv-2048\.txt"?/);
   assert.match(inv.body, /Invoice:\s+INV-2048/);
   assert.match(inv.body, /Net payable:\s+INR 2,160\.00/);
   assert.match(inv.body, /PAN:\s+X{6}234F/);
