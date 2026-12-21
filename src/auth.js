@@ -26,6 +26,7 @@ export const ROLES = {
 
 /* ------------------------------------------------------------------ sessions */
 function issue(res, payload) {
+  if (payload.k === 'candidate') payload = { ...payload, jti: crypto.randomUUID() };
   const token = jwt.sign(payload, config.jwtSecret, { expiresIn: `${config.sessionHours}h` });
   res.cookie(COOKIE, token, {
     httpOnly: true, sameSite: 'lax', secure: config.isProd, maxAge: config.sessionHours * 3600 * 1000, path: '/'
@@ -80,6 +81,7 @@ export async function sessionMiddleware(req, _res, next) {
     const p = jwt.verify(token, config.jwtSecret);
     const ctx = p.k === 'applicant' ? await loadApplicant(p.sub) : p.k === 'candidate' ? await loadCandidate(p.cid, p.tid) : await loadStaff(p.sub, p.tid, p.pa);
     if (ctx) {
+      if (ctx.kind === 'candidate') ctx.roomSessionHash = sha256(token);
       ctx.roleLabel = ROLE_LABEL[ctx.role];
       ctx.requestId = req.requestId;
       ctx.ip = req.ip;
@@ -239,7 +241,7 @@ export async function checkOtpAttempt(ctx, check) {
 }
 
 /** Only the latest code can be used, even after it was consumed or expired. */
-export async function verifyOtp(db, { email, purpose, code, interviewId = null }) {
+export async function verifyOtp(db, { email, purpose, code, interviewId = null, roomSessionHash = null }) {
   const row = await db.one(
     `SELECT *, expires_at <= NOW() AS expired FROM otp_verifications
      WHERE target_email = $1 AND purpose = $2
@@ -250,7 +252,9 @@ export async function verifyOtp(db, { email, purpose, code, interviewId = null }
   if (!row || row.verified_at || row.expired) throw new HttpError(400, 'That code has expired. Please request a new one.');
   if (row.attempts >= row.max_attempts) throw new HttpError(429, 'Too many incorrect attempts. Please request a new code.');
   const ok = safeEqual(row.code_hash, hashOtp(String(code).trim()));
-  await db.query(`UPDATE otp_verifications SET attempts = attempts + 1, verified_at = CASE WHEN $2 THEN NOW() END WHERE id = $1`, [row.id, ok]);
+  await db.query(`UPDATE otp_verifications SET attempts = attempts + 1,
+    verified_at = CASE WHEN $2 THEN NOW() END, verified_session_hash = CASE WHEN $2 THEN $3 END
+    WHERE id = $1`, [row.id, ok, roomSessionHash]);
   return ok;
 }
 

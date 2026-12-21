@@ -104,18 +104,28 @@ test('human interview room: OTP, consent, live events, whiteboard, scorecard and
   assert.match(noConsent.body.error, /consent/i);
   assert.equal((await maya.get('/api/me/profile')).body.otpVerified, true, 'verification persists separately from consent');
 
-  const joined = await maya.post(`/api/interviews/${id}/room/join`, { consents: ALL_CONSENTS, device: DEVICE });
+  // A host can enter first, but cannot capture speech before the candidate joins.
+  const hostId = lobby.interview.interviewerUserId;
+  const { body: dir } = await new Client().get('/api/auth/me');
+  const host = await signIn(dir.dev.users.find(u => u.id === hostId).name);
+  const early = await host.post(`/api/interviews/${id}/room/join`, { device: DEVICE });
+  assert.equal(early.body.canTranscribe, false);
+  const earlyCaption = () => host.post(`/api/interviews/${id}/room/transcript`, { text: 'Waiting for participant' });
+  assert.equal((await earlyCaption()).status, 403);
+  assert.equal((await host.post(`/api/interviews/${id}/room/consent`, { consents: ALL_CONSENTS })).status, 403);
+  const consent = await maya.post(`/api/interviews/${id}/room/consent`, { consents: ALL_CONSENTS });
+  assert.equal(consent.status, 200, JSON.stringify(consent.body));
+  assert.equal((await earlyCaption()).status, 403);
+  assert.equal((await host.post(`/api/interviews/${id}/room/recording`, {action:'start'})).status, 409);
+  const joined = await maya.post(`/api/interviews/${id}/room/join`, { consents: ALL_CONSENTS, consentId: consent.body.consentId, device: DEVICE });
   assert.equal(joined.status, 200, JSON.stringify(joined.body));
   assert.equal(joined.body.joined, true);
   assert.equal(joined.body.antiSpoof, null, 'never manufacture an identity score');
   assert.equal(joined.body.motion, 'unavailable');
 
-  // Host joins
-  const hostId = joined.body.interview.interviewerUserId;
-  const { body: dir } = await new Client().get('/api/auth/me');
-  const hostName = dir.dev.users.find((u) => u.id === hostId).name;
-  const host = await signIn(hostName);
-  const hostRoom = (await host.post(`/api/interviews/${id}/room/join`, { device: DEVICE })).body;
+  const hostRoom = (await host.get(`/api/interviews/${id}/room`)).body;
+  assert.equal(hostRoom.canTranscribe, true);
+  assert.equal(hostRoom.transcript.length, 0);
   assert.equal(hostRoom.me.role, 'host');
   assert.equal(hostRoom.candidate.name, 'Maya Chen');
 
@@ -147,6 +157,21 @@ test('human interview room: OTP, consent, live events, whiteboard, scorecard and
   await stream.waitFor((e) => e.event === 'wb_stroke');
   assert.equal((await host.get(`/api/interviews/${id}/room`)).body.whiteboard.strokes.length, 1);
 
+  // Opening the same invite in another session cannot reuse Maya's verification.
+  const { c: other } = await candidateFromInvite('dev-invite-maya-chen');
+  const path = `/api/interviews/${id}/room`;
+  const unopened = (await other.get(path)).body;
+  assert.equal(unopened.lobby.needsOtp, true);
+  assert.equal(unopened.joined, false);
+  assert.deepEqual(unopened.lobby.grantedConsents, []);
+  assert.equal(unopened.motion, null);
+  assert.equal(unopened.antiSpoof, null);
+  assert.deepEqual(unopened.transcript, []);
+  assert.deepEqual(unopened.whiteboard.strokes, []);
+  assert.equal((await other.post(path + '/consent', { consents: ALL_CONSENTS })).status, 400);
+  assert.equal((await other.post(path + '/end')).status, 403);
+  assert.equal((await maya.get(path)).body.joined, true);
+
   // Staff-only tools
   assert.equal((await maya.post(`/api/interviews/${id}/room/bookmarks`, { note: 'x' })).status, 403);
   const bm = await host.post(`/api/interviews/${id}/room/bookmarks`, { note: 'Strong partitioning answer' });
@@ -165,6 +190,8 @@ test('human interview room: OTP, consent, live events, whiteboard, scorecard and
   stream.close();
   assert.ok((await maya.post(`/api/interviews/${id}/room/transcript`, { text: 'late' })).status >= 400);
 
+  assert.equal((await other.post(path + '/feedback', { experienceRating: 1 })).status, 403);
+  assert.equal((await maya.get(path)).body.canGiveFeedback, true);
   assert.equal((await maya.post(`/api/interviews/${id}/room/feedback`, { experienceRating: 5, audioVideoRating: 4, comments: 'Smooth' })).status, 200);
 
   const draft = await host.post(`/api/interviews/${id}/draft-feedback`, { note: 'good on partitioning, weak on cost' });
@@ -210,7 +237,23 @@ test('human interview room: OTP, consent, live events, whiteboard, scorecard and
 test('AI interviewer runs the round and produces an AI report', async () => {
   const { c: rohan, id } = await candidateFromInvite('dev-invite-rohan');
   const otp = (await rohan.post(`/api/interviews/${id}/room/otp`)).body;
-  const joined = await rohan.post(`/api/interviews/${id}/room/join`, { code: otp.devCode, consents: ALL_CONSENTS, device: DEVICE, motion: 'completed' });
+  const url = `/api/interviews/${id}/room`;
+  const prepare = code => rohan.post(url + '/consent', {code, consents: ALL_CONSENTS});
+  const join = consentId => rohan.post(url + '/join', { consentId, consents: ALL_CONSENTS, device: DEVICE, motion: 'completed' });
+  assert.equal((await prepare(otp.devCode === '000000' ? '111111' : '000000')).status, 400);
+  assert.deepEqual((await rohan.get(url)).body.lobby.grantedConsents, []);
+  const first = await prepare(otp.devCode);
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.ok(Date.parse(first.body.recordedAt));
+  const beforeMotion = (await rohan.get(url)).body;
+  assert.equal(beforeMotion.joined, false);
+  assert.equal(beforeMotion.media.enabled, false);
+  assert.equal(beforeMotion.lobby.needsOtp, false);
+  assert.equal(beforeMotion.lobby.grantedConsents.length, 3);
+  assert.equal((await join()).status, 400);
+  const latest = await prepare();
+  assert.equal((await join(first.body.consentId)).status, 409);
+  const joined = await join(latest.body.consentId);
   assert.equal(joined.body.motion, 'completed');
   assert.equal(joined.body.antiSpoof, null);
   assert.equal(joined.status, 200, JSON.stringify(joined.body));

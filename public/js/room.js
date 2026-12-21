@@ -261,7 +261,7 @@ function lobby(id, data) {
             const required = L.requiredConsents.includes(t);
             return `<label class="check-row"><input type="checkbox" data-consent="${t}"><span><b>${esc(CONSENT_LABEL[t][0])}${required ? '' : ' (optional)'}:</b> ${esc(CONSENT_LABEL[t][1])}</span></label>`;
           }).join('')}
-          ${cand ? `<p class="sub" style="margin-bottom:10px">Policy ${esc(L.policyVersion)}. Your answers are recorded in an audit log. ${iv.modeCode !== 'human_video' ? 'An AI interviewer will ask the questions; a person reviews the results.' : ''}</p>` : ''}
+          ${cand ? `<p class="sub" style="margin-bottom:10px">Policy ${esc(L.policyVersion)}. We verify your email and save your choices before the camera motion check. You can stop the check by clearing a checkbox. ${iv.modeCode !== 'human_video' ? 'An AI interviewer will ask the questions; a person reviews the results.' : ''}</p>` : ''}
           <div id="motionNote" aria-live="polite"></div>
           <button type="button" class="btn btn-primary" id="joinBtn" style="width:100%;border-radius:99px;padding:11px 16px;margin-top:4px">${esc(joinLabel)}</button>
           ${!SR && iv.modeCode !== 'human_video' && cand ? '<p class="sub" style="margin-top:8px">Tip: this browser has no speech recognition — you can type your answers instead.</p>' : ''}
@@ -314,13 +314,36 @@ function lobby(id, data) {
             if (!/^\d{6}$/.test(body.code)) throw new Error('Enter the 6-digit code from your email (use “Send code” first).');
           }
         }
-        if (body.consents?.ai_face_anti_spoof) {
-          const consent = $('[data-consent="ai_face_anti_spoof"]', root);
+        if (cand) {
           const note = $('#motionNote', root);
-          btn.textContent = 'Checking camera…';
-          body.motion = await checkMotion($('video[data-local]', root), note, consent);
-          if (!btn.isConnected || !consent.checked) return;
-          note.textContent = body.motion === 'completed' ? 'Motion check complete.' : 'Motion check needs review. You can still join.';
+          const choices = $$('[data-consent]', root);
+          let changed = false;
+          const cancelCheck = () => { changed = true; };
+          const current = () => btn.isConnected && !changed && choices.every(c => c.checked === body.consents[c.dataset.consent]);
+          choices.forEach(c => c.addEventListener('change', cancelCheck));
+          try {
+            note.textContent = '';
+            btn.textContent = L.needsOtp ? 'Verifying email…' : 'Saving consent…';
+            const receipt = await post(`/interviews/${id}/room/consent`, { code: body.code, consents: body.consents });
+            if (!btn.isConnected) return;
+            body.consentId = receipt.consentId;
+            delete body.code;
+            if (L.needsOtp) {
+              L.needsOtp = false;
+              $('#otpInput', root).closest('.field').textContent = 'Email verified.';
+            }
+            if (current() && body.consents.ai_face_anti_spoof) {
+              btn.textContent = 'Checking camera…';
+              body.motion = await checkMotion($('video[data-local]', root), note, current);
+            }
+            if (!current()) {
+              note.textContent = 'Check stopped. Review your choices and select Join Now to confirm them.';
+              return;
+            }
+            note.textContent = body.motion && body.motion !== 'completed' ? 'Motion check needs review. You can still join.' : 'Consent recorded.';
+          } finally {
+            choices.forEach(c => c.removeEventListener('change', cancelCheck));
+          }
         }
         btn.textContent = 'Joining…';
         await post(`/interviews/${id}/room/join`, body);
@@ -406,7 +429,8 @@ function stage(id, data) {
       attachVideos(root);
       paintDock(root);
       bindCapture(root,st,local);
-      if (!isAi && role !== 'observer' && !data.media.captions) startCaptions(root);
+      st.mediaReady = true;
+      if (data.canTranscribe && !data.media.captions) startCaptions(root);
       if (isAi && role === 'candidate') startAiInterview(root);
     }
   };
@@ -539,7 +563,12 @@ function paintDock(root) {
     share.textContent = S.localShare ? 'Stop sharing' : S.meeting ? 'Share screen' : 'Preview screen';
     share.classList.toggle('active', Boolean(S.localShare));
   }
-  $('#dCC', root)?.classList.toggle('active', S.captionsOn);
+  const cc = $('#dCC', root);
+  if (cc) {
+    cc.disabled = !S.data.canTranscribe;
+    cc.classList.toggle('active', S.data.canTranscribe && S.captionsOn);
+    cc.title = S.data.canTranscribe ? 'Toggle live captions' : 'Waiting for the candidate to consent and join';
+  }
   $('#dWb', root)?.classList.toggle('active', S.wbOpen);
 }
 
@@ -672,8 +701,36 @@ function openEvents(root) {
     if (S.drawerOpen && S.tab === 'Transcript') renderDrawer(root);
   });
   on('presence', (p) => { S.presence = p.count; const el = $('#presencePill', root); if (el) el.textContent = `${p.count} in room`; });
-  on('joined', (p) => { if (p.name !== S.data.me.name) toast(`${p.name} joined`); });
-  on('left', (p) => { if (p.role === 'candidate') S.stopRecording?.(); if (p.name !== S.data.me.name) toast(`${p.name} left the call`); });
+  // Recheck on connection as well as join so a candidate entering during setup isn't missed.
+  const stage = S;
+  let revision = 0;
+  const updateCaptions = allowed => {
+    stage.data.canTranscribe = allowed;
+    if (!allowed) {
+      stage.rec?.stop();
+      stage.rec = null;
+    } else if (stage.mediaReady && !stage.data.media.captions) startCaptions(root);
+    paintDock(root);
+  };
+  const syncConsent = async () => {
+    if (S !== stage || stage.role !== 'host' || stage.isAi) return;
+    const request = ++revision;
+    const room = await api(`/interviews/${stage.id}/room`).catch(() => null);
+    if (S === stage && request === revision) updateCaptions(Boolean(room?.canTranscribe));
+  };
+  es.addEventListener('open', syncConsent);
+  on('joined', (p) => {
+    if (p.role === 'candidate') void syncConsent();
+    if (p.name !== S.data.me.name) toast(`${p.name} joined`);
+  });
+  on('left', (p) => {
+    if (p.role === 'candidate') {
+      revision++;
+      updateCaptions(false);
+      S.stopRecording?.();
+    }
+    if (p.name !== S.data.me.name) toast(`${p.name} left the call`);
+  });
   on('wb_stroke', ({ stroke, from }) => { if (from === S.myId) return; S.strokes.push(stroke); drawStroke($('#wbCanvas', root), stroke); });
   on('wb_clear', () => { S.strokes = []; const c = $('#wbCanvas', root); c?.getContext('2d').clearRect(0, 0, c.width, c.height); });
   on('wb_text', ({ text }) => { const t = $('#wbText', root); S.data.whiteboard.text = text; if (t && document.activeElement !== t) t.value = text; });
@@ -689,13 +746,17 @@ function openEvents(root) {
 
 /* ------------------------------------------------------------------ captions (human calls) */
 function startCaptions(root) {
-  if (!SR || (!hasAudio() && !S.meeting)) return;
-  S.rec = makeRecognizer({
-    onInterim: (t) => { if (t) showCaption(root, t); },
+  if (!SR || S.rec || !S.data.canTranscribe || (!hasAudio() && !S.meeting)) return;
+  const stage = S;
+  const active = () => S === stage && stage.rec === rec && stage.data.canTranscribe;
+  const rec = makeRecognizer({
+    onInterim: (t) => { if (t && active()) showCaption(root, t); },
     onFinal: async (text) => {
-      try { await post(`/interviews/${S.id}/room/transcript`, { text }); } catch (err) { console.warn('caption not saved', err); }
+      if (!active()) return;
+      try { await post(`/interviews/${stage.id}/room/transcript`, { text }); } catch (err) { console.warn('caption not saved', err); }
     }
   });
+  S.rec = rec;
   if (S.captionsOn && local.micOn) S.rec.start();
 }
 
@@ -937,7 +998,7 @@ function initWhiteboard(root) {
 /* ================================================================== after the call */
 function candidateDone(data) {
   const iv = data.interview;
-  if (data.feedbackSubmitted || iv.statusCode === 'cancelled') {
+  if (data.feedbackSubmitted || !data.canGiveFeedback) {
     return {
       crumb: 'Interview Room',
       html: `<div class="fb-shell"><div class="card done-card">

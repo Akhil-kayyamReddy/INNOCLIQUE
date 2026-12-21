@@ -15,6 +15,8 @@ The application includes
   Calendar. Each one has a local fallback, so the app runs end to end with no
   API keys at all.
 
+See the [Statement of Work progress review](docs/sow-progress.md) for remaining work and acceptance checks.
+
 The supplied schema is `db/migrations/001_initial_schema.sql`, kept byte-for-byte
 as supplied. Later changes live in numbered migrations
 (see [Database](#database)).

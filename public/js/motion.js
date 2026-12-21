@@ -1,9 +1,9 @@
 import { extractLivenessFrameSignal, LivenessChallengeTracker } from './liveness-detector.js';
 
 // Only the outcome is reported. Frames and landmarks stay on the device.
-export async function checkMotion(video, note, consent) {
+export async function checkMotion(video, note, consentCurrent) {
   if (!video?.srcObject?.getVideoTracks().some(t => t.enabled && t.readyState === 'live')) return 'unavailable';
-  const valid = () => video.isConnected && consent.checked && !video.hidden;
+  const valid = () => video.isConnected && consentCurrent() && !video.hidden;
   let model;
   try {
     note.textContent = 'Preparing camera check…';
