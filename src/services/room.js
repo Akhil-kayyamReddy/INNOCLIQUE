@@ -93,7 +93,7 @@ export async function getRoom(db, ctx, id) {
   const joined = Boolean(admitted && participant?.joined_at && !participant?.left_at) || (role === 'observer' && iv.status === 'in_progress');
   const isAi = iv.interview_mode !== 'human_video';
   const details = isStaff && joined ? await db.one(`SELECT j.jd_raw_text AS description, j.department, j.location,
-    (SELECT d.extracted_text FROM candidate_documents d WHERE d.candidate_id=$2 AND d.doc_type='resume' AND d.is_primary LIMIT 1) AS resume
+    (SELECT d.extracted_text FROM candidate_documents d WHERE d.candidate_id=$2 AND d.doc_type='resume' AND d.is_primary AND (d.expires_at IS NULL OR d.expires_at>NOW()) LIMIT 1) AS resume
     FROM jobs j WHERE j.id=$1`, [iv.job_id, iv.candidate_id]) : undefined;
   return {
     details,
@@ -398,7 +398,7 @@ export async function snapshotWhiteboard(db, ctx, id, input) {
   if (role !== 'host' && role !== 'observer') throw forbidden('Only the interviewer can take snapshots.');
   const wb = await ensureBoard(db, iv);
   const png = Buffer.from(d.png.slice('data:image/png;base64,'.length), 'base64');
-  const retention = Number(await db.val('SELECT retention_days FROM tenant_settings WHERE tenant_id = $1', [iv.tenant_id])) || 90;
+  const retention = Number(await db.val('SELECT COALESCE(transcript_retention_days,retention_days) FROM tenant_settings WHERE tenant_id = $1', [iv.tenant_id])) || 90;
   const obj = await putObject(`${iv.tenant_id}/interviews/${id}/whiteboard/rev-${wb.revision_count + 1}-${Date.now()}.png`, png, 'image/png');
   const media = await db.one(
     `INSERT INTO room_media_assets (tenant_id, interview_id, asset_type, s3_bucket, s3_key, kms_key_id, file_size_bytes, retention_until)
@@ -453,7 +453,7 @@ export async function saveCapture(db,ctx,id,key,bytes) {
   await db.query('SELECT pg_advisory_xact_lock(hashtext($1))',['capture:'+id]);
   const count = await db.val("SELECT count(*) FROM room_media_assets WHERE interview_id=$1 AND asset_type='video_recording'",[id]);
   if (Number(count) >= 100) throw conflict('Recording limit reached.');
-  const days = Number(await db.val('SELECT retention_days FROM tenant_settings WHERE tenant_id=$1',[iv.tenant_id])) || 90;
+  const days = Number(await db.val('SELECT COALESCE(recording_retention_days,retention_days) FROM tenant_settings WHERE tenant_id=$1',[iv.tenant_id])) || 90;
   const object = await putObject(iv.tenant_id + '/interviews/' + id + '/capture/' + crypto.randomUUID() + '.webm', bytes, 'video/webm');
   try {
     return await db.one(`INSERT INTO room_media_assets(tenant_id,interview_id,asset_type,s3_bucket,s3_key,kms_key_id,file_size_bytes,retention_until)

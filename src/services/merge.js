@@ -175,6 +175,9 @@ export async function mergeCandidates(db, ctx, primaryId, input) {
     'SELECT * FROM candidates WHERE id = ANY($1::uuid[]) AND deleted_at IS NULL AND erased_at IS NULL ORDER BY id FOR UPDATE',
     [[primaryId, duplicateId]]
   );
+  if (await db.val("SELECT 1 FROM erasure_requests WHERE candidate_id=ANY($1::uuid[]) AND status='pending'", [[primaryId, duplicateId]])) {
+    throw conflict('Resolve the pending privacy request before merging profiles.');
+  }
   const p = rows.find((r) => r.id === primaryId);
   const d = rows.find((r) => r.id === duplicateId);
   if (!p) throw await mergedNotFound(db, primaryId);

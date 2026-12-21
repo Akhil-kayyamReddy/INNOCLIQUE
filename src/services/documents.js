@@ -43,7 +43,7 @@ function candidateDocDto(d) {
 const CAND_DOC_SELECT = `SELECT d.*, u.full_name AS uploader FROM candidate_documents d LEFT JOIN users u ON u.id = d.uploaded_by`;
 
 export async function listCandidateDocuments(db, candidateId) {
-  return (await db.many(`${CAND_DOC_SELECT} WHERE d.candidate_id = $1 ORDER BY d.created_at DESC`, [candidateId])).map(candidateDocDto);
+  return (await db.many(`${CAND_DOC_SELECT} WHERE d.candidate_id = $1 AND (d.expires_at IS NULL OR d.expires_at > NOW()) ORDER BY d.created_at DESC`, [candidateId])).map(candidateDocDto);
 }
 
 /** Re-scores every application of the candidate using the resume text; returns what changed. */
@@ -63,13 +63,13 @@ async function rescore(db, candidateId, resumeText) {
 export async function uploadCandidateDocument(db, ctx, candidateId, file, { docType = 'resume' } = {}) {
   assertHiring(ctx);
   const type = parse(z.enum(Object.keys(DOC_TYPES)), docType);
-  const cand = await db.one('SELECT id, full_name, resume_summary FROM candidates WHERE id = $1 AND deleted_at IS NULL', [candidateId]);
+  const cand = await db.one('SELECT id, full_name, resume_summary FROM candidates WHERE id = $1 AND deleted_at IS NULL FOR UPDATE', [candidateId]);
   if (!cand) throw notFound('Candidate');
   const { kind, fileName, text } = await readUpload(file);
   const id = crypto.randomUUID();
   const obj = await putObject(`tenants/${ctx.tenantId}/candidates/${candidateId}/${id}-${storageName(fileName)}`, file.buffer, KINDS[kind].mime);
   return removeOnFailure(obj, async () => {
-    const retention = Number(await db.val('SELECT retention_days FROM tenant_settings WHERE tenant_id = $1', [ctx.tenantId])) || 180;
+    const retention = Number(await db.val('SELECT COALESCE(resume_retention_days,retention_days) FROM tenant_settings WHERE tenant_id = $1', [ctx.tenantId])) || 180;
     if (type === 'resume') await db.query(`UPDATE candidate_documents SET is_primary = false WHERE candidate_id = $1 AND doc_type = 'resume'`, [candidateId]);
     await db.query(
       `INSERT INTO candidate_documents (id, tenant_id, candidate_id, doc_type, file_name, mime_type, file_size_bytes, s3_bucket, s3_key, extracted_text,
@@ -102,7 +102,7 @@ async function removeOnFailure(obj, fn) {
 
 async function loadCandidateDoc(db, ctx, candidateId, docId) {
   assertHiring(ctx);
-  const d = await db.one(`${CAND_DOC_SELECT} WHERE d.id = $1 AND d.candidate_id = $2`, [docId, candidateId]);
+  const d = await db.one(`${CAND_DOC_SELECT} WHERE d.id = $1 AND d.candidate_id = $2 AND (d.expires_at IS NULL OR d.expires_at > NOW())`, [docId, candidateId]);
   if (!d) throw notFound('Document');
   return d;
 }

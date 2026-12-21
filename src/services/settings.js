@@ -190,6 +190,8 @@ export async function getCompliance(db, ctx) {
     `SELECT COUNT(*) FILTER (WHERE granted)::int AS granted, COUNT(*) FILTER (WHERE NOT granted)::int AS declined FROM consent_records WHERE recorded_at > NOW() - INTERVAL '30 days'`
   );
   return {
+    recordingDays:s.recording_retention_days ?? s.retention_days, transcriptDays:s.transcript_retention_days ?? s.retention_days,
+    resumeDays:s.resume_retention_days ?? s.retention_days,
     retentionDays: s.retention_days, requireDpdpConsent: s.require_dpdp_consent, requireAntiSpoof: s.require_anti_spoof,
     timezone: s.default_timezone, mediaProvider: s.default_media_provider, autoSlotSelection: s.auto_slot_selection,
     voiceProfileId: s.default_voice_profile_id, voiceProfile: s.voice_name, voices,
@@ -199,21 +201,36 @@ export async function getCompliance(db, ctx) {
 
 export async function updateCompliance(db, ctx, input) {
   admin(ctx);
+  const days = z.coerce.number().int().min(7).max(3650).optional();
   const d = parse(z.object({
+    recordingDays:days, transcriptDays:days, resumeDays:days,
     retentionDays: z.coerce.number().int().min(7).max(3650).optional(), requireDpdpConsent: z.boolean().optional(), requireAntiSpoof: z.boolean().optional(),
     timezone: z.string().max(64).optional(), voiceProfileId: z.string().uuid().nullable().optional(), autoSlotSelection: z.boolean().optional()
   }), input);
   if (d.timezone) { try { new Intl.DateTimeFormat('en', { timeZone: d.timezone }); } catch { throw badRequest('Unknown timezone.'); } }
-  const before = await db.one('SELECT retention_days, require_dpdp_consent, require_anti_spoof, default_timezone, default_voice_profile_id, auto_slot_selection FROM tenant_settings WHERE tenant_id = $1', [ctx.tenantId]);
+  const before = await db.one('SELECT recording_retention_days, transcript_retention_days, resume_retention_days, retention_days, require_dpdp_consent, require_anti_spoof, default_timezone, default_voice_profile_id, auto_slot_selection FROM tenant_settings WHERE tenant_id = $1', [ctx.tenantId]);
   const after = await db.one(
     `UPDATE tenant_settings SET retention_days = COALESCE($2, retention_days), require_dpdp_consent = COALESCE($3, require_dpdp_consent),
        require_anti_spoof = COALESCE($4, require_anti_spoof), default_timezone = COALESCE($5, default_timezone),
        default_voice_profile_id = CASE WHEN $6::boolean THEN $7::uuid ELSE default_voice_profile_id END,
-       auto_slot_selection = COALESCE($8, auto_slot_selection)
-     WHERE tenant_id = $1 RETURNING retention_days, require_dpdp_consent, require_anti_spoof, default_timezone, default_voice_profile_id, auto_slot_selection`,
+       auto_slot_selection = COALESCE($8, auto_slot_selection),
+       recording_retention_days = COALESCE($9, recording_retention_days),
+       transcript_retention_days = COALESCE($10, transcript_retention_days),
+       resume_retention_days = COALESCE($11, resume_retention_days)
+     WHERE tenant_id = $1 RETURNING recording_retention_days, transcript_retention_days, resume_retention_days, retention_days, require_dpdp_consent, require_anti_spoof, default_timezone, default_voice_profile_id, auto_slot_selection`,
     [ctx.tenantId, d.retentionDays ?? null, d.requireDpdpConsent ?? null, d.requireAntiSpoof ?? null, d.timezone || null,
-      d.voiceProfileId !== undefined, d.voiceProfileId ?? null, d.autoSlotSelection ?? null]
+      d.voiceProfileId !== undefined, d.voiceProfileId ?? null, d.autoSlotSelection ?? null, d.recordingDays ?? d.retentionDays ?? null,
+      d.transcriptDays ?? d.retentionDays ?? null, d.resumeDays ?? d.retentionDays ?? null]
   );
+  // A shorter policy also shortens existing deadlines. Never extend a stored expiry.
+  if (d.recordingDays || d.transcriptDays || d.resumeDays || d.retentionDays) {
+    await db.query(`UPDATE room_media_assets SET retention_until=LEAST(retention_until,created_at+
+      make_interval(days=>CASE WHEN asset_type IN ('whiteboard_png','raw_transcript') THEN $2::int ELSE $3::int END))
+      WHERE tenant_id=$1 AND deleted_at IS NULL`,
+      [ctx.tenantId,after.transcript_retention_days ?? after.retention_days,after.recording_retention_days ?? after.retention_days]);
+    await db.query(`UPDATE candidate_documents SET expires_at=LEAST(expires_at,created_at+make_interval(days=>$2))
+      WHERE tenant_id=$1`,[ctx.tenantId,after.resume_retention_days ?? after.retention_days]);
+  }
   const changed = Object.keys(after).filter((k) => String(after[k]) !== String(before[k]));
   if (changed.length) {
     await audit(db, ctx, {

@@ -282,3 +282,13 @@ tbody tr:hover {background:rgba(150,172,255,.04)}
 }
 @media(max-width:375px){.topbar .top-pill-btn svg{display:none}.topbar-left{gap:6px}.mobile-brand{width:23vw}}
 @media(forced-colors:active){.highlight{color:CanvasText}}
+
+/* Candidate privacy and organization review */
+.privacy-periods{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));gap:10px;margin:15px 0}
+.privacy-periods>div{background:var(--bg-2);border:1px solid var(--line);border-radius:10px;padding:12px;min-width:0}
+.privacy-periods strong{display:block;margin-top:5px;font-size:1.1rem}
+.privacy-periods .field{margin:0}
+.privacy-section{margin:18px 0;border-top:1px solid var(--line);padding-top:16px}
+.privacy-section p,#eraseRequest p,#reviewRequest{margin:10px 0 14px;line-height:1.6}
+.privacy-request,#privacy .list-item,#privacyQueue .card-head{flex-wrap:wrap;overflow-wrap:anywhere}
+.privacy-action{border:0;margin:0;padding:0;min-width:0}

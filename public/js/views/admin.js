@@ -4,6 +4,7 @@ import {
   api, post, patch, del, esc, $, $$, toast, fail, openModal, closeModal, bindForm, busy, confirmModal, go, refresh,
   statusBadge, fmtDateTime, fmtWhen, inr, plural, session, isAdmin, isHiring, tzLabel
 } from '../core.js';
+import { candidatePrivacy, mountCandidatePrivacy, reviewPanel, mountReviews } from './privacy.js';
 import { amount, checkoutPanel, mountCheckout, payoutPanel, mountPayouts } from './billing.js';
 import { introduction, mountIntroduction } from './introduction.js';
 import { openSendCommsModal } from './hiring.js';
@@ -166,21 +167,24 @@ async function atsTab(head) {
 
 async function complianceTab(head) {
   const [c, h] = await Promise.all([api('/settings/compliance'), api('/history')]);
-  const retention = [...new Set([30, 90, 180, 365, c.retentionDays])].sort((x, y) => x - y);
+  const requests = isAdmin() ? await api('/settings/privacy') : [];
   const admin = isAdmin();
   const dis = admin ? '' : 'disabled';
   return {
     crumb: 'Settings / Compliance',
     html: `${head}
+      ${admin ? reviewPanel(requests) : ''}
       <div class="card">
-        <div class="card-head"><div><h2>Security, Privacy & Compliance Controls</h2><p>Aligned with India DPDP Act 2023 and GDPR: explicit consent is captured in the room and kept in an append-only ledger.</p></div><span class="badge b-blue">${esc(c.region)}</span></div>
+        <div class="card-head"><div><h2>Privacy & retention</h2><p>Set storage periods from 7 to 3,650 days for this organization. Shorter periods also apply to existing files. Longer periods do not extend existing file deadlines.</p></div><span class="badge b-blue">${esc(c.region)}</span></div>
         <form id="compForm">
+          <div class="privacy-periods">
+            ${[['recordingDays','Recordings'],['transcriptDays','Transcripts & boards'],['resumeDays','Résumés & uploads']].map(([key,label])=>`<div class="field"><label for="${key}">${label} (days)</label><input class="input" id="${key}" name="${key}" type="number" min="7" max="3650" step="1" value="${c[key]}" required ${dis}></div>`).join('')}
+          </div>
           <div class="field-row">
-            <div class="field"><label>Recording & transcript retention</label><select name="retentionDays" class="input" ${dis}>${retention.map((d) => `<option value="${d}" ${d === c.retentionDays ? 'selected' : ''}>${d} days</option>`).join('')}</select></div>
             <div class="field"><label>Default time zone</label><input name="timezone" class="input" value="${esc(c.timezone)}" ${dis}></div>
           </div>
           <label class="check-row"><input type="checkbox" name="requireDpdpConsent" ${c.requireDpdpConsent ? 'checked' : ''} ${dis}><span><b>Require DPDP data-processing consent</b> before a candidate can join.</span></label>
-          <label class="check-row"><input type="checkbox" name="requireAntiSpoof" ${c.requireAntiSpoof ? 'checked' : ''} ${dis}><span><b>Require AI face-verification consent</b> (liveness score is simulated until a provider is connected).</span></label>
+          <label class="check-row"><input type="checkbox" name="requireAntiSpoof" ${c.requireAntiSpoof ? 'checked' : ''} ${dis}><span><b>Require consent for camera motion checks</b>. The local check cannot verify identity.</span></label>
           <label class="check-row"><input type="checkbox" name="autoSlotSelection" ${c.autoSlotSelection ? 'checked' : ''} ${dis}><span><b>Auto-assign interviewers</b> from availability when none is chosen.</span></label>
           <div class="field"><label>AI interviewer voice</label><select name="voiceProfileId" class="input" ${dis}><option value="">Platform default</option>${c.voices.map((v) => `<option value="${esc(v.id)}" ${v.id === c.voiceProfileId ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select></div>
           ${admin ? '<button type="submit" class="btn btn-primary">Save Settings</button>' : ''}
@@ -197,9 +201,12 @@ async function complianceTab(head) {
       </div>`,
     mount(root) {
       if (!admin) return;
+      mountReviews(root,requests);
       bindForm($('#compForm', root), async (d, form) => {
+        if (['recordingDays','resumeDays','transcriptDays'].some(k=>Number(d[k])<c[k]) &&
+          !await confirmModal('Shorten retention?', 'Older records may expire immediately and be deleted during the next cleanup. This cannot be undone.', {confirmLabel:'Shorten retention',danger:true})) return;
         await patch('/settings/compliance', {
-          retentionDays: Number(d.retentionDays), timezone: d.timezone, voiceProfileId: d.voiceProfileId || null,
+          recordingDays:Number(d.recordingDays), transcriptDays:Number(d.transcriptDays), resumeDays:Number(d.resumeDays), timezone: d.timezone, voiceProfileId: d.voiceProfileId || null,
           requireDpdpConsent: form.requireDpdpConsent.checked, requireAntiSpoof: form.requireAntiSpoof.checked, autoSlotSelection: form.autoSlotSelection.checked
         });
         toast('Settings saved');
@@ -722,7 +729,7 @@ export async function platformExperts() {
 
 /* ================================================================== candidate profile */
 export async function profile() {
-  const p = await api('/me/profile');
+  const [p,privacy] = await Promise.all([api('/me/profile'),api('/me/privacy')]);
   return {
     crumb: 'My Profile',
     html: `
@@ -734,13 +741,15 @@ export async function profile() {
           <div style="margin-top:12px">${p.applications.map((a) => `<div class="list-item"><div><b>${esc(a.jobTitle)}</b></div><span class="badge b-blue">${esc(a.stage)}</span></div>`).join('')}</div>
         </div>
         <div class="card">
-          <div class="card-head"><div><h2>Consent Records</h2><p>Recorded each time you join an interview. Contact ${esc(p.org)} to withdraw consent or request deletion.</p></div></div>
+          <div class="card-head"><div><h2>Consent Records</h2><p>Recorded each time you join an interview. Contact ${esc(p.org)} to withdraw consent.</p></div></div>
           ${p.consents.map((c) => `<div class="list-item"><div><b>${esc(c.type.replace(/_/g, ' '))}</b><span class="sub">${esc(c.policy)} · ${esc(fmtDateTime(c.at))}</span></div>${c.granted ? '<span class="badge b-green">Granted</span>' : '<span class="badge b-red">Declined</span>'}</div>`).join('') || '<p class="sub">No consents recorded yet.</p>'}
         </div>
       </div>
+      ${candidatePrivacy(privacy)}
       <div class="card">
         <div class="card-head"><h2>My Interviews</h2><a class="btn btn-sm" href="#/interviews">Open</a></div>
         ${p.interviews.map((i) => `<div class="list-item"><div><b>${esc(i.jobTitle)} · ${esc(i.mode)}</b><span class="sub">${esc(i.date)} · ${esc(i.time)} ${esc(i.tz)} · ${esc(i.interviewer)}</span></div>${statusBadge(i.status)}</div>`).join('') || '<p class="sub">No interviews yet.</p>'}
-      </div>`
+      </div>`,
+    mount: mountCandidatePrivacy
   };
 }

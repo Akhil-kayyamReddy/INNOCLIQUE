@@ -6,6 +6,7 @@ import { HttpError, forbidden, notFound } from './lib/util.js';
 import { ROLES, allow, requireAuth, checkOtpAttempt } from './auth.js';
 import * as jobs from './services/jobs.js';
 import * as candidates from './services/candidates.js';
+import * as privacy from './services/privacy.js';
 import * as merge from './services/merge.js';
 import * as bgJobs from './services/backgroundJobs.js';
 import { audit } from './services/events.js';
@@ -132,6 +133,17 @@ api.delete('/candidates/:id/documents/:docId', HIRING, tx((db, ctx, req) => docs
 api.post('/applications/:id/stage', HIRING, tx((db, ctx, req) => candidates.setStage(db, ctx, req.params.id, req.body)));
 
 /* ------------------------------------------------------------------ candidate self-service */
+api.get('/me/privacy', allow('candidate'), tx(privacy.myPrivacy));
+api.post('/me/privacy/code', allow('candidate'), tx(privacy.requestCode));
+api.post('/me/privacy/requests', allow('candidate'), async (req,res) => {
+  const result = await withTx(req.ctx, db => privacy.submit(db,req.ctx,req.body));
+  if (!result) throw new HttpError(400,'Incorrect code. Please check and try again.');
+  res.status(201).json(result);
+});
+api.post('/me/privacy/requests/:id/withdraw', allow('candidate'), tx((db,ctx,req)=>privacy.withdraw(db,ctx,req.params.id)));
+api.get('/settings/privacy', ADMIN, tx(privacy.listRequests));
+api.get('/settings/privacy/:id', ADMIN, tx((db,ctx,req)=>privacy.review(db,ctx,req.params.id)));
+api.post('/settings/privacy/:id', ADMIN, tx((db,ctx,req)=>privacy.decide(db,ctx,req.params.id,req.body)));
 api.get('/me/profile', allow('candidate'), tx(async (db, ctx) => {
   const c = await candidates.getCandidate(db, ctx, ctx.candidateId);
   const consents = await db.many(
