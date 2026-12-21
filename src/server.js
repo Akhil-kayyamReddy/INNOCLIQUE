@@ -7,6 +7,7 @@ import express from 'express';
 import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
 import { webhook as razorpayWebhook } from './services/billing.js';
+import { callback as ivrCallback } from './services/ivr.js';
 import { config } from './config.js';
 import { pool } from './db.js';
 import { HttpError } from './lib/util.js';
@@ -60,6 +61,7 @@ export function createApp() {
   if (!config.isProd) app.use('/api/dev', devSink);
 
   app.post('/api/billing/razorpay/webhook',express.raw({type:'application/json',limit:'256kb',inflate:false}),razorpayWebhook);
+  app.post('/api/ivr/:id/:action', express.urlencoded({extended:false,limit:'16kb',inflate:false}), ivrCallback);
   app.use(express.json({ limit: '8mb' }));
   app.use(cookieParser());
   app.use(sessionMiddleware);

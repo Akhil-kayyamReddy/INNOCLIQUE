@@ -7,6 +7,7 @@ import { audit, createAlert } from './events.js';
 import { ROLES, can } from '../auth.js';
 
 const TEAM_FOR = {
+  reminder_followup: 'recruiter',
   scheduling_conflict: 'recruiter', failed_invitation: 'recruiter', overdue_feedback: 'interviewer',
   question_review: 'recruiter', availability_request: 'interviewer', access_review: 'org_admin'
 };

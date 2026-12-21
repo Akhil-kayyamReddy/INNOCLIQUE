@@ -453,7 +453,7 @@ async function moveBooking(db, ctx, id, input) {
   if (moved || newInterviewer) await calendarMail(db, updated, updated.interviewer_email);
   await scheduleReminder(db, updated);
   await completeTasksFor(db, ctx, {
-    interviewId: id, categories: ['scheduling_conflict'], note: newInterviewer ? `${newInterviewer.full_name} assigned` : 'Resolved by rescheduling'
+    interviewId: id, categories: moved ? ['scheduling_conflict','reminder_followup'] : ['scheduling_conflict'], note: newInterviewer ? `${newInterviewer.full_name} assigned` : 'Resolved by rescheduling'
   });
   if (interviewerId && interviewerId !== ctx.userId && (newInterviewer || moved)) {
     await alertAssigned(db, ctx.tenantId, interviewerId, updated, newInterviewer ? 'New interview assigned' : 'Interview time changed');
@@ -584,7 +584,7 @@ export async function cancelInterview(db, ctx, id, input = {}) {
   iv.version = row.version;
   await calendarMail(db, iv, iv.candidate_email, true);
   await calendarMail(db, iv, iv.interviewer_email, true);
-  await completeTasksFor(db, ctx, { interviewId: id, categories: ['scheduling_conflict'], note: 'Interview cancelled' });
+  await completeTasksFor(db, ctx, { interviewId: id, categories: ['scheduling_conflict','reminder_followup'], note: 'Interview cancelled' });
   await emitEvent(db, ctx.tenantId, { aggregateType: 'interview', aggregateId: id, eventName: 'interview.cancelled', payload: { interview_id: id, reason: reason || null } });
   await audit(db, ctx, {
     entityType: 'interview', entityId: id, action: 'cancelled', summary: `Cancelled ${iv.candidate_name}'s ${MODE_LABEL[iv.interview_mode]}${reason ? `: ${reason}` : ''}`,

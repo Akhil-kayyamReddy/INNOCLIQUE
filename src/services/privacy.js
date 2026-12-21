@@ -6,6 +6,7 @@ import { badRequest, conflict, forbidden, hashOtp, maskEmail, notFound, otpCode,
 import { verifyOtp } from '../auth.js';
 import { audit } from './events.js';
 import { sendOtpNow } from './notify.js';
+import { preference } from './ivr.js';
 import { deleteAndVerifyObject } from './storage.js';
 import { withSystem } from '../db.js';
 import { config } from '../config.js';
@@ -67,7 +68,7 @@ export async function myPrivacy(db,ctx) {
   const policy = await db.one(`SELECT coalesce(recording_retention_days,retention_days) AS recordings,
     coalesce(transcript_retention_days,retention_days) AS transcripts,coalesce(resume_retention_days,retention_days) AS resumes
     FROM tenant_settings WHERE tenant_id=$1`,[ctx.tenantId]);
-  return {requests:requests.map(view),policy};
+  return {requests:requests.map(view),policy,voice:await preference(db,ctx)};
 }
 
 export async function listRequests(db,ctx) {

@@ -257,14 +257,25 @@ export async function alerts({ params, query }) {
   const tab = hiring ? (query.get('tab') || params[0] || 'inbox') : 'inbox';
   const head = `
     <div class="page-head">
-      <div><h1>${hiring ? 'Alerts & Multi-Channel Notifications' : 'Alerts'}</h1><p>${hiring ? 'Real-time alerts plus Email (AWS SES), SMS, and WhatsApp (Twilio) communications.' : 'Interview assignments, reminders and feedback requests.'}</p></div>
+      <div><h1>${hiring ? 'Alerts & Multi-Channel Notifications' : 'Alerts'}</h1><p>${hiring ? 'Manage email, SMS, WhatsApp, automated calls and in-app alerts.' : 'Interview assignments, reminders and feedback requests.'}</p></div>
     </div>
-    ${hiring ? tabs('#/alerts', [['inbox', 'Inbox'], ['rules', 'Email / SMS / WhatsApp'], ['log', 'Delivery Log']], tab) : ''}`;
+    ${hiring ? tabs('#/alerts', [['inbox', 'Inbox'], ['rules', 'Notification Rules'], ['log', 'Delivery Log']], tab) : ''}`;
   const sendBtn = (label) => (hiring ? `<button type="button" class="btn btn-sm btn-primary" id="sendComms">${label}</button>` : '');
   let body = '';
   if (tab === 'rules') {
     const rules = await api('/notifications/rules');
-    body = `<div class="card">
+    const reminder = rules.find(r=>r.triggerCode==='reminder_1h' && typeof r.ivr==='boolean');
+    const voiceRule = (key,label,hint) => `<div class="list-item">
+      <div style="flex:1;min-width:190px"><b>${label}</b><span class="sub">${hint}</span></div>
+      <button type="button" role="switch" aria-checked="${reminder[key]}" aria-label="${label}"
+        class="switch-pill ${reminder[key]?'on':''}" data-rule="${esc(reminder.id)}" data-ch="${key}"
+        data-on="${reminder[key]?1:0}" ${isAdmin()?'':'disabled'}>${reminder[key]?'ON':'OFF'}</button></div>`;
+    body = (reminder ? `<section class="card">
+      <div class="card-head"><div><h2>Automated reminder calls</h2><p>Only candidates who allow calls in My Profile are eligible.</p></div>
+        <span class="badge ${session.features.ivr?'b-green':'b-amber'}">${session.features.ivr?'Twilio Voice':session.features.devLogin?'Simulation only':'Voice unavailable'}</span></div>
+      ${voiceRule('ivr','Call one hour before interviews','Candidates can confirm attendance or request a callback. Callback requests always go to the recruiter queue.')}
+      ${voiceRule('escalate','Follow up on unconfirmed calls','When calls are on, alert the hiring team and create a recruiter task for missed, failed or unanswered calls.')}
+    </section>` : '') + `<div class="card">
       <div class="card-head"><div><h2>Multi-Channel Notification Rules</h2><p>Toggle Email (AWS SES), SMS & WhatsApp (Twilio), and In-App alerts per hiring event.${isAdmin() ? '' : ' Only organization admins can change these.'}</p></div>${sendBtn('+ Send Manual Alert')}</div>
       <div class="table-wrap"><table><thead><tr><th>Hiring Trigger</th><th>Email (AWS SES)</th><th>SMS (Twilio)</th><th>WhatsApp (Twilio)</th><th>In-App</th></tr></thead>
       <tbody>${rules.map((r) => `<tr><td><b>${esc(r.trigger)}</b></td>${['email', 'sms', 'whatsapp', 'inApp'].map((ch) => `<td><button type="button" class="switch-pill ${r[ch] ? 'on' : ''}" data-rule="${esc(r.id)}" data-ch="${ch}" data-on="${r[ch] ? 1 : 0}" ${isAdmin() ? '' : 'disabled'}>${r[ch] ? 'ON' : 'OFF'}</button></td>`).join('')}</tr>`).join('')}</tbody></table></div>
@@ -272,9 +283,13 @@ export async function alerts({ params, query }) {
   } else if (tab === 'log') {
     const log = await api('/notifications/deliveries');
     body = `<div class="card">
-      <div class="card-head"><div><h2>Outbound Email, SMS & WhatsApp Delivery Log (${log.length})</h2><p>Verified dispatch status for invitations, OTPs, and reminders.</p></div>${sendBtn('+ Send Message')}</div>
+      <div class="card-head"><div><h2>Delivery Log (${log.length})</h2><p>Invitations, verification codes, reminders and call responses.</p></div>${sendBtn('+ Send Message')}</div>
       <div class="table-wrap"><table><thead><tr><th>Recipient</th><th>Channel</th><th>Message / Event</th><th>Provider</th><th>Time</th><th>Status</th></tr></thead>
-      <tbody>${log.map((l) => `<tr><td><b>${esc(l.to)}</b></td><td><span class="badge ${l.channelCode === 'email' ? 'b-blue' : l.channelCode === 'whatsapp' ? 'b-green' : 'b-amber'}">${esc(l.channel)}</span></td><td>${esc(l.event)}${l.trigger !== l.event ? `<span class="sub">${esc(l.trigger)}</span>` : ''}</td><td><span class="sub">${esc(l.provider)}</span></td><td style="white-space:nowrap" title="${esc(l.atLabel)}">${esc(fmtWhen(l.at))}</td><td>${statusBadge(l.status)}${l.error ? `<span class="sub" style="color:var(--danger)">${esc(l.error)}</span>` : ''}</td></tr>`).join('') || '<tr><td colspan="6">No messages yet.</td></tr>'}</tbody></table></div>
+      <tbody>${log.map((l) => `<tr><td><b>${esc(l.to)}</b></td><td><span class="badge ${l.channelCode === 'email' ? 'b-blue' : l.channelCode === 'whatsapp' ? 'b-green' : 'b-amber'}">${esc(l.channel)}</span></td><td>${esc(l.event)}${l.trigger !== l.event ? `<span class="sub">${esc(l.trigger)}</span>` : ''}</td><td><span class="sub">${esc(l.provider)}</span></td><td style="white-space:nowrap" title="${esc(l.atLabel)}">${esc(fmtWhen(l.at))}</td><td>${statusBadge(l.simulate ? 'Simulated' : l.status)}
+        ${l.callOutcome ? `<span class="sub">${esc(l.callOutcome.replaceAll('_',' '))}</span>` : ''}
+        ${l.simulate ? `<div class="btn-row">${[['confirmed','Confirm'],['callback','Request callback'],['no_answer','No answer']].map(([value,label])=>
+          `<button type="button" class="btn btn-sm" data-simulate="${esc(l.id)}" data-outcome="${value}">${label}</button>`).join('')}</div>` : ''}
+        ${l.error ? `<span class="sub" style="color:var(--danger)">${esc(l.error)}</span>` : ''}</td></tr>`).join('') || '<tr><td colspan="6">No messages yet.</td></tr>'}</tbody></table></div>
       ${session.features.email && session.features.sms ? '' : `<p class="sub" style="margin-top:10px">${session.features.email ? '' : 'Email is not configured: messages go to the dev outbox (logged, not delivered). '}${session.features.sms ? '' : 'SMS/WhatsApp need Twilio credentials.'}</p>`}
     </div>`;
   } else {
@@ -298,6 +313,10 @@ export async function alerts({ params, query }) {
     crumb: 'Alerts & Comms',
     html: head + body,
     mount(root) {
+      $$('[data-simulate]',root).forEach(b=>b.addEventListener('click',()=>busy(b,async()=>{
+        await post('/notifications/deliveries/'+b.dataset.simulate+'/simulate',{outcome:b.dataset.outcome});
+        refresh();
+      })));
       $('#sendComms', root)?.addEventListener('click', () => openSendCommsModal());
       $('#readAll', root)?.addEventListener('click', (e) => busy(e.currentTarget, async () => { await post('/alerts/read', {}); refresh(); }));
       $$('[data-read]', root).forEach((b) => b.addEventListener('click', () => busy(b, async () => { await post('/alerts/read', { id: b.dataset.read }); refresh(); })));

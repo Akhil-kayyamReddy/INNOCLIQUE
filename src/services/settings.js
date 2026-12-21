@@ -281,19 +281,30 @@ export async function listRules(db, ctx) {
   const order = Object.keys(TRIGGER_LABEL);
   return rows.sort((a, b) => order.indexOf(a.trigger_event) - order.indexOf(b.trigger_event)).map((r) => ({
     id: r.id, trigger: TRIGGER_LABEL[r.trigger_event] || r.trigger_event, triggerCode: r.trigger_event,
-    email: r.email_enabled, sms: r.sms_enabled, whatsapp: r.whatsapp_enabled, inApp: r.in_app_enabled
+    email: r.email_enabled, sms: r.sms_enabled, whatsapp: r.whatsapp_enabled, inApp: r.in_app_enabled,
+    ivr: r.ivr_enabled, escalate: r.escalate_unconfirmed
   }));
 }
 
 export async function updateRule(db, ctx, id, input) {
   admin(ctx);
-  const d = parse(z.object({ channel: z.enum(['email', 'sms', 'whatsapp', 'inApp']), enabled: z.boolean() }), input);
-  const col = { email: 'email_enabled', sms: 'sms_enabled', whatsapp: 'whatsapp_enabled', inApp: 'in_app_enabled' }[d.channel];
+  const d = parse(z.object({ channel: z.enum(['email', 'sms', 'whatsapp', 'inApp', 'ivr','escalate']), enabled: z.boolean() }), input);
+  const col = { email: 'email_enabled', sms: 'sms_enabled', whatsapp: 'whatsapp_enabled', inApp: 'in_app_enabled',
+    ivr:'ivr_enabled', escalate:'escalate_unconfirmed' }[d.channel];
+  if (['ivr','escalate'].includes(d.channel)) {
+    const event = await db.val('SELECT trigger_event FROM notification_rules WHERE id=$1',[id]);
+    if (!event) throw notFound('Rule');
+    if (event !== 'reminder_1h') throw badRequest('Calls apply only to one-hour reminders.');
+    if (d.channel==='ivr' && d.enabled && config.isProd && !config.twilio.voiceEnabled) {
+      throw badRequest('Configure Twilio Voice and a public HTTPS address first.');
+    }
+  }
+  const channelLabel = { inApp:'in-app', sms:'SMS', ivr:'IVR calls', escalate:'unconfirmed call escalations' }[d.channel] || cap(d.channel);
   const r = await db.one(`UPDATE notification_rules SET ${col} = $2 WHERE id = $1 RETURNING trigger_event`, [id, d.enabled]);
   if (!r) throw notFound('Rule');
   await audit(db, ctx, {
     entityType: 'comms', entityId: id, action: 'rule_updated',
-    summary: `${d.enabled ? 'Enabled' : 'Disabled'} ${d.channel === 'inApp' ? 'in-app' : d.channel.toUpperCase() === 'SMS' ? 'SMS' : cap(d.channel)} for "${TRIGGER_LABEL[r.trigger_event]}"`
+    summary: `${d.enabled ? 'Enabled' : 'Disabled'} ${channelLabel} for "${TRIGGER_LABEL[r.trigger_event]}"`
   });
   return { ok: true };
 }
@@ -325,7 +336,7 @@ export async function markAlertsRead(db, ctx, { id = null } = {}) {
   return { updated: r.rowCount };
 }
 
-const CHANNEL_LABEL = { email: 'Email (AWS SES)', sms: 'SMS (Twilio)', whatsapp: 'WhatsApp (Twilio)', in_app: 'In-App' };
+const CHANNEL_LABEL = { email: 'Email (AWS SES)', sms: 'SMS (Twilio)', whatsapp: 'WhatsApp (Twilio)', in_app: 'In-App', ivr:'Voice call (IVR)' };
 const PROVIDER_LABEL = { aws_ses: 'AWS SES', twilio: 'Twilio', in_app: 'In-App', dev_outbox: 'Dev outbox (not sent)' };
 
 export async function listDeliveries(db, ctx) {
@@ -340,10 +351,13 @@ export async function listDeliveries(db, ctx) {
   );
   return rows.map((d) => {
     const p = localParts(d.created_at, tz);
-    const address = d.channel === 'sms' || d.channel === 'whatsapp' ? maskPhone(d.recipient_address) : d.recipient_address;
+    const address = d.channel === 'ivr' ? '•••• '+d.recipient_address.slice(-4)
+      : d.channel === 'sms' || d.channel === 'whatsapp' ? maskPhone(d.recipient_address) : d.recipient_address;
     return {
       id: d.id, to: d.recipient_name ? `${d.recipient_name} (${address})` : address, channel: CHANNEL_LABEL[d.channel] || d.channel, channelCode: d.channel,
       provider: PROVIDER_LABEL[d.provider] || d.provider,
+      callOutcome: d.ivr_outcome,
+      simulate: Boolean(config.devLogin && ctx.role==='org_admin' && d.provider==='dev_outbox' && d.ivr_attempt_at && !d.ivr_outcome),
       event: d.subject || TRIGGER_LABEL[d.trigger_event] || d.trigger_event, trigger: TRIGGER_LABEL[d.trigger_event] || d.trigger_event,
       status: cap(d.status), error: d.error_detail, at: d.created_at, atLabel: `${p.date} ${p.time} ${tzShort(tz)}`
     };

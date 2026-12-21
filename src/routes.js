@@ -7,6 +7,7 @@ import { ROLES, allow, requireAuth, checkOtpAttempt } from './auth.js';
 import * as jobs from './services/jobs.js';
 import * as candidates from './services/candidates.js';
 import * as privacy from './services/privacy.js';
+import * as ivr from './services/ivr.js';
 import * as merge from './services/merge.js';
 import * as bgJobs from './services/backgroundJobs.js';
 import { audit } from './services/events.js';
@@ -134,6 +135,7 @@ api.post('/applications/:id/stage', HIRING, tx((db, ctx, req) => candidates.setS
 
 /* ------------------------------------------------------------------ candidate self-service */
 api.get('/me/privacy', allow('candidate'), tx(privacy.myPrivacy));
+api.patch('/me/voice-reminders', allow('candidate'), tx((db,ctx,req)=>ivr.setPreference(db,ctx,req.body)));
 api.post('/me/privacy/code', allow('candidate'), tx(privacy.requestCode));
 api.post('/me/privacy/requests', allow('candidate'), async (req,res) => {
   const result = await withTx(req.ctx, db => privacy.submit(db,req.ctx,req.body));
@@ -298,6 +300,7 @@ api.post('/alerts/read', TENANT_STAFF, tx((db, ctx, req) => settings.markAlertsR
 api.get('/notifications/rules', HIRING, tx((db, ctx) => settings.listRules(db, ctx)));
 api.patch('/notifications/rules/:id', ADMIN, tx((db, ctx, req) => settings.updateRule(db, ctx, req.params.id, req.body)));
 api.get('/notifications/deliveries', HIRING, tx((db, ctx) => settings.listDeliveries(db, ctx)));
+api.post('/notifications/deliveries/:id/simulate', ADMIN, tx((db,ctx,req)=>ivr.simulate(db,req.params.id,req.body)));
 api.post('/notifications/send', HIRING, tx((db, ctx, req) => settings.sendManual(db, ctx, req.body)));
 
 /* ------------------------------------------------------------------ audit history */
