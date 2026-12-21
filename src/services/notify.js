@@ -84,9 +84,12 @@ export function requireOtpDelivery(channel = 'email') {
 }
 
 /** Sends a one-time code immediately. Never store the code in the delivery log. */
-export async function sendOtpNow(db, tenantId, { channel = 'email', to, code, entityType = null, entityId = null }) {
+export async function sendOtpNow(db, tenantId, { channel = 'email', to, code, entityType = null, entityId = null, privacy = false }) {
   requireOtpDelivery(channel);
-  const template = await renderTemplate(db, tenantId, 'otp', channel, { code });
+  const template = privacy ? {
+    subject: 'Confirm your Senoryx data erasure request',
+    body: `Enter ${code} in My Profile to request permanent data erasure. It expires in 10 minutes. Do not share it. If you did not request erasure, ignore this message.`
+  } : await renderTemplate(db, tenantId, 'otp', channel, { code });
   // Fresh production databases have no demo templates. A custom template
   // missing the code placeholder must also yield a usable message.
   const subject = template.subject || (channel === 'email' ? 'Your Senoryx verification code' : null);

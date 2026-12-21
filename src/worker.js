@@ -18,6 +18,7 @@ import { generateInterviewReport } from './services/ai.js';
 import { audit, createAlert, enqueueJob } from './services/events.js';
 import { attemptDelivery, fanOut } from './services/webhooks.js';
 import { createTask } from './services/queue.js';
+import { cleanupErasure } from './services/privacy.js';
 import { deleteObject } from './services/storage.js';
 
 const WORKER_ID = `${os.hostname()}:${process.pid}`;
@@ -120,9 +121,10 @@ const handlers = {
     // Transcripts, bookmarks and whiteboard content follow the tenant's retention window; scores and decisions are kept.
     const expired = await db.many(
       `SELECT i.id, i.tenant_id, i.candidate_id, i.job_id FROM interviews i JOIN tenant_settings s ON s.tenant_id = i.tenant_id
-       WHERE i.actual_ended_at < NOW() - make_interval(days => s.retention_days)
+       WHERE i.actual_ended_at < NOW() - make_interval(days => coalesce(s.transcript_retention_days,s.retention_days))
          AND EXISTS (SELECT 1 FROM interview_transcript_segments t WHERE t.interview_id = i.id
-                     UNION ALL SELECT 1 FROM whiteboard_sessions w WHERE w.interview_id = i.id) LIMIT 500`
+                     UNION ALL SELECT 1 FROM whiteboard_sessions w WHERE w.interview_id = i.id
+                     UNION ALL SELECT 1 FROM interview_bookmarks b WHERE b.interview_id = i.id) LIMIT 500`
     );
     for (const i of expired) {
       await db.query('DELETE FROM interview_bookmarks WHERE interview_id = $1', [i.id]);
@@ -138,7 +140,8 @@ const handlers = {
       `SELECT d.id, d.tenant_id, d.candidate_id, d.doc_type, d.file_name, d.s3_bucket, d.s3_key FROM candidate_documents d
        WHERE d.expires_at < NOW() ORDER BY d.expires_at LIMIT 500`);
     for (const d of docs) {
-      await deleteObject(d.s3_bucket, d.s3_key).catch((e) => log('document delete failed', d.id, e.message));
+      try { await deleteObject(d.s3_bucket, d.s3_key); }
+      catch { log('document delete failed', d.id); continue; }
       await db.query('DELETE FROM candidate_documents WHERE id = $1', [d.id]);
       await audit(db, SYSTEM, {
         tenantId: d.tenant_id, entityType: 'compliance', entityId: d.candidate_id, action: 'retention_purged',
@@ -173,11 +176,11 @@ async function runJob(job) {
     const dead = job.attempts >= job.max_attempts;
     const backoffSec = Math.min(3600, 30 * 2 ** (job.attempts - 1));
     await withSystem(async (db) => {
-      await db.query(
+      const updated = await db.query(
         `UPDATE background_jobs SET status = $2, locked_by = NULL, last_error = $3, run_after = NOW() + make_interval(secs => $4) WHERE id = $1`,
         [job.id, dead ? 'dead_letter' : 'retrying', String(err.stack || err.message).slice(0, 2000), backoffSec]
       );
-      if (dead) {
+      if (dead && updated.rowCount) {
         await db.query(`INSERT INTO job_dead_letters (original_job_id, tenant_id, job_type, payload_json, error_stack) VALUES ($1,$2,$3,$4,$5)`,
           [job.id, job.tenant_id, job.job_type, JSON.stringify(job.payload_json), String(err.stack || err.message).slice(0, 4000)]);
         await onDeadLetter(db, job, err);
@@ -257,6 +260,7 @@ async function scheduleDaily() {
 
 /** Processes everything that is due now (used by tests and inline mode). */
 export async function tick({ limit = 20 } = {}) {
+  await cleanupErasure();
   await publishOutbox();
   let n = 0;
   for (let round = 0; round < 5; round++) {

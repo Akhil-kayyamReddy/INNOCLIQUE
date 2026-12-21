@@ -241,13 +241,14 @@ export async function checkOtpAttempt(ctx, check) {
 }
 
 /** Only the latest code can be used, even after it was consumed or expired. */
-export async function verifyOtp(db, { email, purpose, code, interviewId = null, roomSessionHash = null }) {
+export async function verifyOtp(db, { email, purpose, code, interviewId = null, roomSessionHash = null, privacyCandidateId = null }) {
   const row = await db.one(
     `SELECT *, expires_at <= NOW() AS expired FROM otp_verifications
      WHERE target_email = $1 AND purpose = $2
        AND interview_id IS NOT DISTINCT FROM $3::uuid
+       AND privacy_candidate_id IS NOT DISTINCT FROM $4::uuid
      ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
-    [email, purpose, interviewId]
+    [email, purpose, interviewId, privacyCandidateId]
   );
   if (!row || row.verified_at || row.expired) throw new HttpError(400, 'That code has expired. Please request a new one.');
   if (row.attempts >= row.max_attempts) throw new HttpError(429, 'Too many incorrect attempts. Please request a new code.');

@@ -50,3 +50,18 @@ export async function deleteObject(bucket, key) {
   }
   await fs.rm(path.join(config.storage.localDir, safeKey(key)), { force: true });
 }
+
+// A successful delete must also remove the current readable object. On versioned
+// buckets noncurrent versions are handled by the deployment's lifecycle policy.
+export async function deleteAndVerifyObject(bucket, key) {
+  await deleteObject(bucket, key);
+  if (bucket === 'local') {
+    try { await fs.stat(path.join(config.storage.localDir, safeKey(key))); }
+    catch (err) { if (err.code === 'ENOENT') return; throw err; }
+  } else {
+    const { HeadObjectCommand } = await import('@aws-sdk/client-s3');
+    try { await (await s3Client()).send(new HeadObjectCommand({Bucket:bucket,Key:key})); }
+    catch (err) { if (err.$metadata?.httpStatusCode === 404) return; throw err; }
+  }
+  throw new Error('Unable to confirm storage deletion');
+}

@@ -15,6 +15,9 @@ The application includes
   Calendar. Each one has a local fallback, so the app runs end to end with no
   API keys at all.
 
+For the candidate and administrator privacy workflow, see [retention and erasure](docs/candidate-privacy.md).
+Apply migration 020 before starting the web server and worker.
+
 See the [Statement of Work progress review](docs/sow-progress.md) for remaining work and acceptance checks.
 
 The supplied schema is `db/migrations/001_initial_schema.sql`, kept byte-for-byte
