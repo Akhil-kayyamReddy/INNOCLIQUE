@@ -20,6 +20,7 @@ Object.assign(process.env, {
   BILLING_MODE:'demo', RAZORPAY_KEY_ID:'', RAZORPAY_KEY_SECRET:'', RAZORPAY_WEBHOOK_SECRET:'',
   TWILIO_ACCOUNT_SID: '',
   TWILIO_AUTH_TOKEN: '',
+  TWILIO_VOICE_FROM: '',
   S3_BUCKET: '',
   LOCAL_STORAGE_DIR: 'storage-test'
 });

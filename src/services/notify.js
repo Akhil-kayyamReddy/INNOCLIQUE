@@ -118,7 +118,8 @@ export async function sendOtpNow(db, tenantId, { channel = 'email', to, code, en
 /** Called by the worker for send_notification jobs. */
 export async function dispatchQueuedDelivery(db, deliveryId) {
   const d = await db.one('SELECT * FROM notification_deliveries WHERE id = $1', [deliveryId]);
-  if (!d || d.status !== 'queued') return;
+  // Voice calls have a separate, single-attempt dispatcher and signed callbacks.
+  if (!d || d.status !== 'queued' || d.channel === 'ivr') return;
   try {
     if (d.provider === 'aws_ses' && await db.val(`SELECT EXISTS(SELECT 1 FROM notification_deliveries
       WHERE tenant_id=$1 AND provider='aws_ses' AND lower(recipient_address)=lower($2) AND error_detail='SES complaint')`,

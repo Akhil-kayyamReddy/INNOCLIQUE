@@ -19,6 +19,7 @@ import { audit, createAlert, enqueueJob } from './services/events.js';
 import { attemptDelivery, fanOut } from './services/webhooks.js';
 import { createTask } from './services/queue.js';
 import { cleanupErasure } from './services/privacy.js';
+import { processCalls, queueCall } from './services/ivr.js';
 import { deleteObject } from './services/storage.js';
 
 const WORKER_ID = `${os.hostname()}:${process.pid}`;
@@ -38,6 +39,7 @@ const handlers = {
     if (!iv || iv.status !== 'scheduled' || new Date(iv.scheduled_start_at).toISOString() !== startAt) return 'skipped (interview changed)';
     const joinUrl = await inviteLink(db, iv.tenant_id, iv.id, iv.candidate_id);
     await sendInvite(db, { tenantId: iv.tenant_id }, iv, joinUrl, 'reminder_1h');
+    await queueCall(db, iv);
     if (iv.interviewer_user_id) {
       await createAlert(db, iv.tenant_id, {
         recipientUserId: iv.interviewer_user_id, title: 'Interview in 1 hour',
@@ -270,6 +272,7 @@ export async function tick({ limit = 20 } = {}) {
     n += jobs.length;
     await publishOutbox();
   }
+  await processCalls();
   return n;
 }
 

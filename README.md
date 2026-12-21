@@ -180,6 +180,7 @@ app reads `.env` from the project root if one exists.
 | **VideoSDK** (rooms, optional human captions) | `VIDEOSDK_API_KEY`, `VIDEOSDK_SECRET` | In-browser room: local camera, shared live events over SSE. No remote video between people. |
 | **Email** (Amazon SES) | `SES_FROM_EMAIL`, AWS credentials, `AWS_REGION` | Dev outbox: messages print to the server console and appear in the delivery log as "not sent". |
 | **SMS / WhatsApp** (Twilio) | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_SMS_FROM`, `TWILIO_WHATSAPP_FROM` | Dev outbox. |
+| **[Automated reminder calls](docs/ivr-reminders.md)** (Twilio Voice) | Same account and token, `TWILIO_VOICE_FROM`, public HTTPS `APP_BASE_URL`. Enable the one-hour rule and candidate opt-in. | Disabled by default. Local simulation in Delivery Log. |
 | **Object storage** (S3, SSE-KMS) | `S3_BUCKET`, optional `S3_KMS_KEY_ID` | `./storage` on local disk. |
 | **Google Calendar** (interviewers connect read-only free/busy; scheduling warns on busy slots) | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Availability page says sync is not configured. Weekly availability windows still produce warnings. |
 | **Billing sandbox** | `BILLING_MODE`, `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET` | [Local simulation or Razorpay test checkout](docs/billing-sandbox.md) for top-ups and one-month plans. Production checkout is disabled. |

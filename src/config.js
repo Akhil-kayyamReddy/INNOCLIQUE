@@ -52,6 +52,10 @@ export const config = {
     accountSid: env.TWILIO_ACCOUNT_SID || '',
     authToken: env.TWILIO_AUTH_TOKEN || '',
     smsFrom: env.TWILIO_SMS_FROM || '',
+    voiceFrom: env.TWILIO_VOICE_FROM || '',
+    get voiceEnabled() {
+      return this.enabled && /^\+[1-9]\d{7,14}$/.test(this.voiceFrom) && config.baseUrl.startsWith('https://');
+    },
     whatsappFrom: env.TWILIO_WHATSAPP_FROM || '',
     get enabled() { return Boolean(this.accountSid && this.authToken); }
   },

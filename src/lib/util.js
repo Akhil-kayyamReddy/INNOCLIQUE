@@ -133,6 +133,7 @@ export const VERDICT = { Advance: 'advance', Hold: 'hold', Decline: 'decline' };
 export const QUEUE_CATEGORY_LABEL = {
   scheduling_conflict: 'Scheduling',
   failed_invitation: 'Invitation',
+  reminder_followup: 'Reminder follow-up',
   overdue_feedback: 'Feedback',
   question_review: 'Questions',
   availability_request: 'Availability',

@@ -6,6 +6,7 @@ import { config } from '../config.js';
 import { withTx } from '../db.js';
 import { parse, forbidden, conflict, badRequest, otpCode, hashOtp, maskEmail, MODE_LABEL } from '../lib/util.js';
 import { audit, createAlert } from './events.js';
+import { completeTasksFor } from './queue.js';
 import { sendOtpNow } from './notify.js';
 import { joinConfig } from './videosdk.js';
 import { putObject, deleteObject } from './storage.js';
@@ -251,6 +252,7 @@ export async function joinRoom(db, ctx, id, input) {
   const startsCall = role === 'candidate' || role === 'host';
   if (startsCall && ['scheduled', 'invited', 'reschedule_requested'].includes(iv.status)) {
     await db.query(`UPDATE interviews SET status = 'in_progress', actual_started_at = COALESCE(actual_started_at, NOW()) WHERE id = $1`, [id]);
+    await completeTasksFor(db, ctx, { interviewId:id, categories:['reminder_followup'], note:'Interview started' });
   }
 
   // Browser observations are advisory. They are never treated as identity proof.
