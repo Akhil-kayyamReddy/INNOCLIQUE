@@ -7,6 +7,16 @@ import { pathToFileURL } from 'node:url';
 import pg from 'pg';
 import { config } from '../src/config.js';
 
+const checksum = sql => crypto.createHash('sha256').update(sql).digest('hex');
+
+// Historical runs hashed the bytes on disk, including Git's platform line endings.
+// Accept either form without rewriting the stored history.
+export function matchesMigration(sql, recorded) {
+  if (checksum(sql) === recorded) return true;
+  const lf = sql.replace(/\r\n/g, '\n');
+  return checksum(lf) === recorded || checksum(lf.replace(/\n/g, '\r\n')) === recorded;
+}
+
 export async function migrate({ reset = false, url = config.migrationDatabaseUrl, log = console.log } = {}) {
   if (reset) {
     const target = new URL(url);
@@ -43,14 +53,13 @@ export async function migrate({ reset = false, url = config.migrationDatabaseUrl
     const applied = new Map(rows.map((r) => [r.filename, r.checksum]));
     for (const file of files) {
       const sql = fs.readFileSync(path.join(dir, file), 'utf8');
-      const sum = crypto.createHash('sha256').update(sql).digest('hex');
       if (applied.has(file)) {
-        if (applied.get(file) !== sum) log(`! ${file} changed after it was applied (checksum mismatch) — not re-running`);
+        if (!matchesMigration(sql, applied.get(file))) log(`! ${file} changed after it was applied (checksum mismatch) — not re-running`);
         continue;
       }
       log(`→ applying ${file}`);
       await client.query(sql);
-      await client.query('INSERT INTO schema_migrations (filename, checksum) VALUES ($1, $2)', [file, sum]);
+      await client.query('INSERT INTO schema_migrations (filename, checksum) VALUES ($1, $2)', [file, checksum(sql)]);
     }
     log('Migrations up to date.');
   } finally {

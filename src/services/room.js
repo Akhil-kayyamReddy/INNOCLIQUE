@@ -41,11 +41,11 @@ async function requiredConsents(db, tenantId) {
   ];
 }
 
-async function otpVerified(db, iv) {
+async function otpVerified(db, iv, ctx) {
   return Boolean(await db.val(
     `SELECT 1 FROM otp_verifications WHERE interview_id = $1 AND target_email = $2
-     AND purpose = 'candidate_room_join' AND verified_at > NOW() - ${VERIFIED_WINDOW} LIMIT 1`,
-    [iv.id, iv.candidate_email]
+     AND purpose = 'candidate_room_join' AND verified_session_hash=$3 AND verified_at > NOW() - ${VERIFIED_WINDOW} LIMIT 1`,
+    [iv.id, iv.candidate_email, ctx.roomSessionHash]
   ));
 }
 
@@ -56,6 +56,16 @@ async function participantFor(db, ctx, iv, role) {
 }
 
 const segDto = (s) => ({ id: s.id, seq: s.sequence_no, role: s.speaker_role, name: s.speaker_name, text: s.transcript_text, startMs: s.start_ms, endMs: s.end_ms });
+
+async function canTranscribe(db, iv) {
+  if (iv.interview_mode !== 'human_video' || iv.status !== 'in_progress') return false;
+  return Boolean(await db.val(`SELECT granted FROM consent_records
+    WHERE interview_id=$1 AND subject_type='candidate' AND subject_id=$2
+      AND consent_type='recording_transcription' AND EXISTS (
+        SELECT 1 FROM interview_participants WHERE interview_id=$1 AND participant_type='candidate'
+          AND joined_at IS NOT NULL AND left_at IS NULL)
+    ORDER BY recorded_at DESC LIMIT 1`, [iv.id, iv.candidate_id]));
+}
 
 /** Everything the room screen needs, filtered by who is asking. */
 export async function getRoom(db, ctx, id) {
@@ -71,15 +81,16 @@ export async function getRoom(db, ctx, id) {
   const feedback = await (role === 'candidate' ? db.one('SELECT experience_rating FROM candidate_room_feedback WHERE interview_id = $1', [id]) : null);
   const required = await requiredConsents(db, iv.tenant_id);
   const org = await db.val('SELECT name FROM organizations WHERE id = $1', [iv.tenant_id]);
-  const verified = role === 'candidate' ? await otpVerified(db, iv) : true;
-  const consents = role === 'candidate'
+  const verified = isStaff || await otpVerified(db, iv, ctx);
+  const admitted = verified && (isStaff || participant?.room_session_hash === ctx.roomSessionHash);
+  const consents = role === 'candidate' && verified
     ? (await db.many(`SELECT DISTINCT ON (consent_type) consent_type, granted FROM consent_records WHERE interview_id = $1 AND subject_type = 'candidate' ORDER BY consent_type, recorded_at DESC`, [id]))
       .filter((c) => c.granted).map((c) => c.consent_type)
     : [];
   const motion = await db.val("SELECT motion_check FROM interview_participants WHERE interview_id=$1 AND participant_type='candidate'", [id]);
   const candidateId = role === 'host' && config.videosdk.enabled
     ? await db.val("SELECT id FROM interview_participants WHERE interview_id=$1 AND participant_type='candidate'", [id]) : null;
-  const joined = Boolean(verified && participant?.joined_at && !participant?.left_at) || (role === 'observer' && iv.status === 'in_progress');
+  const joined = Boolean(admitted && participant?.joined_at && !participant?.left_at) || (role === 'observer' && iv.status === 'in_progress');
   const isAi = iv.interview_mode !== 'human_video';
   const details = isStaff && joined ? await db.one(`SELECT j.jd_raw_text AS description, j.department, j.location,
     (SELECT d.extracted_text FROM candidate_documents d WHERE d.candidate_id=$2 AND d.doc_type='resume' AND d.is_primary LIMIT 1) AS resume
@@ -97,19 +108,21 @@ export async function getRoom(db, ctx, id) {
       policyVersion: POLICY_VERSION
     },
     joined,
+    canTranscribe: joined && role !== 'observer' && await canTranscribe(db, iv),
     ended: ['completed', 'cancelled', 'no_show', 'failed'].includes(iv.status),
     partnerLabel: isAi ? `Senoryx ${MODE_LABEL[iv.interview_mode]}` : role === 'candidate' ? `${iv.interviewer_name || 'Interviewer'} (Interviewer)` : cand.full_name,
     candidate: { name: cand.full_name, email: isStaff ? cand.email : undefined, resume: isStaff ? cand.resume_summary : undefined, match: isStaff ? cand.ai_match_score : undefined },
     questions: questions.map((q) => ({ id: q.id, q: q.question_text, sample: q.sample_answer, type: q.question_type })),
     transcript: isStaff || joined ? transcript.map(segDto) : [],
     bookmarks: bookmarks.map((b) => ({ id: b.id, note: b.note, atMs: b.timestamp_ms, by: b.by })),
-    whiteboard: { strokes: wb?.latest_elements_json || [], text: wb?.latest_text_content || '', revision: wb?.revision_count || 0 },
-    motion,
-    antiSpoof: spoof ? { score: spoof.liveness_score, faceMatch: spoof.face_match_score, flagged: spoof.is_spoof_detected, simulated: Boolean(spoof.raw_signal_json?.simulated) } : null,
-    aiState: isAi ? iv.ai_agent_state_json : undefined,
-    feedbackSubmitted: Boolean(feedback),
+    whiteboard: isStaff || joined ? { strokes: wb?.latest_elements_json || [], text: wb?.latest_text_content || '', revision: wb?.revision_count || 0 } : { strokes: [], text: '', revision: 0 },
+    motion: isStaff || joined ? motion : null,
+    antiSpoof: (isStaff || joined) && spoof ? { score: spoof.liveness_score, faceMatch: spoof.face_match_score, flagged: spoof.is_spoof_detected, simulated: Boolean(spoof.raw_signal_json?.simulated) } : null,
+    aiState: isAi && (isStaff || joined) ? iv.ai_agent_state_json : undefined,
+    canGiveFeedback: role === 'candidate' && admitted && iv.status === 'completed',
+    feedbackSubmitted: admitted && Boolean(feedback),
     media: participant && joined && iv.status === 'in_progress' ? joinConfig(iv.provider_room_id, { participantId: participant.id, candidateId, isHost: role === 'host' }) : { enabled: false },
-    canEnd: role === 'host' || (role === 'candidate' && isAi)
+    canEnd: joined && (role === 'host' || (role === 'candidate' && isAi))
   };
 }
 
@@ -134,7 +147,7 @@ export async function verifyRoomOtp(db, ctx, id, code) {
   const { iv, role } = await access(db, ctx, id);
   if (role !== 'candidate') return true;
   if (!/^\d{6}$/.test(String(code || ''))) throw badRequest('Enter the 6-digit code from your email.');
-  const ok = await verifyOtp(db, { email: iv.candidate_email, purpose: 'candidate_room_join', code, interviewId: id });
+  const ok = await verifyOtp(db, { email: iv.candidate_email, purpose: 'candidate_room_join', code, interviewId: id, roomSessionHash: ctx.roomSessionHash });
   if (ok) {
     await db.query(
       'UPDATE candidates SET otp_verified = TRUE WHERE id = $1 AND email = $2 AND NOT otp_verified',
@@ -145,6 +158,7 @@ export async function verifyRoomOtp(db, ctx, id, code) {
 }
 
 const JoinInput = z.object({
+  consentId: z.string().uuid().optional(),
   consents: z.object({
     recording_transcription: z.boolean().optional(), ai_face_anti_spoof: z.boolean().optional(), data_processing_dpdp: z.boolean().optional()
   }).optional().default({}),
@@ -156,29 +170,68 @@ const JoinInput = z.object({
   userAgent: z.string().max(400).optional()
 });
 
-export async function joinRoom(db, ctx, id, input) {
-  const d = parse(JoinInput, input);
+async function entryAccess(db, ctx, id) {
+  await db.query('SELECT id FROM interviews WHERE id=$1 FOR UPDATE', [id]);
   const { iv, role } = await access(db, ctx, id);
   if (['completed', 'cancelled', 'no_show', 'failed'].includes(iv.status)) throw conflict(`This interview is ${statusWord(iv.status)}.`);
   if (role === 'candidate' && iv.status !== 'in_progress' && iv.completion_deadline_at && new Date(iv.completion_deadline_at) < new Date()) {
     throw conflict('This interview deadline has passed. Request a new time from the recruiter.');
   }
-  let participant = await participantFor(db, ctx, iv, role);
+  if (role === 'candidate' && !await otpVerified(db, iv, ctx)) throw badRequest('Verify the code sent to your email first.');
+  return { iv, role };
+}
 
+async function checkChoices(db, iv, choices) {
+  const required = await requiredConsents(db, iv.tenant_id);
+  const missing = required.filter(c => choices[c] !== true);
+  if (missing.length) throw badRequest(`Please accept the required consent${missing.length > 1 ? 's' : ''} to continue: ${missing.map(consentLabel).join(', ')}.`);
+}
+
+// One timestamp for the whole submission. Use the recording row as the receipt.
+async function recordChoices(db, ctx, iv, d) {
+  const rows = await db.many(`INSERT INTO consent_records
+    (tenant_id, subject_type, subject_id, interview_id, consent_type, policy_version, granted, ip_address, user_agent, recorded_at)
+    SELECT $1,'candidate',$2,$3,key,$4,value::boolean,$5,$6,statement_timestamp()
+    FROM jsonb_each_text($7::jsonb) RETURNING id, consent_type, recorded_at`,
+    [iv.tenant_id, iv.candidate_id, iv.id, POLICY_VERSION, ipOrNull(ctx.ip), d.userAgent || null, JSON.stringify(d.consents)]);
+  const row = rows.find(r => r.consent_type === 'recording_transcription');
+  return { consentId: row.id, recordedAt: row.recorded_at };
+}
+
+// The transaction commits before the browser can begin the optional camera challenge.
+// This does not admit a participant, start a call or issue a VideoSDK token.
+export async function prepareConsent(db, ctx, id, input) {
+  const d = parse(JoinInput.pick({consents:true, userAgent:true}), input);
+  const { iv, role } = await entryAccess(db, ctx, id);
+  if (role !== 'candidate') throw forbidden();
+  await checkChoices(db, iv, d.consents);
+  return recordChoices(db, ctx, iv, d);
+}
+
+async function verifyReceipt(db, iv, d) {
+  const rows = await db.many(`SELECT id, consent_type, granted, policy_version FROM consent_records
+    WHERE interview_id=$1 AND subject_id=$2 AND subject_type='candidate'
+      AND recorded_at = (SELECT MAX(recorded_at) FROM consent_records WHERE interview_id=$1
+        AND subject_id=$2 AND subject_type='candidate')
+      AND recorded_at > NOW() - INTERVAL '10 minutes'`, [iv.id, iv.candidate_id]);
+  if (!rows.some(r => r.id === d.consentId && r.consent_type === 'recording_transcription') ||
+      rows.length !== Object.keys(d.consents).length ||
+      rows.some(r => r.policy_version !== POLICY_VERSION || r.granted !== d.consents[r.consent_type])) {
+    throw conflict('Consent changed or expired. Confirm your choices again.');
+  }
+}
+
+export async function joinRoom(db, ctx, id, input) {
+  const d = parse(JoinInput, input);
+  const { iv, role } = await entryAccess(db, ctx, id);
+  let participant = await participantFor(db, ctx, iv, role);
   if (role === 'candidate') {
-    if (!(await otpVerified(db, iv))) throw badRequest('Verify the code sent to your email first.');
-    const required = await requiredConsents(db, iv.tenant_id);
-    const missing = required.filter((c) => d.consents[c] !== true);
-    // Record every answer given (granted or declined) — the consent ledger is append-only.
-    for (const [type, granted] of Object.entries(d.consents)) {
-      if (granted === undefined) continue;
-      await db.query(
-        `INSERT INTO consent_records (tenant_id, subject_type, subject_id, interview_id, consent_type, policy_version, granted, ip_address, user_agent)
-         VALUES ($1,'candidate',$2,$3,$4,$5,$6,$7,$8)`,
-        [iv.tenant_id, iv.candidate_id, id, type, POLICY_VERSION, granted, ipOrNull(ctx.ip), d.userAgent || null]
-      );
+    await checkChoices(db, iv, d.consents);
+    if (d.motion && (!d.consentId || !d.consents.ai_face_anti_spoof)) {
+      throw badRequest('Confirm camera consent before the motion check.');
     }
-    if (missing.length) throw badRequest(`Please accept the required consent${missing.length > 1 ? 's' : ''} to continue: ${missing.map(consentLabel).join(', ')}.`);
+    if (d.consentId) await verifyReceipt(db, iv, d);
+    else await recordChoices(db, ctx, iv, d); // Direct join without a camera challenge.
   }
   if (role === 'observer' && !participant) {
     participant = await db.one(
@@ -193,7 +246,8 @@ export async function joinRoom(db, ctx, id, input) {
       [iv.tenant_id, id, participant.id, d.device.camera, d.device.microphone, d.device.speaker, d.device.latencyMs ?? null, d.device.browser || d.userAgent || null]
     );
   }
-  await db.query('UPDATE interview_participants SET joined_at = COALESCE(joined_at, NOW()), left_at = NULL WHERE id = $1', [participant.id]);
+  await db.query(`UPDATE interview_participants SET joined_at = COALESCE(joined_at, NOW()), left_at = NULL,
+    room_session_hash=$2 WHERE id=$1`, [participant.id, ctx.roomSessionHash || null]);
   const startsCall = role === 'candidate' || role === 'host';
   if (startsCall && ['scheduled', 'invited', 'reschedule_requested'].includes(iv.status)) {
     await db.query(`UPDATE interviews SET status = 'in_progress', actual_started_at = COALESCE(actual_started_at, NOW()) WHERE id = $1`, [id]);
@@ -226,10 +280,10 @@ const ipOrNull = (ip) => (ip && /^[0-9a-f.:]+$/i.test(String(ip).replace(/^::fff
 async function requireLive(db, ctx, id) {
   const { iv, role } = await access(db, ctx, id);
   if (iv.status !== 'in_progress') throw conflict(iv.status === 'completed' ? 'This interview has ended.' : 'Join the room first.');
-  if (role === 'candidate' && !(await otpVerified(db, iv))) throw forbidden('Verify your email first.');
+  if (role === 'candidate' && !(await otpVerified(db, iv, ctx))) throw forbidden('Verify your email first.');
   if (role !== 'observer') {
     const participant = await participantFor(db, ctx, iv, role);
-    if (!participant?.joined_at || participant.left_at) throw forbidden('Join the room first.');
+    if (!participant?.joined_at || participant.left_at || (role === 'candidate' && participant.room_session_hash !== ctx.roomSessionHash)) throw forbidden('Join the room first.');
     return { iv, role, participant };
   }
   return { iv, role };
@@ -259,6 +313,7 @@ export async function addTranscript(db, ctx, id, input) {
   const { iv, role, participant } = await requireLive(db, ctx, id);
   if (role === 'observer') throw forbidden('Observers cannot speak in this room.');
   if (iv.interview_mode !== 'human_video') throw badRequest('Submit answers through the AI interviewer.');
+  if (!await canTranscribe(db, iv)) throw forbidden('Wait for the candidate to consent and join before transcribing.');
   const eventKey = d.eventId ? participant.id + ':' + d.eventId : null;
   return appendSegment(db, iv, { eventKey, role: role === 'candidate' ? 'candidate' : 'interviewer', name: ctx.name, text: d.text, startMs: d.startMs, endMs: d.endMs });
 }
@@ -367,7 +422,7 @@ async function checkCapture(db, ctx, id, finishing = false) {
   const grace = finishing && iv.status === 'completed' && Date.now() - new Date(iv.actual_ended_at).getTime() < 180000;
   if (!grace) await requireLive(db,ctx,id);
   const participant = await participantFor(db, ctx, iv, role);
-  if (!participant?.joined_at || (role === 'candidate' && !await otpVerified(db, iv))) throw forbidden();
+  if (!participant?.joined_at || (role === 'candidate' && (participant.room_session_hash !== ctx.roomSessionHash || !await otpVerified(db, iv, ctx)))) throw forbidden();
   const consent = await db.val(`SELECT granted FROM consent_records WHERE interview_id=$1 AND subject_type='candidate'
     AND subject_id=$2 AND consent_type='recording_transcription' ORDER BY recorded_at DESC LIMIT 1`,[id,iv.candidate_id]);
   if (!consent) throw forbidden('The candidate has not agreed to recording.');
@@ -478,7 +533,7 @@ export async function aiTurn(ctx, id, input = {}) {
 
 /* ------------------------------------------------------------------ end & feedback */
 export async function endRoom(db, ctx, id) {
-  const { iv, role } = await access(db, ctx, id);
+  const { iv, role } = await requireLive(db, ctx, id);
   if (role === 'host') {
     await completeInterview(db, ctx, id, 'host');
   } else if (role === 'candidate' && iv.interview_mode !== 'human_video') {
@@ -505,7 +560,8 @@ export async function submitRoomFeedback(db, ctx, id, input) {
     comments: z.string().max(2000).optional()
   }), input);
   const { iv, role } = await access(db, ctx, id);
-  if (role !== 'candidate') throw forbidden();
+  if (role !== 'candidate' || iv.status !== 'completed' || !await otpVerified(db, iv, ctx) ||
+      (await participantFor(db, ctx, iv, role))?.room_session_hash !== ctx.roomSessionHash) throw forbidden();
   await db.query(
     `INSERT INTO candidate_room_feedback (tenant_id, interview_id, candidate_id, experience_rating, audio_video_rating, comments) VALUES ($1,$2,$3,$4,$5,$6)
      ON CONFLICT (interview_id) DO UPDATE SET experience_rating = EXCLUDED.experience_rating, audio_video_rating = EXCLUDED.audio_video_rating, comments = EXCLUDED.comments, submitted_at = NOW()`,

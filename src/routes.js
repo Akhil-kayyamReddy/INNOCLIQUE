@@ -178,12 +178,14 @@ api.post('/interviews/:id/draft-feedback', STAFF, tx((db, ctx, req) => interview
 const ROOM = allow([...ROLES.STAFF, 'candidate']);
 api.get('/interviews/:id/room', ROOM, tx((db, ctx, req) => room.getRoom(db, ctx, req.params.id)));
 api.post('/interviews/:id/room/otp', ROOM, tx((db, ctx, req) => room.sendRoomOtp(db, ctx, req.params.id)));
-api.post('/interviews/:id/room/join', ROOM, async (req, res) => {
+const roomEntry = action => async (req, res) => {
   if (req.ctx.kind === 'candidate' && req.body?.code) {
     await checkOtpAttempt(req.ctx, (db) => room.verifyRoomOtp(db, req.ctx, req.params.id, req.body.code));
   }
-  res.json(await withTx(req.ctx, (db) => room.joinRoom(db, req.ctx, req.params.id, { ...req.body, userAgent: req.get('user-agent') })));
-});
+  res.json(await withTx(req.ctx, (db) => action(db, req.ctx, req.params.id, { ...req.body, userAgent: req.get('user-agent') })));
+};
+api.post('/interviews/:id/room/consent', allow('candidate'), roomEntry(room.prepareConsent));
+api.post('/interviews/:id/room/join', ROOM, roomEntry(room.joinRoom));
 api.get('/interviews/:id/room/events', ROOM, async (req, res) => {
   await withTx(req.ctx, (db) => room.roomParticipantCheck(db, req.ctx, req.params.id));
   subscribe(req.params.id, res, { role: req.ctx.role, name: req.ctx.name });

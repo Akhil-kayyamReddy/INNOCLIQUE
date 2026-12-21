@@ -10,6 +10,18 @@ This is the Express/PostgreSQL implementation. The original Statement of Work ac
 4. The 3D interviewer runs locally with Three.js and WebGL. An SVG portrait takes over if WebGL is unavailable. Mouth animation follows audio playback or browser speech synthesis. Skip or replay the question as needed. Speech recognition depends on browser support. Read the prompt and submit a typed answer when speech is unavailable. Browser speech services can send audio off-device. The avatar does not join VideoSDK as a separate participant.
 5. After completion, an authorized recruiter or assigned interviewer can open Reports and download WebVTT captions. The API uses the requesting participant for speaker attribution. Captions use elapsed time from the interview start and approximate cue durations where speech boundaries are unavailable.
 
+## Candidate consent and room access
+
+Apply migrations through `019_room_session_verification.sql` before updating the web process. Refresh any existing lobby tabs. Older sessions need a new code. An invitation opened in a different browser session requires fresh verification. Only a hash of the signed session is stored on the OTP and participant records.
+
+1. Request a code at `POST /api/interviews/:id/room/otp` when the lobby indicates that one is needed.
+2. Send `code` and `consents` to `POST /api/interviews/:id/room/consent`. An already verified session may omit the code. The response contains `consentId` and `recordedAt`. This saves the candidate's choices without admitting them to the call.
+3. After success, run the local motion check only with the corresponding permission. Changing a checkbox stops the check. Review and submit the choices again to continue. The original submission stays in the audit history.
+4. Send the same choices and receipt to `POST /api/interviews/:id/room/join` along with device status and the optional motion outcome. The server checks the latest receipt against the candidate, interview, policy and choices. It expires after ten minutes. A client that skips motion analysis can still submit the code and choices directly at join.
+5. For a human interview, the browser enables captions once the candidate joins with consent. The API also checks the candidate's presence and consent before accepting speech. Explicit departure disables browser captions. A disconnected device may require separate provider recovery.
+
+Run `scripts/check-avatar.mjs` as described below against a disposable database. The script also uses two browser sessions for the human room. It checks host caption activation and candidate departure using simulated recognition, then verifies OTP rejection, interruption and retry in the avatar lobby.
+
 ## Preview roles
 
 Development sign-in switches the server session to the selected demo account. Use **Preview as** to compare accounts under the same role. Confirm the person and organization in the sidebar before editing data. Other tabs in the same browser profile share the session.

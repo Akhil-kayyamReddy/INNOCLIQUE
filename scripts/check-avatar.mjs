@@ -13,9 +13,10 @@ await new Promise(r => server.once('listening',r));
 let browser;
 try {
   browser = await chromium.launch({ args: ['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream'] });
+  const base = 'http://127.0.0.1:' + server.address().port;
+  await checkHumanCaptions(browser, base);
   const page = await browser.newPage({ viewport: { width: 1366, height: 850 } });
   page.setDefaultTimeout(45000);
-  const base = 'http://127.0.0.1:' + server.address().port;
   await page.route('**/*', route => route.request().url().startsWith(base + '/') ? route.continue() : route.abort());
   // Simulate browser speech events deterministically, without contacting a speech provider.
   await page.addInitScript(() => {
@@ -32,13 +33,43 @@ try {
   page.on('console', msg => { if (/Motion check|Content Security|wasm|Failed to load/i.test(msg.text())) console.log(msg.text().slice(0,240)); });
   await page.goto(base + '/join/dev-invite-rohan');
   await page.click('#sendOtp');
-  await page.fill('#otpInput', (await page.textContent('.dev-code')).match(/\d{6}/)[0]);
+  const code = (await page.textContent('.dev-code')).match(/\d{6}/)[0];
+  await page.fill('#otpInput', code === '000000' ? '111111' : '000000');
   for (const el of await page.locator('[data-consent]').all()) await el.check();
   await page.waitForFunction(() => document.querySelector('video[data-local]')?.readyState >= 2);
+  const entry = [];
+  page.on('request', r => {
+    if (r.url().endsWith('/room/join')) entry.push('join');
+    if (r.url().endsWith('/vision/vision_bundle.mjs')) entry.push('camera');
+  });
+  page.on('response', r => {
+    if (r.url().endsWith('/room/consent')) entry.push(r.status());
+  });
+  await page.click('#joinBtn');
+  await page.waitForSelector('#joinBtn:enabled');
+  assert.deepEqual(entry, [400], 'Invalid OTP must not start motion analysis or join');
+  await page.fill('#otpInput', code);
+  // Pause the module request to make cancellation deterministic on fast machines.
+  let resume;
+  const paused = new Promise(resolve => { resume = resolve; });
+  await page.route('**/vision/vision_bundle.mjs', async route => {
+    await paused;
+    await route.fallback();
+  }, { times: 1 });
+  const loading = page.waitForRequest(r => r.url().endsWith('/vision/vision_bundle.mjs'));
+  await page.click('#joinBtn');
+  await loading;
+  await page.uncheck('[data-consent="ai_face_anti_spoof"]');
+  resume();
+  await page.waitForSelector('#joinBtn:enabled');
+  assert.deepEqual(entry, [400,200,'camera'], 'Consent must precede motion analysis, and cancellation must stop entry');
+  await page.check('[data-consent="ai_face_anti_spoof"]');
   const joined = page.waitForResponse(r => r.url().endsWith('/room/join'));
   await page.click('#joinBtn');
   const response = await joined;
   assert.equal(response.status(),200);
+  assert.deepEqual(entry, [400,200,'camera',200,'join']);
+  console.log('OTP rejection, consent before motion, cancellation and retry passed');
   const data = await response.json();
   console.log('Motion (synthetic camera)', data.motion);
   await page.waitForSelector('.studio-portrait canvas[data-ready="true"]');
@@ -114,4 +145,51 @@ try {
   server.closeAllConnections();
   server.close();
   await pool.end();
+}
+
+// Separate browser sessions exercise the host arriving before the candidate.
+async function checkHumanCaptions(browser, base) {
+  const host = await browser.newPage();
+  const candidate = await browser.newPage();
+  const errors = [];
+  try {
+    for (const client of [host,candidate]) {
+      client.on('pageerror', err => errors.push(err.message));
+      await client.route('**/*', route => route.request().url().startsWith(base + '/') ? route.continue() : route.abort());
+      await client.addInitScript(() => {
+        window.captionStarts = 0;
+        window.SpeechRecognition = class {
+          start() { window.captionStarts++; window.listening = true; }
+          stop() { window.listening = false; }
+        };
+      });
+    }
+    await candidate.goto(base + '/join/dev-invite-maya-chen');
+    await candidate.waitForSelector('#sendOtp');
+    const users = (await (await host.request.get(base + '/api/auth/me')).json()).dev.users;
+    const user = users.find(u => u.name === 'Avery Brooks');
+    const login = await host.request.post(base + '/api/auth/dev-login', {data:{userId:user.id, tenantId:user.tenant_id}});
+    assert.equal(login.status(),200);
+    await host.goto(candidate.url());
+    await host.click('#joinBtn');
+    await host.waitForSelector('#dCC:disabled');
+    await candidate.click('#sendOtp');
+    await candidate.fill('#otpInput', (await candidate.textContent('.dev-code')).match(/\d{6}/)[0]);
+    for (const el of await candidate.locator('[data-consent]').all()) await el.check();
+    await candidate.click('#lobbyCam');
+    assert.equal(await host.evaluate(() => window.captionStarts),0);
+    await candidate.click('#joinBtn');
+    await host.waitForSelector('#dCC:enabled');
+    await host.waitForFunction(() => window.listening);
+    assert.equal(await host.evaluate(() => window.captionStarts),1);
+    await candidate.click('#dEnd');
+    await candidate.click('#modalBox [data-yes]');
+    await host.waitForSelector('#dCC:disabled');
+    assert.equal(await host.evaluate(() => window.listening),false);
+    assert.deepEqual(errors,[]);
+    console.log('Host captions waited for consent and entry, then stopped on candidate departure');
+  } finally {
+    await candidate.close();
+    await host.close();
+  }
 }
