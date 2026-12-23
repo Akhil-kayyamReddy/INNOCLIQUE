@@ -229,8 +229,8 @@ const HIRING_MORE = [['Question Bank', '#/question-bank'], ['Alerts & Comms', '#
 
 export const ROLE_NAV = {
   recruiter: { main: HIRING_NAV, more: HIRING_MORE },
-  ai_operator: { main: [['AI Interviews', '#/ai-interviews'], ['Avatar Practice', '#/avatar-practice'], ['Question Bank', '#/question-bank'], ...HIRING_NAV], more: HIRING_MORE.slice(1) },
-  org_admin: { main: [...HIRING_NAV, ['Settings & Team', '#/settings']], more: HIRING_MORE },
+  ai_operator: { main: [['AI Interviews', '#/ai-interviews'], ['AI Workspace', '#/ai-workspace'], ['Avatar Practice', '#/avatar-practice'], ['Question Bank', '#/question-bank'], ...HIRING_NAV], more: HIRING_MORE.slice(1) },
+  org_admin: { main: [...HIRING_NAV, ['AI Workspace', '#/ai-workspace'], ['Settings & Team', '#/settings']], more: HIRING_MORE },
   internal_interviewer: {
     main: [['Assigned Interviews', '#/interviews'], ['Interview Room', '#/room'], ['Availability', '#/availability'], ['Work Queue', '#/queue'], ['My Reports', '#/reports']],
     more: [['Alerts', '#/alerts']]

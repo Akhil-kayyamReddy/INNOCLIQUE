@@ -1,6 +1,6 @@
 import { session } from './core.js';
 
-export function speaker(root, capture) {
+export function speaker(root, capture, locale='en-IN') {
   const face = root.querySelector('#heroAvatar');
   let cancel;
   return {
@@ -37,7 +37,8 @@ export function speaker(root, capture) {
           try {
             const u = new SpeechSynthesisUtterance(text);
             const voices = speechSynthesis.getVoices();
-            const voice = voices.find(v => /^en[-_]IN/i.test(v.lang)) || voices.find(v => /^en/i.test(v.lang));
+            u.lang = locale;
+            const voice = voices.find(v => v.lang.replace('_','-').toLowerCase()===locale.toLowerCase()) || voices.find(v => /^en/i.test(v.lang));
             if (voice) u.voice = voice;
             u.onstart = talking;
             u.onend = () => finish(started);

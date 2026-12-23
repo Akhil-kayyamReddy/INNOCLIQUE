@@ -159,7 +159,7 @@ Neither the dev sign-in nor the on-screen OTP exists in production
 | **Question kit review** | Ask a colleague, or any interviewer through the work queue, to check a round's questions before interviews use them (job page → Request Review). The reviewer sees the role and the questions without needing access to the job, can add questions of their own, and approves the kit or sends it back with a note; whoever asked is alerted and cannot review it themselves. Claiming, releasing or handing off the task moves the review with it. Changing the questions ends an approval, and nobody can approve a version they have not seen. Scheduling warns while a kit is in review or was sent back, but is never blocked. |
 | **Work queue** | Shared tasks (reschedule requests, failed invites, overdue feedback, question reviews, ATS conflicts). Atomic claim: if two people click at once, exactly one wins. Handoff with notes, complete, full history. |
 | **Copilot** (⌘K) | Natural-language or voice commands that act on real data: create a job, add a candidate, schedule, claim/hand off/complete tasks, add availability, open a room, send a message, submit feedback, navigate. |
-| **Alerts & comms** | In-app alerts, per-trigger channel rules, delivery log. |
+| **Alerts & comms** | In-app alerts, per-trigger channel rules, delivery log and [two-way SMS interview reminders](docs/sms-assistant.md). |
 | **History** | Tenant audit log with user/module filters and CSV export. |
 | **Settings** | Team invites and roles; ATS API keys (shown once, stored hashed); signed webhooks with a test button; compliance (retention, consents, voice profile); billing (plan, credit ledger, invoices). |
 | **Interviewers / experts** | Weekly availability, Google Calendar connect, expert onboarding (profile → KYC → bank → availability → verification), earnings. |
@@ -180,6 +180,7 @@ app reads `.env` from the project root if one exists.
 | **VideoSDK** (rooms, optional human captions) | `VIDEOSDK_API_KEY`, `VIDEOSDK_SECRET` | In-browser room: local camera, shared live events over SSE. No remote video between people. |
 | **Email** (Amazon SES) | `SES_FROM_EMAIL`, AWS credentials, `AWS_REGION` | Dev outbox: messages print to the server console and appear in the delivery log as "not sent". |
 | **SMS / WhatsApp** (Twilio) | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_SMS_FROM`, `TWILIO_WHATSAPP_FROM` | Dev outbox. |
+| [**Personalized SMS and replies**](docs/sms-assistant.md) | Two-way Twilio SMS number, HTTPS inbound webhook, `ANTHROPIC_API_KEY`, optional `SMS_CLAUDE_MODEL` | Off by default. Local templates and rules if Claude is unavailable. |
 | **[Automated reminder calls](docs/ivr-reminders.md)** (Twilio Voice) | Same account and token, `TWILIO_VOICE_FROM`, public HTTPS `APP_BASE_URL`. Enable the one-hour rule and candidate opt-in. | Disabled by default. Local simulation in Delivery Log. |
 | **Object storage** (S3, SSE-KMS) | `S3_BUCKET`, optional `S3_KMS_KEY_ID` | `./storage` on local disk. |
 | **Google Calendar** (interviewers connect read-only free/busy; scheduling warns on busy slots) | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Availability page says sync is not configured. Weekly availability windows still produce warnings. |

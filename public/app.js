@@ -6,6 +6,7 @@ import {
 import { showExpertSignup } from './js/expert-signup.js';
 import * as hiring from './js/views/hiring.js';
 import * as admin from './js/views/admin.js';
+import { aiWorkspace } from './js/views/aiWorkspace.js';
 import { questionBank } from './js/views/bank.js';
 import { platformJobs } from './js/views/jobsConsole.js';
 import { kitReview } from './js/views/kitReview.js';
@@ -23,6 +24,7 @@ const ROUTES = {
   jobs: [hiring.jobs, H],
   candidates: [hiring.candidates, H],
   'ai-interviews': [args => hiring.interviews({ ...args, aiOnly: true }), ['ai_operator']],
+  'ai-workspace': [aiWorkspace, ['ai_operator','org_admin']],
   interviews: [hiring.interviews, [...STAFF, 'candidate']],
   'avatar-practice': [practice, ['candidate', 'ai_operator']],
   room: [room, [...STAFF, 'candidate']],
@@ -191,6 +193,7 @@ const allowed = (head) => Boolean(ROUTES[head]?.[1].includes(role()));
 function renderSidebar(activeHead, activeHash) {
   const me = session.me;
   const nav = ROLE_NAV[me.role] || { main: [], more: [] };
+  const primary = session.features.aiWorkspace ? nav.main : nav.main.filter(([,url])=>url!=='#/ai-workspace');
   const isActive = (href) => {
     const h = parseHash(href).head;
     return h === activeHead || (activeHash === href);
@@ -219,7 +222,7 @@ function renderSidebar(activeHead, activeHash) {
   $('#sidebar').innerHTML = `
     <div class="brand-wrap"><img src="/brand/senoryx-wordmark-reverse.png" alt="Senoryx" class="brand-logo"><div class="brand-sub">Interview platform</div></div>
     ${switcher()}
-    <nav class="nav-group" aria-label="Primary navigation">${nav.main.map(link).join('')}</nav>
+      <nav class="nav-group" aria-label="Primary navigation">${primary.map(link).join('')}</nav>
     ${nav.more.length ? `<div class="nav-section">More</div><nav class="nav-group" aria-label="More">${nav.more.map(link).join('')}</nav>` : ''}
     <div class="sidebar-foot">
       <div class="avatar">${esc(initials(me.user.name))}</div>

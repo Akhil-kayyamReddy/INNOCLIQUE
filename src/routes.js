@@ -8,6 +8,8 @@ import * as jobs from './services/jobs.js';
 import * as candidates from './services/candidates.js';
 import * as privacy from './services/privacy.js';
 import * as ivr from './services/ivr.js';
+import * as sms from './services/sms.js';
+import * as aiWorkspace from './services/aiWorkspace.js';
 import * as merge from './services/merge.js';
 import * as bgJobs from './services/backgroundJobs.js';
 import { audit } from './services/events.js';
@@ -69,6 +71,13 @@ api.post('/expert/introduction', ONBOARDING, express.raw({type:'video/webm',limi
 api.get('/expert/onboarding', ONBOARDING, tx((db, ctx) => experts.getOnboarding(db, ctx)));
 api.post('/expert/onboarding/step', ONBOARDING, tx((db, ctx, req) => experts.completeStep(db, ctx, req.body)));
 api.use((req, _res, next) => req.ctx.kind === 'applicant' ? next(forbidden()) : next());
+
+const AI_WORKSPACE = allow('org_admin','ai_operator');
+api.get('/ai-workspace', AI_WORKSPACE, tx(aiWorkspace.workspace));
+api.put('/ai-workspace/preferences', AI_WORKSPACE, tx((db,ctx,req)=>aiWorkspace.configure(db,ctx,req.body)));
+api.put('/ai-workspace/key', AI_WORKSPACE, tx((db,ctx,req)=>aiWorkspace.setKey(db,ctx,req.body)));
+api.post('/ai-workspace/webhook', AI_WORKSPACE, (req,res,next)=>{ res.set('Cache-Control','no-store'); next(); },
+  tx((db,ctx,req)=>aiWorkspace.callbackAction(db,ctx,req.body)));
 
 // The local preview can use Windows speech services without a provider account.
 api.post('/speech/:mode', allow('candidate', 'ai_operator'),
@@ -298,6 +307,9 @@ api.post('/platform/payouts/:id/simulate', PLATFORM, tx((db,ctx,req) => billing.
 api.get('/alerts', TENANT_STAFF, tx((db, ctx) => settings.listAlerts(db, ctx)));
 api.post('/alerts/read', TENANT_STAFF, tx((db, ctx, req) => settings.markAlertsRead(db, ctx, req.body || {})));
 api.get('/notifications/rules', HIRING, tx((db, ctx) => settings.listRules(db, ctx)));
+api.get('/notifications/sms', HIRING, tx(sms.inbox));
+api.post('/notifications/sms/preview', HIRING, async(req,res)=>res.json(await sms.preview(req.body)));
+api.post('/notifications/sms/:id/reply', allow('org_admin','recruiter'), tx((db,ctx,req)=>sms.manualReply(db,ctx,req.params.id,req.body)));
 api.patch('/notifications/rules/:id', ADMIN, tx((db, ctx, req) => settings.updateRule(db, ctx, req.params.id, req.body)));
 api.get('/notifications/deliveries', HIRING, tx((db, ctx) => settings.listDeliveries(db, ctx)));
 api.post('/notifications/deliveries/:id/simulate', ADMIN, tx((db,ctx,req)=>ivr.simulate(db,req.params.id,req.body)));

@@ -4,7 +4,7 @@ import { api, post, esc, $, $$, toast, fail, openModal, confirmModal, go, refres
 
 const STATES = [['open', 'Open'], ['replayed', 'Replayed'], ['dismissed', 'Dismissed'], ['all', 'All']];
 const TYPES = [
-  ['send_notification', 'Send notification'], ['interview_reminder_1h', '1-hour interview reminder'], ['generate_ai_report', 'Generate AI report'],
+  ['send_notification', 'Send notification'], ['process_sms_reply','Process SMS reply'], ['interview_reminder_1h', '1-hour interview reminder'], ['generate_ai_report', 'Generate AI report'],
   ['refresh_job_scoreboard', 'Refresh job scoreboard'], ['deliver_ats_webhook', 'Deliver ATS webhook'], ['dpdp_retention_sweep', 'DPDP retention sweep'],
   ['generate_ai_questions', 'Generate AI questions'], ['parse_jd_file', 'Parse JD file'], ['bulk_csv_import', 'CSV import'],
   ['ingest_videosdk_media', 'Ingest recording'], ['index_rag_embedding', 'Index Copilot embedding']

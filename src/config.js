@@ -39,6 +39,8 @@ export const config = {
   realtime: { bus: env.REALTIME_BUS === 'memory' ? 'memory' : 'postgres' },
 
   ai: {
+    smsModel: env.SMS_CLAUDE_MODEL || 'claude-haiku-4-5-20251001',
+    callbackTargets: JSON.parse(env.AI_CALLBACK_TARGETS || '{}'),
     apiKey: env.ANTHROPIC_API_KEY || '',
     model: env.AI_MODEL || 'claude-opus-5-5',
     get enabled() { return Boolean(this.apiKey); }

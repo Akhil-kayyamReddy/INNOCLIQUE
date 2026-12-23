@@ -7,6 +7,7 @@ import {
 import { candidatePrivacy, mountCandidatePrivacy, reviewPanel, mountReviews } from './privacy.js';
 import { amount, checkoutPanel, mountCheckout, payoutPanel, mountPayouts } from './billing.js';
 import { introduction, mountIntroduction } from './introduction.js';
+import { assistantRule, smsPanel, mountSms } from './sms.js';
 import { openSendCommsModal } from './hiring.js';
 
 const ROLE_OPTIONS = [['recruiter', 'Recruiter'], ['org_admin', 'Organization Admin'], ['ai_operator', 'AI Operator'], ['internal_interviewer', 'Internal Interviewer'], ['external_expert', 'External Expert']];
@@ -259,22 +260,24 @@ export async function alerts({ params, query }) {
     <div class="page-head">
       <div><h1>${hiring ? 'Alerts & Multi-Channel Notifications' : 'Alerts'}</h1><p>${hiring ? 'Manage email, SMS, WhatsApp, automated calls and in-app alerts.' : 'Interview assignments, reminders and feedback requests.'}</p></div>
     </div>
-    ${hiring ? tabs('#/alerts', [['inbox', 'Inbox'], ['rules', 'Notification Rules'], ['log', 'Delivery Log']], tab) : ''}`;
+    ${hiring ? tabs('#/alerts', [['inbox', 'Inbox'], ['rules', 'Notification Rules'], ...(session.features.smsAssistant?[['sms','SMS replies']]:[]), ['log', 'Delivery Log']], tab) : ''}`;
   const sendBtn = (label) => (hiring ? `<button type="button" class="btn btn-sm btn-primary" id="sendComms">${label}</button>` : '');
   let body = '';
-  if (tab === 'rules') {
+  if (tab === 'sms' && session.features.smsAssistant) {
+    body = await smsPanel();
+  } else if (tab === 'rules') {
     const rules = await api('/notifications/rules');
     const reminder = rules.find(r=>r.triggerCode==='reminder_1h' && typeof r.ivr==='boolean');
-    const voiceRule = (key,label,hint) => `<div class="list-item">
+    const ruleSwitch = (key,label,hint) => `<div class="list-item">
       <div style="flex:1;min-width:190px"><b>${label}</b><span class="sub">${hint}</span></div>
       <button type="button" role="switch" aria-checked="${reminder[key]}" aria-label="${label}"
         class="switch-pill ${reminder[key]?'on':''}" data-rule="${esc(reminder.id)}" data-ch="${key}"
         data-on="${reminder[key]?1:0}" ${isAdmin()?'':'disabled'}>${reminder[key]?'ON':'OFF'}</button></div>`;
-    body = (reminder ? `<section class="card">
+    body = assistantRule(reminder,ruleSwitch) + (reminder ? `<section class="card">
       <div class="card-head"><div><h2>Automated reminder calls</h2><p>Only candidates who allow calls in My Profile are eligible.</p></div>
         <span class="badge ${session.features.ivr?'b-green':'b-amber'}">${session.features.ivr?'Twilio Voice':session.features.devLogin?'Simulation only':'Voice unavailable'}</span></div>
-      ${voiceRule('ivr','Call one hour before interviews','Candidates can confirm attendance or request a callback. Callback requests always go to the recruiter queue.')}
-      ${voiceRule('escalate','Follow up on unconfirmed calls','When calls are on, alert the hiring team and create a recruiter task for missed, failed or unanswered calls.')}
+      ${ruleSwitch('ivr','Call one hour before interviews','Candidates can confirm attendance or request a callback. Callback requests always go to the recruiter queue.')}
+      ${ruleSwitch('escalate','Follow up on unconfirmed calls','When calls are on, alert the hiring team and create a recruiter task for missed, failed or unanswered calls.')}
     </section>` : '') + `<div class="card">
       <div class="card-head"><div><h2>Multi-Channel Notification Rules</h2><p>Toggle Email (AWS SES), SMS & WhatsApp (Twilio), and In-App alerts per hiring event.${isAdmin() ? '' : ' Only organization admins can change these.'}</p></div>${sendBtn('+ Send Manual Alert')}</div>
       <div class="table-wrap"><table><thead><tr><th>Hiring Trigger</th><th>Email (AWS SES)</th><th>SMS (Twilio)</th><th>WhatsApp (Twilio)</th><th>In-App</th></tr></thead>
@@ -313,6 +316,7 @@ export async function alerts({ params, query }) {
     crumb: 'Alerts & Comms',
     html: head + body,
     mount(root) {
+      if (tab==='sms') mountSms(root);
       $$('[data-simulate]',root).forEach(b=>b.addEventListener('click',()=>busy(b,async()=>{
         await post('/notifications/deliveries/'+b.dataset.simulate+'/simulate',{outcome:b.dataset.outcome});
         refresh();
