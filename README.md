@@ -162,7 +162,7 @@ Neither the dev sign-in nor the on-screen OTP exists in production
 | **Copilot** (⌘K) | Natural-language or voice commands that act on real data: create a job, add a candidate, schedule, claim/hand off/complete tasks, add availability, open a room, send a message, submit feedback, navigate. |
 | **Alerts & comms** | In-app alerts, per-trigger channel rules, delivery log and [two-way SMS interview reminders](docs/sms-assistant.md). |
 | **History** | Tenant audit log with user/module filters and CSV export. |
-| **Settings** | Team invites and roles; ATS API keys (shown once, stored hashed); signed webhooks with a test button; compliance (retention, consents, voice profile); billing (plan, credit ledger, invoices). |
+| **Settings** | [Organization Profile and Trust Center](docs/organization-trust.md), team invitations, roles, ATS API keys, signed webhooks, interview defaults, billing and invoices. |
 | **Interviewers / experts** | Weekly availability, Google Calendar connect, expert onboarding (profile → KYC → bank → availability → verification), earnings. |
 | **Platform admin** | Provision organizations, suspend/activate, edit plans and credits, manage AI voice profiles, view usage and cost, review experts. |
 | **Background jobs** (platform admin) | Queue health across every organization: queued, running, waiting to retry, failed and completed in the last 24 hours, per job type. Failed jobs show the error and payload and can be replayed (back on the queue with fresh attempts; a failed notification is re-sent) or dismissed with a note, one at a time or in bulk. Jobs waiting to retry can be run now. Replays and dismissals appear in the organization's Activity History. |

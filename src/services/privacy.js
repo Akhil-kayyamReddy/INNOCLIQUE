@@ -7,6 +7,7 @@ import { verifyOtp } from '../auth.js';
 import { audit } from './events.js';
 import { sendOtpNow } from './notify.js';
 import { preference } from './ivr.js';
+import { publicOrganization } from './organization.js';
 import { deleteAndVerifyObject } from './storage.js';
 import { withSystem } from '../db.js';
 import { config } from '../config.js';
@@ -65,10 +66,9 @@ export async function withdraw(db,ctx,id) {
 export async function myPrivacy(db,ctx) {
   const requests = await db.many(`SELECT * FROM erasure_requests WHERE candidate_id=$1 AND tenant_id=$2
     ORDER BY requested_at DESC LIMIT 5`,[ctx.candidateId,ctx.tenantId]);
-  const policy = await db.one(`SELECT coalesce(recording_retention_days,retention_days) AS recordings,
-    coalesce(transcript_retention_days,retention_days) AS transcripts,coalesce(resume_retention_days,retention_days) AS resumes
-    FROM tenant_settings WHERE tenant_id=$1`,[ctx.tenantId]);
-  return {requests:requests.map(view),policy,voice:await preference(db,ctx)};
+  const organization = await publicOrganization(db,ctx.tenantId);
+  const {recordings,transcripts,resumes} = organization.policy;
+  return {requests:requests.map(view),policy:{recordings,transcripts,resumes},organization,voice:await preference(db,ctx)};
 }
 
 export async function listRequests(db,ctx) {

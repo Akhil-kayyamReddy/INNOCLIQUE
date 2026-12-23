@@ -13,6 +13,7 @@ import { bindCapture } from './capture.js';
 import { speaker, voiceAnswer } from './speech.js';
 import { checkMotion } from './motion.js';
 import { wireCaptions } from './provider-captions.js';
+import { noticeHtml } from './views/organization.js';
 
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const local = { id: null, stream: null, failed: null, micOn: true, camOn: true };
@@ -257,6 +258,7 @@ function lobby(id, data) {
               <div class="btn-row"><input id="otpInput" class="input" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="6-digit code" style="flex:1"><button type="button" class="btn btn-sm" id="sendOtp">Send code</button></div>
               <span class="sub" id="otpNote"></span>
             </div>` : ''}
+          ${cand ? noticeHtml(L.organization) : ''}
           ${consentTypes.map((t) => {
             const required = L.requiredConsents.includes(t);
             return `<label class="check-row"><input type="checkbox" data-consent="${t}"><span><b>${esc(CONSENT_LABEL[t][0])}${required ? '' : ' (optional)'}:</b> ${esc(CONSENT_LABEL[t][1])}</span></label>`;
@@ -306,6 +308,7 @@ function lobby(id, data) {
         await mediaReady; // report the devices the candidate actually joins with
         const body = { device: { camera: Boolean(local.camOn && hasVideo()), microphone: Boolean(local.micOn && hasAudio()), speaker: true, latencyMs: latencyMs ?? undefined, browser: navigator.userAgent.slice(0, 280) } };
         if (cand) {
+          body.policyVersion = L.policyVersion;
           body.consents = Object.fromEntries($$('[data-consent]', root).map((c) => [c.dataset.consent, c.checked]));
           const missing = L.requiredConsents.filter((t) => !body.consents[t]);
           if (missing.length) throw new Error(`Please accept: ${missing.map((t) => CONSENT_LABEL[t][0]).join(', ')}.`);
@@ -324,7 +327,7 @@ function lobby(id, data) {
           try {
             note.textContent = '';
             btn.textContent = L.needsOtp ? 'Verifying email…' : 'Saving consent…';
-            const receipt = await post(`/interviews/${id}/room/consent`, { code: body.code, consents: body.consents });
+            const receipt = await post(`/interviews/${id}/room/consent`, { code: body.code, consents: body.consents, policyVersion:L.policyVersion });
             if (!btn.isConnected) return;
             body.consentId = receipt.consentId;
             delete body.code;

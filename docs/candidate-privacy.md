@@ -10,7 +10,7 @@ Confirm the consequences and submit. Keep the request reference for follow-up. T
 
 ## Organization administrator
 
-Open **Settings & Team → Compliance & Audit** and review the pending request. Check the masked email, merged profile count, application count, upcoming interviews, documents, recordings, transcripts and scorecards. Verify the identity and decide whether any retention obligation applies before approving. A decline reason is visible to the candidate. Declining for a retention period does not suspend the normal expiry schedule.
+Open **Settings & Team → Trust Center** and review the pending request. Check the masked email, merged profile count, application count, upcoming interviews, documents, recordings, transcripts and scorecards. Verify the identity and decide whether any retention obligation applies before approving. A decline reason is visible to the candidate. Declining for a retention period does not suspend the normal expiry schedule.
 
 - The application blocks approval during a live interview. Resolve any stale session first. It also blocks profile merges while a request is pending.
 - Coordinate upcoming interviews and external calendar entries before approval. The application removes the interview and invalidates links. It does not send cancellations or recall external calendar events.

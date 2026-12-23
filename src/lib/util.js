@@ -142,6 +142,7 @@ export const QUEUE_CATEGORY_LABEL = {
 };
 
 export const ENTITY_LABEL = {
+  organization: 'Organization Profile',
   job: 'Job', candidate: 'Candidate', interview: 'Interview', report: 'Report', work_queue: 'Work Queue',
   comms: 'Comms', compliance: 'Compliance', availability: 'Availability', team: 'Team', ats: 'ATS Engine',
   tenant: 'Tenant', billing: 'Billing', expert: 'Expert Onboarding', ai_console: 'AI Console',

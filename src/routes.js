@@ -21,6 +21,7 @@ import * as reports from './services/reports.js';
 import { hiringAnalytics } from './services/hiringAnalytics.js';
 import * as billing from './services/billing.js';
 import * as settings from './services/settings.js';
+import * as organization from './services/organization.js';
 import * as experts from './services/experts.js';
 import * as platform from './services/platform.js';
 import * as bank from './services/questionBank.js';
@@ -295,6 +296,9 @@ api.post('/settings/ats/keys', ADMIN, tx((db, ctx, req) => settings.createApiKey
 api.delete('/settings/ats/keys/:id', ADMIN, tx((db, ctx, req) => settings.revokeApiKey(db, ctx, req.params.id)));
 api.post('/settings/ats/webhooks', ADMIN, tx((db, ctx, req) => settings.saveWebhook(db, ctx, req.body)));
 api.post('/settings/ats/webhooks/:id/test', ADMIN, tx((db, ctx, req) => settings.testWebhook(db, ctx, req.params.id)));
+api.get('/settings/organization', ADMIN, tx((db,ctx)=>organization.profile(db,ctx)));
+api.put('/settings/organization', ADMIN, tx((db,ctx,req)=>organization.saveProfile(db,ctx,req.body)));
+api.get('/organization', allow('org_admin','recruiter'), tx((db,ctx)=>organization.publicOrganization(db,ctx.tenantId)));
 api.get('/settings/compliance', HIRING, tx((db, ctx) => settings.getCompliance(db, ctx)));
 api.patch('/settings/compliance', ADMIN, tx((db, ctx, req) => settings.updateCompliance(db, ctx, req.body)));
 api.get('/billing', HIRING, tx((db, ctx) => settings.billing(db, ctx)));
