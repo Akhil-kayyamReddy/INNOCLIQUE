@@ -299,6 +299,29 @@ tbody tr:hover {background:rgba(150,172,255,.04)}
 .privacy-request,#privacy .list-item,#privacyQueue .card-head{flex-wrap:wrap;overflow-wrap:anywhere}
 .privacy-action{border:0;margin:0;padding:0;min-width:0}
 
+/* Organization profile and candidate-facing privacy information */
+.org-layout>*,.org-layout .field,.org-layout .field-row>*{min-width:0}
+.org-layout .card .btn-sm{margin-top:14px}
+.org-layout .list-item{flex-wrap:wrap;overflow-wrap:anywhere}
+.org-preview,.org-notice{background:var(--bg-2);border:1px solid var(--line);border-radius:10px;padding:16px;overflow-wrap:anywhere}
+.org-notice{font-size:.87rem;margin:12px 0 16px}
+.org-preview h3,.org-identity h3{font-size:1rem;color:var(--brand-dark);margin:0}
+.org-notice p,.org-notice a,.org-preview a,.org-copy{margin:7px 0 0;line-height:1.55}
+.org-copy{white-space:pre-wrap;color:var(--copy)}
+.org-identity a,.org-notice>a{display:inline-block;max-width:100%;font-size:.86rem}
+.org-divider{margin-top:19px;padding-top:18px;border-top:1px solid var(--line)}
+.org-defaults{margin:16px 0}
+.org-defaults summary{cursor:pointer;color:var(--brand-dark);font-weight:600;font-size:.88rem}
+.org-defaults[open] summary{margin-bottom:12px}
+.trust-metrics{grid-template-columns:repeat(3,minmax(0,1fr))}
+#compForm .field{min-width:0}
+#compForm .input,#orgProfile .input{width:100%;min-width:0}
+#compForm textarea,#orgProfile textarea{resize:vertical}
+@media(max-width:650px){
+  .trust-metrics{grid-template-columns:1fr}
+  .org-notice,.org-preview{padding:12px}
+}
+
 /* Recruiting sources and interview conversion */
 .ha-filters{display:grid;grid-template-columns:minmax(160px,1fr) repeat(2,minmax(145px,190px)) auto;align-items:end;gap:14px}
 .ha-filters .field{margin:0;min-width:0;color:var(--muted);font-size:.82rem;font-weight:600}

@@ -1,3 +1,4 @@
+import { noticeHtml } from './organization.js';
 import { api, post, patch, esc, $, $$, fmtDateTime, confirmModal, busy, bindForm, openModal, closeModal, refresh, toast } from '../core.js';
 
 const reasons = {retention_hold:'Required retention period',identity_review:'Identity needs further review',other:'Contact the organization for details'};
@@ -6,10 +7,11 @@ const state = s => `<span class="badge ${s==='completed'?'b-green':s==='retry'?'
 const retained = 'Restricted audit and consent records, financial records and backup copies may remain. External recipients manage their own copies.';
 const scope = 'This removes the profile, applications, uploaded documents, interviews, recordings, transcripts, feedback and reports for this organization, including merged profiles. Interview links will stop working.';
 
-export function candidatePrivacy({policy,requests,voice}) {
+export function candidatePrivacy({policy,requests,voice,organization}) {
   const pending = requests.find(r=>r.status==='pending');
   return `<section class="card" id="privacy">
     <div class="card-head"><div><h2>Data & privacy</h2><p>How long this organization keeps your interview data</p></div></div>
+    ${noticeHtml(organization,{retention:false})}
     <div class="privacy-periods">${[['Recordings',policy.recordings],['Transcripts & whiteboards',policy.transcripts],['Résumés & uploads',policy.resumes]]
       .map(([label,days])=>`<div><span class="sub">${label}</span><strong>${days} days</strong></div>`).join('')}</div>
     <p class="sub">File retention starts at upload. Transcript retention starts when the interview ends.</p>

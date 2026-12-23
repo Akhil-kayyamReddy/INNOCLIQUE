@@ -8,6 +8,7 @@ import { candidatePrivacy, mountCandidatePrivacy, reviewPanel, mountReviews } fr
 import { amount, checkoutPanel, mountCheckout, payoutPanel, mountPayouts } from './billing.js';
 import { introduction, mountIntroduction } from './introduction.js';
 import { assistantRule, smsPanel, mountSms } from './sms.js';
+import { profileTab, trustFields } from './organization.js';
 import { openSendCommsModal } from './hiring.js';
 
 const ROLE_OPTIONS = [['recruiter', 'Recruiter'], ['org_admin', 'Organization Admin'], ['ai_operator', 'AI Operator'], ['internal_interviewer', 'Internal Interviewer'], ['external_expert', 'External Expert']];
@@ -26,12 +27,13 @@ function showSecret(title, label, value, note) {
 
 /* ================================================================== settings & team */
 export async function settings({ query }) {
-  const tab = query.get('tab') || 'team';
+  const tab = query.get('tab') === 'compliance' ? 'trust' : query.get('tab') || 'team';
   const head = `
     <div class="page-head"><div><h1>Settings & Team</h1><p>Organization administration, ATS API integration engine, compliance, and billing.</p></div></div>
-    ${tabs('#/settings', [['team', 'Team'], ['ats', 'ATS API Engine'], ['compliance', 'Compliance & Audit'], ['billing', 'Billing (INR)']], tab)}`;
+    ${tabs('#/settings', [['team', 'Team'], ['organization','Organization Profile'], ['trust','Trust Center'], ['ats', 'ATS API Engine'], ['billing', 'Billing (INR)']], tab)}`;
+  if (tab === 'organization') return profileTab(head);
   if (tab === 'ats') return atsTab(head);
-  if (tab === 'compliance') return complianceTab(head);
+  if (tab === 'trust') return complianceTab(head);
   if (tab === 'billing') return billingTab(head);
   return teamTab(head);
 }
@@ -172,28 +174,31 @@ async function complianceTab(head) {
   const admin = isAdmin();
   const dis = admin ? '' : 'disabled';
   return {
-    crumb: 'Settings / Compliance',
+    crumb: 'Settings / Trust Center',
     html: `${head}
-      ${admin ? reviewPanel(requests) : ''}
+      <div class="card-head"><div><h2>Trust Center</h2><p>Manage candidate information, consent, retention and erasure requests.</p></div>
+        <a class="btn btn-sm" href="#/organization">View published settings →</a></div>
       <div class="card">
-        <div class="card-head"><div><h2>Privacy & retention</h2><p>Set storage periods from 7 to 3,650 days for this organization. Shorter periods also apply to existing files. Longer periods do not extend existing file deadlines.</p></div><span class="badge b-blue">${esc(c.region)}</span></div>
         <form id="compForm">
+          ${trustFields(c)}
           <div class="privacy-periods">
             ${[['recordingDays','Recordings'],['transcriptDays','Transcripts & boards'],['resumeDays','Résumés & uploads']].map(([key,label])=>`<div class="field"><label for="${key}">${label} (days)</label><input class="input" id="${key}" name="${key}" type="number" min="7" max="3650" step="1" value="${c[key]}" required ${dis}></div>`).join('')}
           </div>
-          <div class="field-row">
-            <div class="field"><label>Default time zone</label><input name="timezone" class="input" value="${esc(c.timezone)}" ${dis}></div>
-          </div>
+          <div class="card-head org-divider"><div><h2>Interview consent</h2><p>Recording and transcription always require consent. Unchecked options let candidates decline that choice and still join.</p></div></div>
           <label class="check-row"><input type="checkbox" name="requireDpdpConsent" ${c.requireDpdpConsent ? 'checked' : ''} ${dis}><span><b>Require DPDP data-processing consent</b> before a candidate can join.</span></label>
           <label class="check-row"><input type="checkbox" name="requireAntiSpoof" ${c.requireAntiSpoof ? 'checked' : ''} ${dis}><span><b>Require consent for camera motion checks</b>. The local check cannot verify identity.</span></label>
+          <details class="org-defaults"><summary>Interview defaults</summary>
+          <div class="field"><label for="org-zone">Default time zone</label><input name="timezone" id="org-zone" class="input" value="${esc(c.timezone)}" required ${dis}></div>
           <label class="check-row"><input type="checkbox" name="autoSlotSelection" ${c.autoSlotSelection ? 'checked' : ''} ${dis}><span><b>Auto-assign interviewers</b> from availability when none is chosen.</span></label>
           <div class="field"><label>AI interviewer voice</label><select name="voiceProfileId" class="input" ${dis}><option value="">Platform default</option>${c.voices.map((v) => `<option value="${esc(v.id)}" ${v.id === c.voiceProfileId ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select></div>
-          ${admin ? '<button type="submit" class="btn btn-primary">Save Settings</button>' : ''}
+          </details>
+          ${admin ? '<button type="submit" class="btn btn-primary">Save Trust Center settings</button>' : ''}
         </form>
       </div>
-      <div class="metrics" style="grid-template-columns:repeat(3,minmax(0,1fr))">
+      ${admin ? reviewPanel(requests) : ''}
+      <div class="metrics trust-metrics">
         <div class="metric static"><span>Consents granted (30 days)</span><strong>${c.consentLast30Days.granted}</strong><small>Ledger entries</small></div>
-        <div class="metric static"><span>Consents declined (30 days)</span><strong>${c.consentLast30Days.declined}</strong><small>Candidates could not join</small></div>
+        <div class="metric static"><span>Consents declined (30 days)</span><strong>${c.consentLast30Days.declined}</strong><small>Recorded choices, including optional checks</small></div>
         <div class="metric static"><span>Media provider</span><strong style="font-size:1.1rem">${esc(c.mediaProvider === 'videosdk' ? 'VideoSDK' : c.mediaProvider)}</strong><small>${session.features.videosdk ? 'Configured' : 'Local dev room (no keys)'}</small></div>
       </div>
       <div class="card">
@@ -207,10 +212,12 @@ async function complianceTab(head) {
         if (['recordingDays','resumeDays','transcriptDays'].some(k=>Number(d[k])<c[k]) &&
           !await confirmModal('Shorten retention?', 'Older records may expire immediately and be deleted during the next cleanup. This cannot be undone.', {confirmLabel:'Shorten retention',danger:true})) return;
         await patch('/settings/compliance', {
+          revision:c.revision,privacyNotice:d.privacyNotice,privacyUrl:d.privacyUrl,privacyEmail:d.privacyEmail,
           recordingDays:Number(d.recordingDays), transcriptDays:Number(d.transcriptDays), resumeDays:Number(d.resumeDays), timezone: d.timezone, voiceProfileId: d.voiceProfileId || null,
           requireDpdpConsent: form.requireDpdpConsent.checked, requireAntiSpoof: form.requireAntiSpoof.checked, autoSlotSelection: form.autoSlotSelection.checked
         });
-        toast('Settings saved');
+        if (session.me.tenant) session.me.tenant.timezone=d.timezone;
+        toast('Trust Center settings saved');
         refresh();
       });
     }

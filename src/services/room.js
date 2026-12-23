@@ -16,7 +16,8 @@ import { interviewerKey } from './aiWorkspace.js';
 import { loadInterview, canAccessInterview, interviewDto, completeInterview, KIT_SCOPE } from './interviews.js';
 import { ROLES, can, verifyOtp } from '../auth.js';
 
-export const POLICY_VERSION = 'dpdp-2026.1';
+import { publicOrganization, POLICY_VERSION } from './organization.js';
+export { POLICY_VERSION };
 const VERIFIED_WINDOW = "INTERVAL '12 hours'";
 
 function roomRole(ctx, iv) {
@@ -34,12 +35,11 @@ async function access(db, ctx, id) {
   return { iv, role };
 }
 
-async function requiredConsents(db, tenantId) {
-  const s = await db.one('SELECT require_dpdp_consent, require_anti_spoof FROM tenant_settings WHERE tenant_id = $1', [tenantId]);
+function requiredConsents(policy) {
   return [
     'recording_transcription',
-    ...(s?.require_dpdp_consent !== false ? ['data_processing_dpdp'] : []),
-    ...(s?.require_anti_spoof !== false ? ['ai_face_anti_spoof'] : [])
+    ...(policy.requireDpdpConsent ? ['data_processing_dpdp'] : []),
+    ...(policy.requireAntiSpoof ? ['ai_face_anti_spoof'] : [])
   ];
 }
 
@@ -81,8 +81,9 @@ export async function getRoom(db, ctx, id) {
   const wb = await db.one('SELECT latest_elements_json, latest_text_content, revision_count FROM whiteboard_sessions WHERE interview_id = $1', [id]);
   const spoof = await db.one('SELECT liveness_score, face_match_score, is_spoof_detected, raw_signal_json FROM anti_spoof_events WHERE interview_id = $1 ORDER BY captured_at DESC LIMIT 1', [id]);
   const feedback = await (role === 'candidate' ? db.one('SELECT experience_rating FROM candidate_room_feedback WHERE interview_id = $1', [id]) : null);
-  const required = await requiredConsents(db, iv.tenant_id);
-  const org = await db.val('SELECT name FROM organizations WHERE id = $1', [iv.tenant_id]);
+  const organization = await publicOrganization(db,iv.tenant_id);
+  const required = requiredConsents(organization.policy);
+  const org = organization.policy.name;
   const verified = isStaff || await otpVerified(db, iv, ctx);
   const admitted = verified && (isStaff || participant?.room_session_hash === ctx.roomSessionHash);
   const consents = role === 'candidate' && verified
@@ -109,7 +110,8 @@ export async function getRoom(db, ctx, id) {
       otpEmail: role === 'candidate' ? maskEmail(cand.email) : null,
       requiredConsents: role === 'candidate' ? required : [],
       grantedConsents: consents,
-      policyVersion: POLICY_VERSION
+      policyVersion: organization.version,
+      organization: role==='candidate' ? organization : undefined
     },
     joined,
     canTranscribe: joined && role !== 'observer' && await canTranscribe(db, iv),
@@ -162,6 +164,7 @@ export async function verifyRoomOtp(db, ctx, id, code) {
 }
 
 const JoinInput = z.object({
+  policyVersion: z.string().max(80).optional(),
   consentId: z.string().uuid().optional(),
   consents: z.object({
     recording_transcription: z.boolean().optional(), ai_face_anti_spoof: z.boolean().optional(), data_processing_dpdp: z.boolean().optional()
@@ -185,19 +188,26 @@ async function entryAccess(db, ctx, id) {
   return { iv, role };
 }
 
-async function checkChoices(db, iv, choices) {
-  const required = await requiredConsents(db, iv.tenant_id);
-  const missing = required.filter(c => choices[c] !== true);
+async function checkChoices(db, iv, d) {
+  const current = await publicOrganization(db,iv.tenant_id,true);
+  const {privacyNotice,privacyUrl,privacyEmail} = current.policy;
+  // Older API clients may omit the version only without a custom notice.
+  if ((d.policyVersion !== undefined || privacyNotice || privacyUrl || privacyEmail) && d.policyVersion !== current.version) {
+    throw conflict('The privacy notice changed. Reload the interview and review the current choices.');
+  }
+  const missing = requiredConsents(current.policy).filter(c => d.consents[c] !== true);
   if (missing.length) throw badRequest(`Please accept the required consent${missing.length > 1 ? 's' : ''} to continue: ${missing.map(consentLabel).join(', ')}.`);
+  return current;
 }
 
 // One timestamp for the whole submission. Use the recording row as the receipt.
-async function recordChoices(db, ctx, iv, d) {
+async function recordChoices(db, ctx, iv, d, current) {
   const rows = await db.many(`INSERT INTO consent_records
-    (tenant_id, subject_type, subject_id, interview_id, consent_type, policy_version, granted, ip_address, user_agent, recorded_at)
-    SELECT $1,'candidate',$2,$3,key,$4,value::boolean,$5,$6,statement_timestamp()
+    (tenant_id, subject_type, subject_id, interview_id, consent_type, policy_version, granted, ip_address, user_agent, recorded_at,policy_snapshot,notice_version)
+    SELECT $1,'candidate',$2,$3,key,$4,value::boolean,$5,$6,statement_timestamp(),
+      CASE WHEN key='recording_transcription' THEN $8::jsonb END, $9
     FROM jsonb_each_text($7::jsonb) RETURNING id, consent_type, recorded_at`,
-    [iv.tenant_id, iv.candidate_id, iv.id, POLICY_VERSION, ipOrNull(ctx.ip), d.userAgent || null, JSON.stringify(d.consents)]);
+    [iv.tenant_id, iv.candidate_id, iv.id, POLICY_VERSION, ipOrNull(ctx.ip), d.userAgent || null, JSON.stringify(d.consents),JSON.stringify(current.policy),current.version]);
   const row = rows.find(r => r.consent_type === 'recording_transcription');
   return { consentId: row.id, recordedAt: row.recorded_at };
 }
@@ -205,22 +215,22 @@ async function recordChoices(db, ctx, iv, d) {
 // The transaction commits before the browser can begin the optional camera challenge.
 // This does not admit a participant, start a call or issue a VideoSDK token.
 export async function prepareConsent(db, ctx, id, input) {
-  const d = parse(JoinInput.pick({consents:true, userAgent:true}), input);
+  const d = parse(JoinInput.pick({consents:true, userAgent:true,policyVersion:true}), input);
   const { iv, role } = await entryAccess(db, ctx, id);
   if (role !== 'candidate') throw forbidden();
-  await checkChoices(db, iv, d.consents);
-  return recordChoices(db, ctx, iv, d);
+  const current = await checkChoices(db, iv, d);
+  return recordChoices(db, ctx, iv, d, current);
 }
 
-async function verifyReceipt(db, iv, d) {
-  const rows = await db.many(`SELECT id, consent_type, granted, policy_version FROM consent_records
+async function verifyReceipt(db, iv, d, version) {
+  const rows = await db.many(`SELECT id, consent_type, granted, policy_version,notice_version FROM consent_records
     WHERE interview_id=$1 AND subject_id=$2 AND subject_type='candidate'
       AND recorded_at = (SELECT MAX(recorded_at) FROM consent_records WHERE interview_id=$1
         AND subject_id=$2 AND subject_type='candidate')
       AND recorded_at > NOW() - INTERVAL '10 minutes'`, [iv.id, iv.candidate_id]);
   if (!rows.some(r => r.id === d.consentId && r.consent_type === 'recording_transcription') ||
       rows.length !== Object.keys(d.consents).length ||
-      rows.some(r => r.policy_version !== POLICY_VERSION || r.granted !== d.consents[r.consent_type])) {
+      rows.some(r => r.policy_version !== POLICY_VERSION || r.notice_version !== version || r.granted !== d.consents[r.consent_type])) {
     throw conflict('Consent changed or expired. Confirm your choices again.');
   }
 }
@@ -229,13 +239,15 @@ export async function joinRoom(db, ctx, id, input) {
   const d = parse(JoinInput, input);
   const { iv, role } = await entryAccess(db, ctx, id);
   let participant = await participantFor(db, ctx, iv, role);
+  let policyVersion;
   if (role === 'candidate') {
-    await checkChoices(db, iv, d.consents);
+    const current = await checkChoices(db, iv, d);
+    policyVersion = current.version;
     if (d.motion && (!d.consentId || !d.consents.ai_face_anti_spoof)) {
       throw badRequest('Confirm camera consent before the motion check.');
     }
-    if (d.consentId) await verifyReceipt(db, iv, d);
-    else await recordChoices(db, ctx, iv, d); // Direct join without a camera challenge.
+    if (d.consentId) await verifyReceipt(db, iv, d, policyVersion);
+    else await recordChoices(db, ctx, iv, d, current); // Direct join without a camera challenge.
   }
   if (role === 'observer' && !participant) {
     participant = await db.one(
@@ -270,7 +282,7 @@ export async function joinRoom(db, ctx, id, input) {
   if (role === 'candidate') {
     await audit(db, ctx, {
       entityType: 'consent', entityId: id, action: 'room_joined',
-      summary: `${iv.candidate_name} verified email OTP, accepted consent (${POLICY_VERSION}) and joined the ${MODE_LABEL[iv.interview_mode]} room`,
+      summary: `${iv.candidate_name} verified email OTP, accepted consent (${policyVersion}) and joined the ${MODE_LABEL[iv.interview_mode]} room`,
       refs: { candidate_id: iv.candidate_id, job_id: iv.job_id, interview_id: id }
     });
   }

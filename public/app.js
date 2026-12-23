@@ -6,6 +6,7 @@ import {
 import { showExpertSignup } from './js/expert-signup.js';
 import * as hiring from './js/views/hiring.js';
 import { hiringAnalytics } from './js/views/hiringAnalytics.js';
+import { publishedOrganization } from './js/views/organization.js';
 import * as admin from './js/views/admin.js';
 import { aiWorkspace } from './js/views/aiWorkspace.js';
 import { questionBank } from './js/views/bank.js';
@@ -34,6 +35,7 @@ const ROUTES = {
   'kit-review': [kitReview, STAFF],
   reports: [hiring.reports, STAFF],
   settings: [admin.settings, ['org_admin']],
+  organization: [publishedOrganization, ['org_admin','recruiter']],
   alerts: [admin.alerts, STAFF],
   history: [admin.history, H],
   'question-bank': [questionBank, [...H, 'platform_admin']],

@@ -3,6 +3,7 @@
 // delivery log, manual messages and the audit history (+ CSV export).
 import { z } from 'zod';
 import { orderView } from './billing.js';
+import { emailOrBlank, webOrBlank } from './organization.js';
 import { config } from '../config.js';
 import {
   parse, forbidden, notFound, conflict, badRequest, ROLE_LABEL, ENTITY_LABEL, randomToken, sha256, encrypt, cap, localParts, tzShort, maskPhone
@@ -182,7 +183,9 @@ export async function testWebhook(db, ctx, id) {
 export async function getCompliance(db, ctx) {
   hiring(ctx);
   const s = await db.one(
-    `SELECT s.*, v.name AS voice_name FROM tenant_settings s LEFT JOIN ai_voice_profiles v ON v.id = s.default_voice_profile_id WHERE s.tenant_id = $1`,
+    `SELECT s.*, s.updated_at::text AS revision, o.primary_region, v.name AS voice_name
+     FROM tenant_settings s JOIN organizations o ON o.id=s.tenant_id
+     LEFT JOIN ai_voice_profiles v ON v.id = s.default_voice_profile_id WHERE s.tenant_id = $1`,
     [ctx.tenantId]
   );
   const voices = await db.many('SELECT id, name, locale, style_notes FROM ai_voice_profiles WHERE is_active ORDER BY name');
@@ -195,7 +198,8 @@ export async function getCompliance(db, ctx) {
     retentionDays: s.retention_days, requireDpdpConsent: s.require_dpdp_consent, requireAntiSpoof: s.require_anti_spoof,
     timezone: s.default_timezone, mediaProvider: s.default_media_provider, autoSlotSelection: s.auto_slot_selection,
     voiceProfileId: s.default_voice_profile_id, voiceProfile: s.voice_name, voices,
-    consentLast30Days: consentStats, region: 'ap-south-1'
+    consentLast30Days: consentStats, region:s.primary_region, revision:s.revision,
+    privacyEmail:s.privacy_email, privacyUrl:s.privacy_url, privacyNotice:s.privacy_notice
   };
 }
 
@@ -204,11 +208,16 @@ export async function updateCompliance(db, ctx, input) {
   const days = z.coerce.number().int().min(7).max(3650).optional();
   const d = parse(z.object({
     recordingDays:days, transcriptDays:days, resumeDays:days,
+    revision:z.string().min(1).max(80).optional(), privacyEmail:emailOrBlank.optional(),
+    privacyUrl:webOrBlank.optional(), privacyNotice:z.string().trim().max(1200).optional(),
     retentionDays: z.coerce.number().int().min(7).max(3650).optional(), requireDpdpConsent: z.boolean().optional(), requireAntiSpoof: z.boolean().optional(),
     timezone: z.string().max(64).optional(), voiceProfileId: z.string().uuid().nullable().optional(), autoSlotSelection: z.boolean().optional()
-  }), input);
+  }).strict(), input);
   if (d.timezone) { try { new Intl.DateTimeFormat('en', { timeZone: d.timezone }); } catch { throw badRequest('Unknown timezone.'); } }
-  const before = await db.one('SELECT recording_retention_days, transcript_retention_days, resume_retention_days, retention_days, require_dpdp_consent, require_anti_spoof, default_timezone, default_voice_profile_id, auto_slot_selection FROM tenant_settings WHERE tenant_id = $1', [ctx.tenantId]);
+  const fields = 'recording_retention_days, transcript_retention_days, resume_retention_days, retention_days, require_dpdp_consent, require_anti_spoof, default_timezone, default_voice_profile_id, auto_slot_selection, privacy_email, privacy_url, privacy_notice';
+  const before = await db.one(`SELECT ${fields},updated_at::text AS revision FROM tenant_settings WHERE tenant_id=$1 FOR UPDATE`,[ctx.tenantId]);
+  if (d.revision && before.revision!==d.revision) throw conflict('Trust Center settings changed. Reload before saving.');
+  delete before.revision;
   const after = await db.one(
     `UPDATE tenant_settings SET retention_days = COALESCE($2, retention_days), require_dpdp_consent = COALESCE($3, require_dpdp_consent),
        require_anti_spoof = COALESCE($4, require_anti_spoof), default_timezone = COALESCE($5, default_timezone),
@@ -216,11 +225,15 @@ export async function updateCompliance(db, ctx, input) {
        auto_slot_selection = COALESCE($8, auto_slot_selection),
        recording_retention_days = COALESCE($9, recording_retention_days),
        transcript_retention_days = COALESCE($10, transcript_retention_days),
-       resume_retention_days = COALESCE($11, resume_retention_days)
-     WHERE tenant_id = $1 RETURNING recording_retention_days, transcript_retention_days, resume_retention_days, retention_days, require_dpdp_consent, require_anti_spoof, default_timezone, default_voice_profile_id, auto_slot_selection`,
+       resume_retention_days = COALESCE($11, resume_retention_days),
+       privacy_email = NULLIF(COALESCE($12,privacy_email),''),
+       privacy_url = NULLIF(COALESCE($13,privacy_url),''),
+       privacy_notice = NULLIF(COALESCE($14,privacy_notice),'')
+     WHERE tenant_id = $1 RETURNING ${fields}`,
     [ctx.tenantId, d.retentionDays ?? null, d.requireDpdpConsent ?? null, d.requireAntiSpoof ?? null, d.timezone || null,
       d.voiceProfileId !== undefined, d.voiceProfileId ?? null, d.autoSlotSelection ?? null, d.recordingDays ?? d.retentionDays ?? null,
-      d.transcriptDays ?? d.retentionDays ?? null, d.resumeDays ?? d.retentionDays ?? null]
+      d.transcriptDays ?? d.retentionDays ?? null, d.resumeDays ?? d.retentionDays ?? null,
+      d.privacyEmail ?? null,d.privacyUrl ?? null,d.privacyNotice ?? null]
   );
   // A shorter policy also shortens existing deadlines. Never extend a stored expiry.
   if (d.recordingDays || d.transcriptDays || d.resumeDays || d.retentionDays) {
@@ -234,7 +247,8 @@ export async function updateCompliance(db, ctx, input) {
   const changed = Object.keys(after).filter((k) => String(after[k]) !== String(before[k]));
   if (changed.length) {
     await audit(db, ctx, {
-      entityType: d.voiceProfileId !== undefined && changed.length === 1 ? 'ai_console' : 'compliance', entityId: ctx.tenantId, action: 'settings_updated', before, after,
+      entityType: changed.length === 1 && changed[0]==='default_voice_profile_id' ? 'ai_console' : 'compliance',
+      entityId: ctx.tenantId, action: 'settings_updated', before, after,
       summary: `Updated ${changed.map((k) => k.replace(/_/g, ' ')).join(', ')}${d.retentionDays ? ` (retention ${after.retention_days} days)` : ''}`
     });
   }
