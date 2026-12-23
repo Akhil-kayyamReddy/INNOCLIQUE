@@ -163,9 +163,9 @@ async function jobDetail(id) {
       <td><a href="#/candidates/${esc(a.candidate.id)}"><b>${esc(a.candidate.name)}</b></a><span class="sub">${esc(a.candidate.email)}</span></td>
       <td><span class="badge b-blue" title="${esc(a.matchRationale || '')}">${a.match ?? '—'}% match</span></td>
       <td><select class="input input-sm" data-stage-app="${esc(a.id)}">${STAGES.map((s) => `<option value="${s}" ${cap(s) === a.stage ? 'selected' : ''}>${cap(s)}</option>`).join('')}</select></td>
-      <td>${iv ? `<div>${modeBadge(iv.mode)}<span class="sub" style="margin-top:3px">${esc(iv.date)} · ${esc(iv.time)} ${esc(iv.tz)} · ${esc(iv.interviewer)} (${esc(iv.status)})</span></div>` : '<span class="sub">Not scheduled yet</span>'}</td>
+      <td>${iv ? `<div>${modeBadge(iv.mode)}<span class="sub" style="margin-top:3px">${iv.date ? `${esc(iv.date)} · ${esc(iv.time)} ${esc(iv.tz)} · ${esc(iv.interviewer)}` : "No time reserved"} (${esc(iv.status)})</span></div>` : '<span class="sub">Not scheduled yet</span>'}</td>
       <td>${a.scoreboard?.total != null && a.scoreboard.rounds > 0 ? `<b>#${a.scoreboard.rank ?? '—'}</b> · ${Math.round(a.scoreboard.total)}<span class="sub">${esc(a.scoreboard.verdict || '')}</span>` : '<span class="sub">—</span>'}</td>
-      <td>${live
+      <td>${live && !iv.date ? '<a class="btn btn-sm" href="#/interviews">Manage invitation</a>' : live
         ? `<div class="btn-row"><a class="btn btn-sm btn-primary" href="#/room/${esc(iv.id)}">Launch Room</a><button type="button" class="btn btn-sm" data-resched="${esc(iv.id)}">Reschedule</button></div>`
         : `<button type="button" class="btn btn-sm btn-primary" data-sched-cand="${esc(a.candidate.id)}">Schedule Round</button>`}</td>
     </tr>`;
@@ -444,8 +444,8 @@ async function candidateDetail(id) {
           <thead><tr><th>Format</th><th>Role</th><th>Date & Time</th><th>Interviewer</th><th>Status</th><th>Action</th></tr></thead>
           <tbody>${c.interviews.map((i) => `<tr>
             <td>${modeBadge(i.mode)}</td><td>${esc(i.jobTitle)}</td>
-            <td>${esc(i.date)} · ${esc(i.time)} ${esc(i.tz)}</td><td>${esc(i.interviewer)}</td><td>${statusBadge(i.status)}</td>
-            <td><div class="btn-row">${i.status === 'Completed' || i.hasScorecard ? `<a class="btn btn-sm" href="#/reports/${esc(i.id)}">View Evidence</a>` : ''}${!/complet|cancel/i.test(i.status) ? `<a class="btn btn-sm btn-primary" href="#/room/${esc(i.id)}">Launch Room</a>` : ''}</div></td>
+            <td>${i.date ? `${esc(i.date)} · ${esc(i.time)} ${esc(i.tz)}` : "No time reserved"}</td><td>${esc(i.interviewer)}</td><td>${statusBadge(i.status)}</td>
+            <td><div class="btn-row">${i.status === 'Completed' || i.hasScorecard ? `<a class="btn btn-sm" href="#/reports/${esc(i.id)}">View Evidence</a>` : ''}${i.date && !/complet|cancel/i.test(i.status) ? `<a class="btn btn-sm btn-primary" href="#/room/${esc(i.id)}">Launch Room</a>` : ''}</div></td>
           </tr>`).join('') || '<tr><td colspan="6">No interviews scheduled yet.</td></tr>'}</tbody>
         </table></div>
       </div>
@@ -618,6 +618,11 @@ export async function interviews({ query, aiOnly = false }) {
   const actions = (i) => {
     const ended = isEndedStatus(i.statusCode);
     const out = [];
+    if (i.bookingFrom) {
+      if (ended) return '';
+      if (cand) return `<button type="button" class="btn btn-sm btn-primary" data-self-time="${esc(i.id)}">Choose a time</button>`;
+      return hiring ? `<button type="button" class="btn btn-sm" data-manage="${esc(i.id)}">Manage invitation</button>` : '';
+    }
     if (awaitingMe(i)) {
       out.push(`<button type="button" class="btn btn-sm btn-primary" data-accept="${esc(i.id)}">Accept</button>`);
       out.push(`<button type="button" class="btn btn-sm" data-decline="${esc(i.id)}">Decline</button>`);
@@ -650,7 +655,7 @@ export async function interviews({ query, aiOnly = false }) {
         <tbody>${list.map((i) => `<tr>
           <td>${cand ? `<b>${esc(i.jobTitle)}</b><span class="sub">${esc(i.roundTitle || '')}</span>` : `<b>${hiring ? `<a href="#/candidates/${esc(i.candidateId)}">${esc(i.candidateName)}</a>` : esc(i.candidateName)}</b><span class="sub">${esc(i.jobTitle)} · ${esc(i.roundTitle || '')}</span>`}</td>
           <td>${modeBadge(i.mode)}</td>
-          <td>${esc(i.date)} · ${esc(i.time)} ${esc(i.tz)}${i.deadline && i.modeCode !== 'human_video' && !isEndedStatus(i.statusCode) ? `<span class="sub">Complete by ${esc(fmtDateTime(i.deadline))}</span>` : ''}</td>
+          <td>${i.bookingFrom ? `Week of ${esc(i.bookingFrom)}<span class="sub">No time reserved</span>` : `${esc(i.date)} · ${esc(i.time)} ${esc(i.tz)}`}${i.deadline && i.modeCode !== 'human_video' && !isEndedStatus(i.statusCode) ? `<span class="sub">Complete by ${esc(fmtDateTime(i.deadline))}</span>` : ''}</td>
           <td>${interviewerCell(i)}</td>
           <td>${statusBadge(i.status)}</td>
           <td><div class="btn-row">${actions(i)}</div></td>
@@ -660,17 +665,20 @@ export async function interviews({ query, aiOnly = false }) {
       $('#openSchedule', root)?.addEventListener('click', () => openScheduleModal({}));
       $$('[data-self-time]',root).forEach(b => b.onclick = () => busy(b, async () => {
         const path = '/interviews/' + b.dataset.selfTime + '/available-times';
-        const {slots,version,timezone} = await api(path);
-        if (!slots.length) return toast('No openings this week. Use Request New Time to contact the recruiter.');
-        const box = openModal('Choose another slot', `<form id="chooseTime"><p>The interview can be moved once. Confirming sends a new invitation and releases your previous time.</p>
+        const {slots,version,timezone,initial} = await api(path);
+        if (!slots.length) return toast(initial ? 'No openings this week. Contact your recruiter for another week.' : 'No openings this week. Use Request New Time to contact the recruiter.');
+        const box = openModal(initial ? 'Choose a time' : 'Choose another slot', `<form id="chooseTime"><p>${initial ? 'Confirm an available time to book your interview and receive a calendar invitation.' : 'The interview can be moved once. Confirming sends a new invitation and releases your previous time.'}</p>
           <label class="field">Available times · ${esc(timezone)}<select class="input" name="slot" required>
           ${slots.map((s,n) => `<option value="${n}">${esc(s.date)} · ${esc(s.time)}</option>`).join('')}</select></label>
-          <button type="submit" class="btn btn-primary">Confirm new time</button></form>`);
+          <button type="submit" class="btn btn-primary">${initial ? 'Confirm interview' : 'Confirm new time'}</button></form>`);
         bindForm($('#chooseTime',box), async d => {
           await post(path,{...slots[Number(d.slot)],version});
-          closeModal(); toast('Interview moved. Check your new invitation.'); refresh();
+          closeModal(); toast(initial ? 'Interview booked. Check your calendar invitation.' : 'Interview moved. Check your new invitation.');
+          if (query.has('book')) location.hash = '#/interviews';
+          else refresh();
         });
       }));
+      if (cand && query.has('book')) $$('[data-self-time]',root).find(b => b.dataset.selfTime === query.get('book'))?.click();
       $$('[data-req-resched]', root).forEach((b) => b.addEventListener('click', () => openRequestRescheduleModal(b.dataset.reqResched)));
       $$('[data-manage]', root).forEach((b) => b.addEventListener('click', () => openManageModal(list.find((i) => i.id === b.dataset.manage))));
       $$('[data-assign]', root).forEach((b) => b.addEventListener('click', () => openRescheduleModal(b.dataset.assign)));
@@ -706,20 +714,26 @@ function openDeclineModal(i) {
 function openManageModal(i) {
   if (!i) return;
   const box = openModal('Manage Interview', `
-    <div class="list-item" style="margin-bottom:12px"><div><b>${esc(i.candidateName)}</b><span class="sub">${esc(i.jobTitle)} · ${esc(i.mode)} · ${esc(i.date)} · ${esc(i.time)} ${esc(i.tz)} · ${esc(i.interviewer)}</span></div>${statusBadge(i.status)}</div>
+    <div class="list-item" style="margin-bottom:12px"><div><b>${esc(i.candidateName)}</b><span class="sub">${esc(i.jobTitle)} · ${esc(i.mode)} · ${i.bookingFrom ? `Week of ${esc(i.bookingFrom)}` : `${esc(i.date)} · ${esc(i.time)} ${esc(i.tz)} · ${esc(i.interviewer)}`}</span></div>${statusBadge(i.status)}</div>
     <div class="manage-list">
       <button type="button" class="btn" data-m="resched"><b>${i.needsInterviewer ? 'Assign Interviewer' : 'Reschedule'}</b><span class="sub">${i.needsInterviewer ? 'Choose who takes this interview, and change the time if you need to.' : 'Pick a new slot; the candidate and interviewer get updated invites.'}</span></button>
       ${i.statusCode !== 'in_progress' ? '<button type="button" class="btn" data-m="resend"><b>Resend Invite</b><span class="sub">Send the join link again on the enabled channels.</span></button>' : ''}
       <button type="button" class="btn btn-danger" data-m="cancel"><b>Cancel Interview</b><span class="sub">Notifies everyone and closes the room.</span></button>
     </div>`);
-  $('[data-m="resched"]', box).addEventListener('click', () => { closeModal(); openRescheduleModal(i.id); });
+  if (i.bookingFrom) {
+    $('[data-m="resched"]', box).remove();
+    $('[data-m="cancel"] b', box).textContent = 'Cancel invitation';
+    $('[data-m="cancel"] .sub', box).textContent = 'Stop the candidate from choosing a time.';
+    $('[data-m="resend"] .sub', box).textContent = 'Send the scheduling link again.';
+  }
+  $('[data-m="resched"]', box)?.addEventListener('click', () => { closeModal(); openRescheduleModal(i.id); });
   $('[data-m="resend"]', box)?.addEventListener('click', (e) => busy(e.currentTarget, async () => {
     const r = await post(`/interviews/${i.id}/resend-invite`, {});
     closeModal();
     toast(`Invite re-sent${r.channels?.length ? ` via ${r.channels.join(', ')}` : ''}`);
   }));
   $('[data-m="cancel"]', box).addEventListener('click', async () => {
-    const ok = await confirmModal('Cancel interview?', 'The candidate and interviewer are notified and the room is closed.', { confirmLabel: 'Cancel Interview', danger: true, withReason: true });
+    const ok = await confirmModal('Cancel interview?', i.bookingFrom ? 'The candidate will no longer be able to book a time.' : 'The candidate and interviewer are notified and the room is closed.', { confirmLabel: 'Cancel Interview', danger: true, withReason: true });
     if (!ok) return;
     try { await post(`/interviews/${i.id}/cancel`, { reason: ok.reason || undefined }); toast('Interview cancelled'); refresh(); } catch (err) { fail(err); }
   });
@@ -732,38 +746,49 @@ async function interviewerOptions(selectedId, { empty = 'Auto-assign', declinedI
 }
 
 export async function openScheduleModal({ candidateId = '', jobId = '' } = {}) {
-  let cands, jobsList, ivOpts;
+  let cands, jobsList, ivOpts, prefs;
   try {
     cands = await api('/candidates');
     jobsList = await api('/jobs');
-    ivOpts = await interviewerOptions();
+    prefs = await api('/interviews/scheduling');
+    ivOpts = await interviewerOptions(null, {empty:prefs.enabled ? 'Auto-assign available interviewer' : 'Select interviewer'});
   } catch (err) { return fail(err); }
   if (!cands.length) return toast('Add a candidate first.', 'error');
-  const box = openModal('Schedule Interview (VideoSDK)', `
+  const box = openModal('Schedule Interview', `
     <form id="schedForm">
       <div class="field-row">
         <div class="field"><label>Candidate</label><select name="candidateId" class="input">${cands.map((c) => `<option value="${esc(c.id)}" data-job="${esc(c.jobId || '')}" ${c.id === candidateId ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></div>
         <div class="field"><label>Job</label><select name="jobId" class="input">${jobsList.map((j) => `<option value="${esc(j.id)}">${esc(j.title)}</option>`).join('')}</select></div>
       </div>
       <div class="field-row">
-        <div class="field"><label>Round & Interview Format</label><select name="roundId" class="input" id="roundSel"></select></div>
-        <div class="field" id="ivField"><label>Interviewer</label><select name="interviewerUserId" class="input">${ivOpts}</select></div>
+        <div class="field"><label for="roundSel">Round & Interview Format</label><select name="roundId" class="input" id="roundSel"></select></div>
+        <div class="field" id="ivField"><label for="scheduleHost">Interviewer</label><select id="scheduleHost" name="interviewerUserId" class="input">${ivOpts}</select></div>
       </div>
       <div class="field-row">
-        <div class="field"><label>Date</label><input name="date" type="date" class="input" value="${todayOffset(1)}" required></div>
-        <div class="field"><label>Time (${esc(tzLabel())})</label><input name="time" type="time" class="input" value="11:30" required></div>
+        <div class="field"><label id="dateLabel" for="scheduleDate">Date</label><input id="scheduleDate" name="date" type="date" class="input" value="${todayOffset(1)}" required></div>
+        <div class="field" id="timeField"><label>Time (${esc(prefs.timezone)})</label><input name="time" type="time" class="input" value="11:30" required></div>
       </div>
       <div class="field" id="deadlineBox"><label for="deadlineInput">Complete by (${esc(tzLabel())})</label><input type="datetime-local" name="deadline" id="deadlineInput" class="input"><small>Leave blank for 48 hours after the scheduled end.</small></div>
-      <div id="slotBox" style="margin-bottom:12px"><label class="check-row"><input type="checkbox" name="allowSlotChange">Let the candidate change the time once during the week starting on this date</label><button id="slotSearch" type="button" class="btn btn-sm">Find available times</button><p id="slotInfo" class="sub" role="status"></p><div id="slotList" class="btn-row"></div></div>
+      <div id="slotBox" style="margin-bottom:12px">
+        <div class="field"><label for="scheduleChoice">Booking method</label>
+          <select class="input" id="scheduleChoice" name="bookingMode"><option value="book">Book a time</option><option value="invite">Let candidate choose</option></select>
+          ${prefs.enabled ? '' : '<small>Select an interviewer above. Admins can enable automatic assignment in Trust Center.</small>'}</div>
+        <div id="bookingTools">
+          <div class="btn-row"><button id="earliest" type="button" class="btn btn-sm">Use earliest opening</button><button id="slotSearch" type="button" class="btn btn-sm">Find available times</button></div>
+          <div id="slotList"></div>
+          <p id="slotInfo" class="sub" role="status"></p>
+          <label class="check-row"><input type="checkbox" name="allowSlotChange">Allow one time change within seven days of the original date</label>
+        </div>
+      </div>
       <p class="sub" id="roundHint" style="margin-bottom:12px"></p>
       <button type="submit" class="btn btn-primary" style="width:100%">Schedule & Send Invite</button>
-    </form>`);
+    </form>`, {wide:true});
   const form = $('#schedForm', box);
   const candSel = form.candidateId;
   const jobSel = form.jobId;
   const fillRounds = () => {
     const j = jobsList.find((x) => x.id === jobSel.value);
-    $('#roundSel', box).innerHTML = (j?.rounds || []).map((r) => `<option value="${esc(r.id)}" data-mode="${esc(r.mode)}" data-dur="${r.duration}">${esc(r.order)}. ${esc(r.title)} (${esc(r.modeLabel)})</option>`).join('');
+    $('#roundSel', box).innerHTML = (j?.rounds || []).map((r) => `<option value="${esc(r.id)}" data-mode="${esc(r.mode)}" data-dur="${r.duration}">${esc(r.order)}. ${esc(r.title)} · ${esc(r.modeLabel)}</option>`).join('');
     onRound();
   };
   const onRound = () => {
@@ -773,31 +798,65 @@ export async function openScheduleModal({ candidateId = '', jobId = '' } = {}) {
     $('#deadlineInput', box).disabled = human;
     $('#slotBox', box).hidden = !human;
     $('#ivField', box).style.display = human ? '' : 'none';
-    $('#roundHint', box).textContent = opt ? (human ? `${opt.dataset.dur}-minute live video call with an interviewer.` : `${opt.dataset.dur}-minute AI interview. The candidate can start any time from the scheduled slot until the completion deadline.`) : 'This job has no rounds.';
+    form.interviewerUserId.disabled = !human;
+    form.interviewerUserId.required = human && !prefs.enabled;
+    const invite = human && form.bookingMode.value === 'invite';
+    $('#timeField', box).hidden = invite;
+    form.time.disabled = invite;
+    $('#dateLabel', box).textContent = invite ? 'Week starting' : 'Date';
+    $('#bookingTools', box).hidden = invite;
+    const submit = $('[type=submit]', box);
+    submit.disabled = !opt;
+    submit.textContent = invite ? 'Send scheduling link' : 'Schedule & Send Invite';
+    $('#roundHint', box).textContent = !opt ? 'This job has no rounds.' : invite
+      ? `The candidate can pick a ${opt.dataset.dur}-minute opening within seven days of this date (${prefs.timezone}). Calendar invites follow confirmation.`
+      : human ? `${opt.dataset.dur}-minute video call. Search checks seven days of weekly hours, existing bookings and connected calendars.`
+      : `${opt.dataset.dur}-minute AI interview. The candidate can start any time from the scheduled slot until the completion deadline.`;
   };
-  let search = 0;
-  const clearSlots = () => { search++; $('#slotInfo', box).textContent = ''; $('#slotList', box).replaceChildren(); };
-  form.addEventListener('change', clearSlots);
-  $('#slotSearch', box).onclick = () => busy($('#slotSearch', box), async () => {
+  let search = 0, matched = false;
+  const clearSlots = () => {
+    search++; matched = false;
+    $('#slotInfo', box).textContent = '';
+    $('#slotList', box).replaceChildren();
+  };
+  form.bookingMode.onchange = onRound;
+  form.addEventListener('change', e => {
+    if (e.target !== form.allowSlotChange && !e.target.closest('#slotList')) clearSlots();
+  });
+  const find = button => busy(button, async () => {
+    if (!form.interviewerUserId.reportValidity() || !form.elements.date.reportValidity()) return;
     clearSlots();
     const request = search;
-    const query = new URLSearchParams({ candidateId: candSel.value, date: form.elements.date.value,
-      duration: $('#roundSel', box).selectedOptions[0].dataset.dur });
-    if (form.interviewerUserId.value) query.set('interviewerUserId', form.interviewerUserId.value);
+    const query = new URLSearchParams({candidateId:candSel.value,date:form.elements.date.value,
+      roundId:form.roundId.value,duration:form.roundId.selectedOptions[0].dataset.dur});
+    if (form.interviewerUserId.value) query.set('interviewerUserId',form.interviewerUserId.value);
     const r = await api('/interviews/slots?' + query);
     if (search !== request) return;
-    $('#slotInfo', box).textContent = r.interviewer + ' · ' + (r.slots.length ?
-      r.calendarChecked ? 'Calendar and availability checked' : 'Weekly availability and existing bookings only' : 'No openings in the next eight days. Check weekly availability.');
-    for (const slot of r.slots) {
-      const btn = document.createElement('button');
-      btn.type = 'button'; btn.className = 'btn btn-sm'; btn.textContent = slot.date + ' · ' + slot.time;
-      btn.onclick = () => {
-        form.elements.date.value = slot.date; form.time.value = slot.time;
-        form.interviewerUserId.value = r.interviewerUserId; clearSlots();
-      };
-      $('#slotList', box).append(btn);
+    const info = $('#slotInfo', box);
+    const skipped = r.unavailable ? ` Skipped ${r.unavailable} unavailable calendars.` : '';
+    if (!r.slots.length) {
+      info.textContent = 'No openings this week. Try another date or interviewer.' + skipped;
+      return;
     }
+    const pick = slot => {
+      form.elements.date.value = slot.date;
+      form.time.value = slot.time;
+      form.interviewerUserId.value = slot.interviewerUserId;
+      matched = true;
+      info.textContent = slot.interviewer + (slot.calendarChecked ? ' · Google Calendar checked.' : ' · Weekly hours and existing bookings checked.') + skipped;
+    };
+    if (button.id === 'earliest') return pick(r.slots[0]);
+    const select = document.createElement('select');
+    select.className = 'input';
+    select.setAttribute('aria-label', 'Available times');
+    select.add(new Option(`Choose from ${r.slots.length} openings · ${r.timezone}`, ''));
+    r.slots.forEach((s,n) => select.add(new Option(`${s.date} · ${s.time} · ${s.interviewer}`,n)));
+    select.options[0].disabled = true;
+    select.onchange = () => pick(r.slots[Number(select.value)]);
+    $('#slotList', box).append(select);
+    info.textContent = skipped;
   });
+  for (const button of $$('#slotSearch, #earliest', box)) button.onclick = () => find(button);
   candSel.addEventListener('change', () => {
     const j = candSel.selectedOptions[0]?.dataset.job;
     if (j) { jobSel.value = j; fillRounds(); }
@@ -809,7 +868,11 @@ export async function openScheduleModal({ candidateId = '', jobId = '' } = {}) {
   bindForm(form, async (d) => {
     const human = $('#roundSel', box).selectedOptions[0]?.dataset.mode === 'human_video';
     const body = { candidateId: d.candidateId, jobId: d.jobId, roundId: d.roundId, date: d.date, time: d.time };
-    if (human) body.allowSlotChange = Boolean(d.allowSlotChange);
+    if (human && d.bookingMode === 'invite') body.candidateChooses = true;
+    else if (human) {
+      body.allowSlotChange = Boolean(d.allowSlotChange);
+      body.matchedSlot = matched;
+    }
     if (!human && d.deadline) body.deadline = d.deadline;
     if (human && d.interviewerUserId) body.interviewerUserId = d.interviewerUserId;
     const r = await post('/interviews', body);
@@ -820,7 +883,12 @@ export async function openScheduleModal({ candidateId = '', jobId = '' } = {}) {
 
 function showScheduled(r) {
   const iv = r.interview;
-  const box = openModal('Interview Scheduled', `
+  const box = openModal(iv.bookingFrom ? 'Scheduling invitation created' : 'Interview Scheduled', iv.bookingFrom ? `
+    <p><b>${esc(iv.candidateName)}</b> can choose a ${esc(iv.bookingMinutes)}-minute opening during the week starting ${esc(iv.bookingFrom)} (${esc(iv.timezone)}).</p>
+    <p class="sub">${r.channels?.includes('email') ? 'Scheduling email queued.' : 'Email is off. Share the private link with this candidate.'} No time is reserved until confirmation.</p>
+    <div class="field"><label for="joinUrl">Private candidate scheduling link</label>
+      <div class="btn-row"><input class="input" id="joinUrl" value="${esc(r.joinUrl)}" readonly style="flex:1"><button type="button" class="btn btn-sm" id="copyJoin">Copy</button></div></div>
+    <button type="button" class="btn btn-primary" data-close>Done</button>` : `
     <p style="margin-bottom:10px"><b>${esc(iv.candidateName)}</b> · ${esc(iv.mode)} · ${esc(iv.date)} ${esc(iv.time)} ${esc(iv.tz)} · ${esc(iv.interviewer)}</p>
     ${(r.warnings || []).map((w) => `<p class="sub" style="color:var(--amber);background:var(--amber-soft);padding:6px 8px;border-radius:8px;margin-bottom:8px">⚠ ${esc(w)}</p>`).join('')}
     <div class="field"><label>Candidate join link (also sent by email${session.features.sms ? ' and SMS' : ''})</label>

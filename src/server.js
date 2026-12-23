@@ -10,7 +10,7 @@ import { webhook as razorpayWebhook } from './services/billing.js';
 import { callback as ivrCallback } from './services/ivr.js';
 import { webhook as smsWebhook } from './services/sms.js';
 import { config } from './config.js';
-import { pool } from './db.js';
+import { pool, closePools } from './db.js';
 import { HttpError } from './lib/util.js';
 import { authRouter, sessionMiddleware, exchangeInviteToken } from './auth.js';
 import { api } from './routes.js';
@@ -75,7 +75,7 @@ export function createApp() {
   app.get('/join/:token', async (req, res) => {
     try {
       const hit = await exchangeInviteToken(res, req.params.token);
-      res.redirect(`/#/room/${hit.interview_id}`);
+      res.redirect(hit.booking_from ? `/#/interviews?book=${hit.interview_id}` : `/#/room/${hit.interview_id}`);
     } catch {
       res.redirect('/#/invite-invalid');
     }
@@ -142,7 +142,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const stop = () => {
     stopWorker();
     server.closeAllConnections?.(); // SSE streams would otherwise hold close() open
-    server.close(() => stopRealtime().then(() => pool.end()).then(() => process.exit(0)));
+    server.close(() => stopRealtime().then(closePools).then(() => process.exit(0)));
     setTimeout(() => process.exit(0), 5000).unref();
   };
   process.on('SIGTERM', stop);

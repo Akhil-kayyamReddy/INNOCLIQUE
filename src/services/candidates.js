@@ -80,7 +80,8 @@ export async function getCandidate(db, ctx, id) {
       rationale: a.ai_match_rationale, source: a.source, acquisitionSource: isSelf ? undefined : a.acquisition_source })),
     interviews: interviews.map((i) => ({
       id: i.id, mode: MODE_LABEL[i.interview_mode], status: cap(i.status).replace('_', ' '), jobId: i.job_id, jobTitle: i.job_title,
-      ...localParts(i.scheduled_start_at, i.timezone), tz: tzShort(i.timezone), interviewer: i.interviewer || `${MODE_LABEL[i.interview_mode]} Agent`, hasScorecard: i.has_scorecard
+      ...localParts(i.scheduled_start_at, i.timezone), tz: tzShort(i.timezone),
+      interviewer: i.interviewer || (i.interview_mode==='human_video' ? 'To be confirmed' : `${MODE_LABEL[i.interview_mode]} Agent`), hasScorecard: i.has_scorecard
     })),
     scorecards: scorecards.map((s) => ({ id: s.id, interviewId: s.interview_id, score: s.overall_score, verdict: cap(s.recommendation), jobTitle: s.job_title, antiSpoof: s.anti_spoof, at: s.submitted_at })),
     documents: isSelf ? [] : await listCandidateDocuments(db, id),

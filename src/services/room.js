@@ -30,6 +30,7 @@ function roomRole(ctx, iv) {
 async function access(db, ctx, id) {
   const iv = await loadInterview(db, id);
   if (!canAccessInterview(ctx, iv)) throw forbidden('You are not part of this interview.');
+  if (iv.booking_from) throw conflict('Choose an interview time under My Interviews before opening the room.');
   const role = roomRole(ctx, iv);
   if (!role) throw forbidden('You are not part of this interview.');
   return { iv, role };

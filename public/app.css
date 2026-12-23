@@ -18,6 +18,10 @@ code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--ra
 .check-row input{flex:none;margin-top:3px}
 .modal.wide{width:min(760px,100%)}
 .field-row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+#schedForm .field-row>*,#schedForm .input{min-width:0}
+#schedForm .input{width:100%;text-overflow:ellipsis}
+#slotList:not(:empty),#slotInfo:not(:empty){margin:10px 0}
+#chooseTime .field{margin:16px 0}
 @media(max-width:620px){.field-row{grid-template-columns:1fr}}
 
 /* sidebar extras */

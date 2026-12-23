@@ -7,7 +7,7 @@
 //  - sweeps: overdue interviewer feedback, stale job locks, daily DPDP retention.
 import os from 'node:os';
 import { pathToFileURL } from 'node:url';
-import { withSystem, withTx, pool } from './db.js';
+import { withSystem, withTx, closePools } from './db.js';
 import { config } from './config.js';
 import { MODE_LABEL } from './lib/util.js';
 import { pollFeedback } from './services/emailFeedback.js';
@@ -199,7 +199,7 @@ async function runJob(job) {
 async function onDeadLetter(db, job, err) {
   if (job.job_type !== 'send_notification' || !job.tenant_id) return;
   const d = await db.one(`SELECT * FROM notification_deliveries WHERE id = $1`, [job.payload_json.deliveryId]);
-  if (!d || !['candidate_invite', 'reminder_1h'].includes(d.trigger_event) || d.entity_type !== 'interview') return;
+  if (!d || !['candidate_invite', 'booking_invitation', 'reminder_1h'].includes(d.trigger_event) || d.entity_type !== 'interview') return;
   const iv = await db.one(`SELECT i.id, i.job_id, i.candidate_id, c.full_name, j.title FROM interviews i JOIN candidates c ON c.id = i.candidate_id JOIN jobs j ON j.id = i.job_id WHERE i.id = $1`, [d.entity_id]);
   if (!iv) return;
   await createTask(db, job.tenant_id, {
@@ -311,7 +311,7 @@ export { sweepOverdueFeedback, publishOutbox, handlers };
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   startWorker();
-  const stop = async () => { stopWorker(); await pool.end(); process.exit(0); };
+  const stop = async () => { stopWorker(); await closePools(); process.exit(0); };
   process.on('SIGTERM', stop);
   process.on('SIGINT', stop);
 }

@@ -83,7 +83,7 @@ export async function getJob(db, ctx, id) {
        (SELECT row_to_json(x) FROM (
           SELECT i.id, i.interview_mode, i.scheduled_start_at, i.timezone, i.status, u.full_name AS interviewer
           FROM interviews i LEFT JOIN users u ON u.id = i.interviewer_user_id
-          WHERE i.application_id = a.id ORDER BY (i.status IN ('scheduled','in_progress','reschedule_requested')) DESC, i.scheduled_start_at DESC LIMIT 1) x) AS interview,
+          WHERE i.application_id = a.id ORDER BY (i.status IN ('invited','scheduled','in_progress','reschedule_requested')) DESC, i.created_at DESC LIMIT 1) x) AS interview,
        e.weighted_total_score, e.rank_position, e.anti_spoof_status, e.final_verdict, e.rounds_completed
      FROM applications a JOIN candidates c ON c.id = a.candidate_id
      LEFT JOIN job_scoreboard_entries e ON e.application_id = a.id
@@ -96,7 +96,7 @@ export async function getJob(db, ctx, id) {
     interview: a.interview ? {
       id: a.interview.id, mode: MODE_LABEL[a.interview.interview_mode], status: cap(a.interview.status).replace('_', ' '),
       ...localParts(a.interview.scheduled_start_at, a.interview.timezone), tz: tzShort(a.interview.timezone),
-      interviewer: a.interview.interviewer || `${MODE_LABEL[a.interview.interview_mode]} Agent`
+      interviewer: a.interview.interviewer || (a.interview.interview_mode==='human_video' ? 'To be confirmed' : `${MODE_LABEL[a.interview.interview_mode]} Agent`)
     } : null,
     scoreboard: { total: a.weighted_total_score, rank: a.rank_position, antiSpoof: a.anti_spoof_status, verdict: a.final_verdict, rounds: a.rounds_completed }
   }));

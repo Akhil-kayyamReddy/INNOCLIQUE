@@ -44,7 +44,8 @@ export async function queueDelivery(db, tenantId, { trigger, channel, to, subjec
  * tenant's notification_rules (email / sms / whatsapp / in-app toggles).
  */
 export async function notifyEvent(db, tenantId, trigger, { calendar = null, candidate = null, users = [], vars = {}, entityType = null, entityId = null, severity = 'info', dedupeKey = null, runAfter = null, startAt = null }) {
-  const rule = (await db.one('SELECT * FROM notification_rules WHERE tenant_id = $1 AND trigger_event = $2', [tenantId, trigger])) ||
+  const ruleEvent = trigger === 'booking_invitation' ? 'candidate_invite' : trigger;
+  const rule = (await db.one('SELECT * FROM notification_rules WHERE tenant_id = $1 AND trigger_event = $2', [tenantId, ruleEvent])) ||
     { email_enabled: true, sms_enabled: false, whatsapp_enabled: false, in_app_enabled: true };
   const created = [];
   const key = (suffix) => (dedupeKey ? `${dedupeKey}:${suffix}` : null);
@@ -126,6 +127,11 @@ export async function dispatchQueuedDelivery(db, deliveryId) {
   const d = await db.one('SELECT * FROM notification_deliveries WHERE id = $1 FOR UPDATE', [deliveryId]);
   // Voice calls have a separate, single-attempt dispatcher and signed callbacks.
   if (!d || d.status !== 'queued' || d.channel === 'ivr') return;
+  if (d.trigger_event==='booking_invitation' && !await db.val(
+    "SELECT 1 FROM interviews WHERE id=$1 AND status='invited' AND booking_from IS NOT NULL",[d.entity_id])) {
+    await db.query("UPDATE notification_deliveries SET status='skipped',error_detail='Invitation closed' WHERE id=$1",[d.id]);
+    return;
+  }
   if (d.channel==='sms' && !await canDispatch(db,d)) {
     await db.query("UPDATE notification_deliveries SET status='skipped',error_detail='Opted out or reminder no longer active' WHERE id=$1",[d.id]);
     return;

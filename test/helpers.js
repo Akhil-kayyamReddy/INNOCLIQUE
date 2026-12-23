@@ -14,6 +14,7 @@ Object.assign(process.env, {
   DEV_SHOW_OTP: 'true',
   // Tests are deterministic: no external providers, Claude falls back to the rules engine.
   ANTHROPIC_API_KEY: '',
+  GOOGLE_CLIENT_ID:'', GOOGLE_CLIENT_SECRET:'',
   AI_CALLBACK_TARGETS: '{}',
   VIDEOSDK_API_KEY: '',
   VIDEOSDK_SECRET: '',
@@ -61,7 +62,7 @@ export async function stopTestServer() {
     await new Promise((r) => server.close(r));
   }
   await mods?.realtime.stopRealtime({ silent: true });
-  await mods?.db.pool.end();
+  await mods?.db.closePools();
   const { rm } = await import('node:fs/promises');
   await rm(new URL('../storage-test', import.meta.url), { recursive: true, force: true });
 }

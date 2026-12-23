@@ -29,9 +29,10 @@ export async function applyFeedback(db, event) {
     await db.query("UPDATE notification_deliveries SET status='bounced',error_detail=$2 WHERE id=$1",[row.id,detail]);
     const instruction = complaint ? 'Do not resend. Review communication preferences.' : 'Verify the address before resending.';
     await createAlert(db,row.tenant_id,{severity:'warning',title:detail,detail:instruction,entityType:row.entity_type,entityId:row.entity_id});
-    if (row.entity_type !== 'interview' || !['candidate_invite','reminder_1h'].includes(row.trigger_event)) continue;
+    if (row.entity_type !== 'interview' || !['candidate_invite','booking_invitation','reminder_1h'].includes(row.trigger_event)) continue;
     const iv = await db.one(`SELECT id,job_id,candidate_id FROM interviews WHERE id=$1 AND tenant_id=$2
-      AND status NOT IN ('completed','cancelled') FOR UPDATE`, [row.entity_id,row.tenant_id]);
+      AND status NOT IN ('completed','cancelled') AND ($3 <> 'booking_invitation' OR booking_from IS NOT NULL)
+      FOR UPDATE`, [row.entity_id,row.tenant_id,row.trigger_event]);
     if (iv) await createTask(db,row.tenant_id,{category:'failed_invitation',title:complaint?'Review email complaint':'Check failed invitation',
       detail:instruction,jobId:iv.job_id,candidateId:iv.candidate_id,interviewId:iv.id,dueAt:new Date(Date.now()+14400000)});
   }
