@@ -5,6 +5,7 @@ import {
 } from './js/core.js';
 import { showExpertSignup } from './js/expert-signup.js';
 import * as hiring from './js/views/hiring.js';
+import { hiringAnalytics } from './js/views/hiringAnalytics.js';
 import * as admin from './js/views/admin.js';
 import { aiWorkspace } from './js/views/aiWorkspace.js';
 import { questionBank } from './js/views/bank.js';
@@ -21,6 +22,7 @@ const STAFF = [...H, ...I];
 /** route head -> [view, roles allowed] */
 const ROUTES = {
   overview: [hiring.overview, [...H, 'platform_admin']],
+  analytics: [hiringAnalytics, ['org_admin','recruiter']],
   jobs: [hiring.jobs, H],
   candidates: [hiring.candidates, H],
   'ai-interviews': [args => hiring.interviews({ ...args, aiOnly: true }), ['ai_operator']],

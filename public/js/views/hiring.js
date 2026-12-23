@@ -6,6 +6,7 @@ import {
   INTERVIEWER_ROLES, uploadFile, fmtSize, DOC_ACCEPT
 } from '../core.js';
 import { compareCandidates, bulkResumes } from './applicants.js';
+import { sourceField, sourceEditor } from './hiringAnalytics.js';
 import { openBankPicker } from './bank.js';
 import { kitPanel, mountKitPanel } from './kitReview.js';
 import { labelChip, labelChips, openManageLabels, openJobLabels } from './labels.js';
@@ -66,7 +67,7 @@ export async function overview() {
         </div>
         <div>
           <div class="card">
-            <div class="card-head"><div><h2>Candidate Pipeline</h2></div></div>
+            <div class="card-head"><h2>Candidate Pipeline</h2>${['org_admin','recruiter'].includes(session.me.role)?'<a href="#/analytics">Hiring Analytics →</a>':''}</div>
             ${o.pipeline.map((p) => `<div class="bar-row"><span>${esc(p.stage)}</span><div class="bar-track"><div class="bar-fill" style="width:${Math.round((p.count / maxStage) * 100)}%"></div></div><b>${p.count}</b></div>`).join('') || '<p class="sub">No candidates yet.</p>'}
           </div>
           <div class="card">
@@ -424,13 +425,14 @@ async function candidateDetail(id) {
       ${profileDuplicates(c)}
       <div class="grid-2">
         <div class="card">
-          <div class="card-head"><div><h2>Profile & Resume Summary</h2><p>${esc(c.location || '')}${c.experienceYears ? ` · ${c.experienceYears} yrs` : ''} · Source: ${esc((c.source || 'manual').replace('_', ' '))}</p></div><div class="btn-row">${c.stage ? `<span class="badge b-blue">${esc(c.stage)}</span>` : ''}${c.otpVerified ? '<span class="badge b-green">OTP Verified</span>' : ''}</div></div>
+          <div class="card-head"><div><h2>Profile & Resume Summary</h2><p>${esc(c.location || '')}${c.experienceYears ? ` · ${c.experienceYears} yrs` : ''} · Original entry via ${esc((c.source || 'manual').replace('_', ' '))}</p></div><div class="btn-row">${c.stage ? `<span class="badge b-blue">${esc(c.stage)}</span>` : ''}${c.otpVerified ? '<span class="badge b-green">OTP Verified</span>' : ''}</div></div>
           <p style="font-size:.88rem;color:var(--copy);white-space:pre-wrap">${esc(c.resume || 'No resume summary yet.')}</p>
         </div>
         <div class="card">
           <div class="card-head"><div><h2>Applications (${c.applications.length})</h2></div></div>
           ${c.applications.map((a) => `<div class="list-item">
-            <div><a href="#/jobs/${esc(a.jobId)}"><b>${esc(a.jobTitle)}</b></a><span class="sub">${esc(a.rationale || '')}</span></div>
+            <div><a href="#/jobs/${esc(a.jobId)}"><b>${esc(a.jobTitle)}</b></a><span class="sub">${esc(a.rationale || '')}</span>
+              ${['org_admin','recruiter'].includes(session.me.role)?sourceEditor(a):''}</div>
             <div class="btn-row"><span class="badge b-blue">${a.match ?? '—'}%</span>
               <select class="input input-sm" data-stage-app="${esc(a.id)}">${STAGES.map((s) => `<option value="${s}" ${cap(s) === a.stage ? 'selected' : ''}>${cap(s)}</option>`).join('')}</select></div>
           </div>`).join('')}
@@ -483,6 +485,14 @@ async function candidateDetail(id) {
       $$('[data-stage-app]', root).forEach((sel) => sel.addEventListener('change', async () => {
         try { await post(`/applications/${sel.dataset.stageApp}/stage`, { stage: sel.value }); toast('Stage updated'); refresh(); } catch (err) { fail(err); refresh(); }
       }));
+      $$('[data-source-app]',root).forEach(sel=>sel.onchange=async()=>{
+        sel.disabled=true;
+        try {
+          await patch(`/applications/${sel.dataset.sourceApp}/source`,{acquisitionSource:sel.value || null});
+          toast('Recruiting source updated');
+        } catch (err) { fail(err); }
+        finally { refresh(); }
+      });
       $('#docFile', root).addEventListener('change', async (e) => {
         const file = e.target.files[0];
         if (!file) return;
@@ -517,6 +527,7 @@ export async function openAddCandidateModal(presetJobId = '') {
         <div class="field"><label>Location (optional)</label><input name="location" class="input"></div>
       </div>
       <div class="field"><label>Job Role</label><select name="jobId" class="input">${jobsList.map((j) => `<option value="${esc(j.id)}" ${j.id === presetJobId ? 'selected' : ''}>${esc(j.title)}</option>`).join('')}</select></div>
+      ${sourceField()}
       <div class="field"><label>Resume Summary</label><textarea name="resume" class="input" rows="3" placeholder="e.g. 5 yrs React & AWS · Bengaluru"></textarea></div>
       <div class="field"><label for="candResume">Resume File (optional · PDF, Word or text, up to 5 MB)</label><input type="file" id="candResume" name="resumeFile" accept="${DOC_ACCEPT}" class="input"></div>
       <button type="submit" class="btn btn-primary" style="width:100%">Add Candidate</button>
@@ -525,6 +536,7 @@ export async function openAddCandidateModal(presetJobId = '') {
     const body = { name: d.name, email: d.email, jobId: d.jobId, resume: d.resume || '' };
     if (d.phone) body.phone = d.phone;
     if (d.location) body.location = d.location;
+    if (d.acquisitionSource) body.acquisitionSource = d.acquisitionSource;
     const r = await post('/candidates', body);
     const added = r.reused ? `${r.name} already existed — linked to ${r.jobTitle}` : `${r.name} added`;
     const file = d.resumeFile;
@@ -557,6 +569,7 @@ export async function openImportModal(presetJobId = '') {
         <input type="file" id="csvFile" accept=".csv,text/csv" class="input" style="margin-bottom:6px">
         <textarea name="csv" id="csvText" class="input" rows="6" placeholder="name,email,phone,resume&#10;Asha Iyer,asha@example.in,+919800000001,6 yrs Python" required></textarea>
       </div>
+      ${sourceField(true)}
       <div id="importResult"></div>
       <button type="submit" class="btn btn-primary" style="width:100%">Import</button>
     </form>`, { wide: true });
@@ -568,7 +581,7 @@ export async function openImportModal(presetJobId = '') {
     $('#csvText', box).value = await f.text();
   });
   bindForm($('#importForm', box), async (d) => {
-    const r = await post('/candidates/import', { jobId: d.jobId, csv: d.csv, fileName });
+    const r = await post('/candidates/import', { jobId: d.jobId, csv: d.csv, fileName, acquisitionSource:d.acquisitionSource || undefined });
     const c = r;
     $('#importResult', box).innerHTML = `
       <div class="card" style="margin-bottom:12px">

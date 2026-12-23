@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { withSystem, withTx } from './db.js';
 import { config } from './config.js';
 import { HttpError, parse, sha256, notFound } from './lib/util.js';
-import { addCandidate } from './services/candidates.js';
+import { addCandidate, acquisitionSource } from './services/candidates.js';
 import { scheduleInterview, loadInterview, interviewDto } from './services/interviews.js';
 import { getReport } from './services/reports.js';
 import { findJobByTitle } from './services/jobs.js';
@@ -46,6 +46,7 @@ const scope = (s) => (req, _res, next) => (req.ctx.scopes.includes(s) ? next() :
 
 ats.post('/candidates', scope('candidates:write'), async (req, res) => {
   const d = parse(z.object({
+    acquisition_source: acquisitionSource,
     name: z.string(), email: z.string(), phone: z.string().optional(), job_id: z.string().uuid().optional(), job_title: z.string().optional(),
     resume_text: z.string().max(20000).optional(), location: z.string().optional(), ats_source: z.string().max(60).default('ats'), external_ref: z.string().max(120).optional()
   }), req.body);
@@ -54,7 +55,7 @@ ats.post('/candidates', scope('candidates:write'), async (req, res) => {
     if (!job) throw notFound('Job (send job_id or an exact job_title)');
     const r = await addCandidate(db, req.ctx, {
       name: d.name, email: d.email, phone: d.phone, jobId: job.id, resume: d.resume_text || '', location: d.location,
-      source: 'ats_api', atsSource: d.ats_source, externalRef: d.external_ref
+      source: 'ats_api', atsSource: d.ats_source, externalRef: d.external_ref, acquisitionSource: d.acquisition_source
     }, { quiet: false }).catch((err) => {
       if (err.status === 409) return { duplicate: true, message: err.message };
       throw err;

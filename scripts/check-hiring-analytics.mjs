@@ -1,0 +1,68 @@
+// Exercise the local dashboard without creating or updating any applicants.
+import {createRequire} from 'node:module';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import path from 'node:path';
+const {chromium}=createRequire(import.meta.url)('playwright');
+const base=new URL(process.env.PREVIEW_ORIGIN||'http://127.0.0.1:3010').origin;
+assert.equal(new URL(base).hostname,'127.0.0.1');
+const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH});
+try {
+  const page=await browser.newPage({viewport:{width:1440,height:1000}});
+  page.setDefaultTimeout(8000);
+  const errors=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  page.on('response',r=>{if(r.status()>=400) errors.push([r.status(),r.url()]);});
+  await page.route('**/*',r=>r.request().url().startsWith(base+'/')?r.continue():r.abort());
+  async function capture(name) {
+    await page.evaluate(()=>document.fonts.ready);
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),name+' overflow');
+    if (process.env.SCREEN_DIR) await page.screenshot({path:path.join(process.env.SCREEN_DIR,'Analytics-'+name+'.png'),fullPage:true});
+  }
+  await page.goto(base);
+  const me=await (await page.request.get(base+'/api/auth/me')).json();
+  assert.ok(me.features.devLogin);
+  await page.getByRole('button',{name:/Isha Rao/}).click();
+  await page.click('#sidebar a[href="#/analytics"]');
+  await page.waitForSelector('#haResults tbody tr');
+  await capture('Desktop');
+  await page.selectOption('#haGroup','channels');
+  await page.getByText('Manual entry',{exact:true}).first().waitFor();
+  await page.selectOption('#haGroup','sources');
+  await page.getByText('Source mix',{exact:true}).waitFor();
+  const [file]=await Promise.all([page.waitForEvent('download'),page.click('#haExport')]);
+  const csv=await readFile(await file.path(),'utf8');
+  assert.match(csv,/"sources"/);
+  assert.match(csv,/"channels"/);
+  assert.doesNotMatch(csv,/@|Maya Chen/);
+  const job=await page.selectOption('#haFilters select',{index:1});
+  await page.click('#haFilters button');
+  await page.waitForURL(url=>url.hash.includes('jobId='+job[0]));
+  await page.waitForSelector('#haFilters select option[selected]',{state:'attached'});
+  await page.fill('[name=from]','2035-01-01');
+  await page.fill('[name=to]','2034-01-01');
+  await page.click('#haFilters button');
+  assert.ok(await page.locator('[name=to]').evaluate(el=>!el.validity.valid));
+  await page.fill('[name=to]','2035-01-02');
+  await page.click('#haFilters button');
+  await page.getByText('No applications match these filters').waitFor();
+  assert.ok(await page.locator('#haExport').isDisabled());
+  await page.click('#haReset');
+  await page.waitForSelector('#haResults tbody tr');
+  await page.setViewportSize({width:390,height:844});
+  await capture('Mobile');
+  assert.ok(await page.locator('#haResults .table-wrap').evaluate(el=>el.scrollWidth<=el.clientWidth));
+  await page.setViewportSize({width:1440,height:1000});
+  await page.click('#sidebar a[href="#/candidates"]');
+  await page.click('#openAddCand');
+  await page.selectOption('#addCandForm [name=acquisitionSource]','referral');
+  await page.keyboard.press('Escape');
+  await page.click('#openImport');
+  await page.selectOption('#importForm [name=acquisitionSource]','agency');
+  await page.keyboard.press('Escape');
+  await page.locator('#candRows a').first().click();
+  await page.waitForSelector('[data-source-app]');
+  await capture('Profile');
+  assert.deepEqual(errors,[]);
+  console.log('Desktop, mobile, filters, grouping, CSV export, forms and profile passed.');
+} finally { await browser.close(); }

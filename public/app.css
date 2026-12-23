@@ -298,3 +298,41 @@ tbody tr:hover {background:rgba(150,172,255,.04)}
 .privacy-section p,#eraseRequest p,#reviewRequest{margin:10px 0 14px;line-height:1.6}
 .privacy-request,#privacy .list-item,#privacyQueue .card-head{flex-wrap:wrap;overflow-wrap:anywhere}
 .privacy-action{border:0;margin:0;padding:0;min-width:0}
+
+/* Recruiting sources and interview conversion */
+.ha-filters{display:grid;grid-template-columns:minmax(160px,1fr) repeat(2,minmax(145px,190px)) auto;align-items:end;gap:14px}
+.ha-filters .field{margin:0;min-width:0;color:var(--muted);font-size:.82rem;font-weight:600}
+.ha-filters .input{min-width:0;width:100%;height:42px}
+.ha-filters .btn{height:42px}
+.ha-charts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.hiring-analytics{font-variant-numeric:tabular-nums}
+.hiring-analytics .metric.static strong{color:var(--brand-dark)}
+.ha-step{margin-top:14px}
+.ha-step>div:first-child{display:flex;justify-content:space-between;align-items:center;font-size:.9rem}
+.ha-step small,.ha-source small{color:var(--muted);font-size:.79rem}
+.ha-track{height:9px;border-radius:10px;background:var(--raised);overflow:hidden;margin:5px 0}
+.ha-track span{display:block;height:100%;border-radius:inherit;background:var(--brand)}
+.ha-source{display:grid;align-items:center;grid-template-columns:minmax(90px,1fr) 1.25fr auto 54px;font-size:.89rem;gap:12px;margin:20px 0}
+.ha-source .ha-track span{background:var(--green)}
+.ha-source small,.ha-table :is(th,td):not(:first-child){text-align:right}
+.ha-table tbody th{color:var(--ink);text-transform:none;letter-spacing:normal;font:inherit;font-weight:600;text-align:left;background:none}
+.ha-table strong{color:var(--green)}
+#haGroup{width:auto}
+@media(max-width:1120px){
+  .ha-filters{grid-template-columns:1fr 1fr}
+  .ha-charts{grid-template-columns:minmax(0,1fr);gap:0}
+}
+@media(max-width:620px){
+  .ha-filters{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  .ha-filters .field:first-child,.ha-filters .btn-row{grid-column:1/-1}
+  .ha-filters .input{font-size:.82rem;padding:6px}
+  .ha-source{gap:6px;font-size:.8rem}
+  .hiring-analytics .metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  .hiring-analytics .metric{padding:12px}
+  .ha-table,.ha-table tbody{display:block;min-width:0;width:100%}
+  .ha-table thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+  .ha-table tbody tr{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 5px;padding:12px 0;border-top:1px solid var(--line)}
+  .ha-table tbody th{grid-column:1/-1;color:var(--brand-dark)}
+  .ha-table tbody :is(th,td):nth-child(n){text-align:left;padding:0;border:0;white-space:normal}
+  .ha-table td::before{content:attr(data-label);display:block;color:var(--muted);text-transform:capitalize;font-size:.71rem;margin-bottom:3px}
+}

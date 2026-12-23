@@ -147,6 +147,7 @@ Neither the dev sign-in nor the on-screen OTP exists in production
 | Area | What you can do |
 |---|---|
 | **Overview** | KPIs, upcoming interviews, pipeline and open tasks per role. Platform admins get a cross-tenant view. |
+| [**Hiring Analytics**](docs/hiring-analytics.md) | Recruiters and organization admins can compare recruiting sources and entry methods, filter by job and application date, and export conversion results. |
 | **Jobs** | Create jobs with interview rounds (Human video / AI voice / AI avatar), typing the description or uploading a JD file (PDF, Word or text) that pre-fills the form and stays attached to the job. Preview and generate questions. Change the job's status. Move applicants between stages. See the per-job scoreboard and timeline. |
 | **Candidates** | Add a candidate (resume scored against the job's must-have skills). Upload resumes, portfolios and ID proof (PDF, Word or text, up to 5 MB): the text is extracted, a new resume re-scores every application, downloads are audited, and files are deleted after the retention period. Import a CSV, with duplicate and invalid-row reporting. Message a candidate (email/SMS/WhatsApp). View the full timeline. |
 | **Interviews** | Schedule, reschedule, cancel and resend invites. Overlaps are refused for both the interviewer and the candidate, including under concurrent requests (enforced by a database exclusion constraint). Candidates can ask for a new time. |
