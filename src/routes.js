@@ -18,6 +18,7 @@ import * as interviews from './services/interviews.js';
 import * as room from './services/room.js';
 import * as queue from './services/queue.js';
 import * as reports from './services/reports.js';
+import { hiringAnalytics } from './services/hiringAnalytics.js';
 import * as billing from './services/billing.js';
 import * as settings from './services/settings.js';
 import * as experts from './services/experts.js';
@@ -87,6 +88,7 @@ api.post('/speech/:mode', allow('candidate', 'ai_operator'),
 
 /* ------------------------------------------------------------------ overview */
 api.get('/overview', allow([...ROLES.STAFF, ...ROLES.PLATFORM]), tx((db, ctx) => reports.overview(db, ctx)));
+api.get('/hiring-analytics', allow('org_admin', 'recruiter'), tx((db, ctx, req) => hiringAnalytics(db, ctx, req.query)));
 api.get('/nav-counts', allow([...ROLES.STAFF, ...ROLES.PLATFORM]), tx((db, ctx) => reports.navCounts(db, ctx)));
 
 /* ------------------------------------------------------------------ jobs */
@@ -141,6 +143,7 @@ api.post('/candidates/:id/documents', HIRING, upload, tx((db, ctx, req) => docs.
 api.get('/candidates/:id/documents/:docId', HIRING, tx(async (db, ctx, req, res) => sendFile(res, await docs.downloadCandidateDocument(db, ctx, req.params.id, req.params.docId))));
 api.delete('/candidates/:id/documents/:docId', HIRING, tx((db, ctx, req) => docs.deleteCandidateDocument(db, ctx, req.params.id, req.params.docId)));
 api.post('/applications/:id/stage', HIRING, tx((db, ctx, req) => candidates.setStage(db, ctx, req.params.id, req.body)));
+api.patch('/applications/:id/source', allow('org_admin','recruiter'), tx((db,ctx,req) => candidates.setSource(db,ctx,req.params.id,req.body)));
 
 /* ------------------------------------------------------------------ candidate self-service */
 api.get('/me/privacy', allow('candidate'), tx(privacy.myPrivacy));

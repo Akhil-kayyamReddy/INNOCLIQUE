@@ -53,7 +53,7 @@ export async function getCandidate(db, ctx, id) {
   const c = await db.one('SELECT * FROM candidates WHERE id = $1 AND deleted_at IS NULL', [id]);
   if (!c) throw await mergedNotFound(db, id);
   const applications = await db.many(
-    `SELECT a.id, a.stage, a.ai_match_score, a.ai_match_rationale, a.source, a.created_at, j.id AS job_id, j.title AS job_title
+    `SELECT a.id, a.stage, a.ai_match_score, a.ai_match_rationale, a.source, a.acquisition_source, a.created_at, j.id AS job_id, j.title AS job_title
      FROM applications a JOIN jobs j ON j.id = a.job_id WHERE a.candidate_id = $1 ORDER BY a.updated_at DESC`,
     [id]
   );
@@ -76,7 +76,8 @@ export async function getCandidate(db, ctx, id) {
     id: c.id, name: c.full_name, email: c.email, phone: isSelf ? c.phone_e164 : maskPhone(c.phone_e164), location: c.current_location,
     experienceYears: c.total_experience_yrs, resume: c.resume_summary, otpVerified: c.otp_verified, source: c.ats_source,
     jobId: primary?.job_id, jobTitle: primary?.job_title, stage: cap(primary?.stage), match: primary?.ai_match_score,
-    applications: applications.map((a) => ({ id: a.id, jobId: a.job_id, jobTitle: a.job_title, stage: cap(a.stage), match: a.ai_match_score, rationale: a.ai_match_rationale, source: a.source })),
+    applications: applications.map((a) => ({ id: a.id, jobId: a.job_id, jobTitle: a.job_title, stage: cap(a.stage), match: a.ai_match_score,
+      rationale: a.ai_match_rationale, source: a.source, acquisitionSource: isSelf ? undefined : a.acquisition_source })),
     interviews: interviews.map((i) => ({
       id: i.id, mode: MODE_LABEL[i.interview_mode], status: cap(i.status).replace('_', ' '), jobId: i.job_id, jobTitle: i.job_title,
       ...localParts(i.scheduled_start_at, i.timezone), tz: tzShort(i.timezone), interviewer: i.interviewer || `${MODE_LABEL[i.interview_mode]} Agent`, hasScorecard: i.has_scorecard
@@ -89,6 +90,8 @@ export async function getCandidate(db, ctx, id) {
   };
 }
 
+export const acquisitionSource = z.enum(['referral','job_board','careers_site','outreach','agency','campus','other']).optional();
+
 export const CandidateInput = z.object({
   name: z.string().trim().min(2).max(120),
   email: z.string().trim().toLowerCase().email(),
@@ -98,6 +101,7 @@ export const CandidateInput = z.object({
   location: z.string().trim().max(80).optional(),
   stage: z.enum(STAGES).default('shortlisted'),
   source: z.enum(['manual', 'csv_import', 'ats_api', 'copilot']).default('manual'),
+  acquisitionSource,
   atsSource: z.string().max(60).optional(),
   externalRef: z.string().max(120).optional()
 });
@@ -139,9 +143,9 @@ export async function addCandidate(db, ctx, input, { quiet = false } = {}) {
   }
   const m = await matchCandidate(db, { mustHave: job.must_have_skills, niceToHave: job.nice_to_have_skills, resumeText: d.resume || cand.resume_summary || '', jobTitle: job.title });
   const app = await db.one(
-    `INSERT INTO applications (tenant_id, job_id, candidate_id, stage, ai_match_score, ai_match_rationale, source, current_round_id)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,(SELECT id FROM job_rounds WHERE job_id = $2 ORDER BY round_order LIMIT 1)) RETURNING id`,
-    [ctx.tenantId, job.id, cand.id, d.stage, m.score, m.rationale, d.source]
+    `INSERT INTO applications (tenant_id, job_id, candidate_id, stage, ai_match_score, ai_match_rationale, source, acquisition_source, current_round_id)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,(SELECT id FROM job_rounds WHERE job_id = $2 ORDER BY round_order LIMIT 1)) RETURNING id`,
+    [ctx.tenantId, job.id, cand.id, d.stage, m.score, m.rationale, d.source, d.acquisitionSource ?? null]
   );
   if (!quiet) {
     await audit(db, ctx, {
@@ -156,7 +160,7 @@ export async function addCandidate(db, ctx, input, { quiet = false } = {}) {
 /** Bulk import: one candidate per line as "Name, email[, phone]". Header rows are skipped. */
 export async function importCandidates(db, ctx, input) {
   assertHiring(ctx);
-  const d = parse(z.object({ jobId: z.string().uuid(), csv: z.string().min(3).max(500_000), fileName: z.string().optional() }), input);
+  const d = parse(z.object({ jobId: z.string().uuid(), csv: z.string().min(3).max(500_000), fileName: z.string().optional(), acquisitionSource }), input);
   const job = await db.one('SELECT id, title FROM jobs WHERE id = $1', [d.jobId]);
   if (!job) throw notFound('Job');
   const lines = d.csv.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
@@ -180,7 +184,8 @@ export async function importCandidates(db, ctx, input) {
       // Savepoint so one bad row doesn't abort the whole import transaction.
       await db.query('SAVEPOINT import_row');
       try {
-        const r = await addCandidate(db, ctx, { name, email, phone, jobId: job.id, stage: 'applied', source: 'csv_import', resume: cells.slice(3).join(', ') }, { quiet: true });
+        const r = await addCandidate(db, ctx, { name, email, phone, jobId: job.id, stage: 'applied', source: 'csv_import',
+          acquisitionSource: d.acquisitionSource, resume: cells.slice(3).join(', ') }, { quiet: true });
         await db.query('RELEASE SAVEPOINT import_row');
         candidateId = r.candidate.id;
         outcome = r.duplicate ? 'duplicate_skipped' : r.reused ? 'reused' : 'created';
@@ -206,6 +211,25 @@ export async function importCandidates(db, ctx, input) {
     refs: { job_id: job.id }
   });
   return { batchId: batch.id, ...counts, rows };
+}
+
+export async function setSource(db, ctx, applicationId, input) {
+  if (!can(ctx, ['org_admin','recruiter'])) throw forbidden();
+  const id = parse(z.string().uuid(), applicationId);
+  const {acquisitionSource:next} = parse(z.object({acquisitionSource:acquisitionSource.unwrap().nullable()}).strict(), input);
+  const a = await db.one(`SELECT a.acquisition_source,a.candidate_id,a.job_id FROM applications a
+    JOIN candidates c ON c.id=a.candidate_id AND c.tenant_id=a.tenant_id
+    JOIN jobs j ON j.id=a.job_id AND j.tenant_id=a.tenant_id
+    WHERE a.id=$1 AND a.tenant_id=$2 AND c.deleted_at IS NULL AND c.erased_at IS NULL AND j.deleted_at IS NULL
+    FOR UPDATE OF a`,[id,ctx.tenantId]);
+  if (!a) throw notFound('Application');
+  if (next !== a.acquisition_source) {
+    await db.query('UPDATE applications SET acquisition_source=$2 WHERE id=$1',[id,next]);
+    await audit(db,ctx,{entityType:'candidate',entityId:a.candidate_id,action:'recruiting_source_changed',
+      summary:'Updated recruiting source',refs:{candidate_id:a.candidate_id,job_id:a.job_id,application_id:id},
+      before:{acquisitionSource:a.acquisition_source},after:{acquisitionSource:next}});
+  }
+  return {acquisitionSource:next};
 }
 
 export async function setStage(db, ctx, applicationId, input) {
