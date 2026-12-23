@@ -17,14 +17,25 @@ export const pool = new pg.Pool({
 
 pool.on('error', (err) => console.error('[db] idle client error', err.message));
 
+// Booking requests already hold a request connection. Keep calendar updates
+// short and independent so a rejected booking still records failed checks,
+// and simultaneous searches cannot exhaust the pool waiting for one another.
+const calendarPool = new pg.Pool({
+  connectionString: config.databaseUrl, max: 4, idleTimeoutMillis: 10000,
+  connectionTimeoutMillis: 18000, allowExitOnIdle: true
+});
+calendarPool.on('error', (err) => console.error('[calendar] idle client error', err.message));
+export const withCalendarTx = (tenantId,userId,fn) => withTx({tenantId,userId},fn,calendarPool);
+export const closePools = () => Promise.all([pool.end(),calendarPool.end()]);
+
 /**
  * Runs fn(db) in a transaction scoped to ctx.
  * ctx: { tenantId?, userId?, isSuperadmin?, system? }
  *  - system: true is used for bootstrap lookups (login, invite tokens) and the
  *    background worker; it sets app.is_superadmin so RLS allows cross-tenant reads.
  */
-export async function withTx(ctx, fn) {
-  const client = await pool.connect();
+export async function withTx(ctx, fn, connections = pool) {
+  const client = await connections.connect();
   try {
     await client.query('BEGIN');
     await client.query(

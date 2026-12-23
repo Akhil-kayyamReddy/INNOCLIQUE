@@ -163,7 +163,7 @@ Neither the dev sign-in nor the on-screen OTP exists in production
 | **Alerts & comms** | In-app alerts, per-trigger channel rules, delivery log and [two-way SMS interview reminders](docs/sms-assistant.md). |
 | **History** | Tenant audit log with user/module filters and CSV export. |
 | **Settings** | [Organization Profile and Trust Center](docs/organization-trust.md), team invitations, roles, ATS API keys, signed webhooks, interview defaults, billing and invoices. |
-| **Interviewers / experts** | Weekly availability, Google Calendar connect, expert onboarding (profile → KYC → bank → availability → verification), earnings. |
+| **Interviewers / experts** | Weekly availability, [Google Calendar checks, automatic assignment and candidate self-scheduling](docs/calendar-scheduling.md), expert onboarding (profile → KYC → bank → availability → verification), earnings. |
 | **Platform admin** | Provision organizations, suspend/activate, edit plans and credits, manage AI voice profiles, view usage and cost, review experts. |
 | **Background jobs** (platform admin) | Queue health across every organization: queued, running, waiting to retry, failed and completed in the last 24 hours, per job type. Failed jobs show the error and payload and can be replayed (back on the queue with fresh attempts; a failed notification is re-sent) or dismissed with a note, one at a time or in bulk. Jobs waiting to retry can be run now. Replays and dismissals appear in the organization's Activity History. |
 | **ATS API** | `POST /api/v1/ats/candidates`, `POST /api/v1/ats/interviews/schedule` (idempotent), `GET /api/v1/ats/interviews/:id`, `GET /api/v1/ats/reports/:interviewId`. |
@@ -184,7 +184,7 @@ app reads `.env` from the project root if one exists.
 | [**Personalized SMS and replies**](docs/sms-assistant.md) | Two-way Twilio SMS number, HTTPS inbound webhook, `ANTHROPIC_API_KEY`, optional `SMS_CLAUDE_MODEL` | Off by default. Local templates and rules if Claude is unavailable. |
 | **[Automated reminder calls](docs/ivr-reminders.md)** (Twilio Voice) | Same account and token, `TWILIO_VOICE_FROM`, public HTTPS `APP_BASE_URL`. Enable the one-hour rule and candidate opt-in. | Disabled by default. Local simulation in Delivery Log. |
 | **Object storage** (S3, SSE-KMS) | `S3_BUCKET`, optional `S3_KMS_KEY_ID` | `./storage` on local disk. |
-| **Google Calendar** (interviewers connect read-only free/busy; scheduling warns on busy slots) | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Availability page says sync is not configured. Weekly availability windows still produce warnings. |
+| **Google Calendar** (read-only free/busy checks block busy times) | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Unconnected interviewers use weekly hours and platform bookings. Connected calendars must pass the check. |
 | **Billing sandbox** | `BILLING_MODE`, `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET` | [Local simulation or Razorpay test checkout](docs/billing-sandbox.md) for top-ups and one-month plans. Production checkout is disabled. |
 
 **Claude requests** (`src/services/ai.js`, `src/services/copilot.js`):

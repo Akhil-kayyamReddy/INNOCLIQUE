@@ -297,7 +297,7 @@ authRouter.post('/logout', (_req, res) => {
 /** Candidate invite links: exchange the emailed token for a candidate session. */
 export async function exchangeInviteToken(res, token) {
   const hit = await withSystem((db) => db.one(
-    `SELECT p.tenant_id, p.candidate_id, p.interview_id FROM interview_participants p
+    `SELECT p.tenant_id, p.candidate_id, p.interview_id, i.booking_from FROM interview_participants p
      JOIN interviews i ON i.id = p.interview_id
      WHERE p.invite_token_hash = $1 AND p.participant_type = 'candidate' AND i.status NOT IN ('cancelled')`,
     [sha256(token)]

@@ -189,7 +189,7 @@ async function complianceTab(head) {
           <label class="check-row"><input type="checkbox" name="requireAntiSpoof" ${c.requireAntiSpoof ? 'checked' : ''} ${dis}><span><b>Require consent for camera motion checks</b>. The local check cannot verify identity.</span></label>
           <details class="org-defaults"><summary>Interview defaults</summary>
           <div class="field"><label for="org-zone">Default time zone</label><input name="timezone" id="org-zone" class="input" value="${esc(c.timezone)}" required ${dis}></div>
-          <label class="check-row"><input type="checkbox" name="autoSlotSelection" ${c.autoSlotSelection ? 'checked' : ''} ${dis}><span><b>Auto-assign interviewers</b> from availability when none is chosen.</span></label>
+          <label class="check-row"><input type="checkbox" name="autoSlotSelection" ${c.autoSlotSelection ? 'checked' : ''} ${dis}><span><b>Auto-assign interviewers</b> for human interviews. Match eligible team members by round, weekly hours, existing interviews and connected calendars. When off, recruiters select a specific interviewer.</span></label>
           <div class="field"><label>AI interviewer voice</label><select name="voiceProfileId" class="input" ${dis}><option value="">Platform default</option>${c.voices.map((v) => `<option value="${esc(v.id)}" ${v.id === c.voiceProfileId ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select></div>
           </details>
           ${admin ? '<button type="submit" class="btn btn-primary">Save Trust Center settings</button>' : ''}
@@ -419,12 +419,16 @@ export async function availability({ query }) {
           ${a.windows.map((w) => `<div class="list-item"><div><b>${esc(w.day)}</b><span class="sub">${esc(w.start)} – ${esc(w.end)} ${esc(w.tz)}</span></div><button type="button" class="btn btn-sm btn-danger" data-rem="${esc(w.id)}">Remove</button></div>`).join('') || '<p class="sub">No availability windows set.</p>'}
         </div>
         <div class="card">
-          ${applicant ? '<h2>Application availability</h2><p class="sub" style="margin:12px 0">Add a weekly window, then return to your application to complete the availability step.</p><a class="btn" href="#/expert">Return to application</a>' : `<div class="card-head"><h2>Calendar Sync</h2>${a.calendar.connected ? '<span class="badge b-green">Connected</span>' : '<span class="badge b-gray">Disconnected</span>'}</div>
-          ${a.calendar.connected
-            ? `<p class="sub" style="margin-bottom:12px">Syncs busy times via ${esc(a.calendar.provider)} Calendar${a.calendar.account ? ` (${esc(a.calendar.account)})` : ''}, so nobody books you over another meeting.</p><button type="button" class="btn" id="disconnectCal">Disconnect Calendar</button>`
-            : a.calendarAvailable
-              ? '<p class="sub" style="margin-bottom:12px">Connect Google Calendar so busy times are checked when interviews are scheduled (read-only free/busy access).</p><a class="btn btn-primary" href="/api/calendar/google/start">Connect Google Calendar</a>'
-              : '<p class="sub">Calendar sync is not configured on this server (it needs GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET). Your weekly windows still apply.</p>'}` }
+          ${applicant ? '<h2>Application availability</h2><p class="sub" style="margin:12px 0">Add a weekly window, then return to your application to complete the availability step.</p><a class="btn" href="#/expert">Return to application</a>' : `<div class="card-head"><h2>Google Calendar</h2>
+            ${a.calendar.expired || a.calendar.lastCheckOk===false ? '<span class="badge b-amber">Needs attention</span>' : a.calendar.connected ? '<span class="badge b-green">Connected</span>' : '<span class="badge b-gray">Disconnected</span>'}</div>
+            <p class="sub">We check busy times on your primary calendar when someone searches or books. Event titles and attendees stay private. Confirmed interviews arrive as calendar invitations.</p>
+            ${a.calendar.account?`<p class="sub" style="margin-top:10px">${esc(a.calendar.account)} · ${a.calendar.checkedAt?'Last check '+esc(fmtDateTime(a.calendar.checkedAt)):'No checks yet'}</p>`:''}
+            ${a.calendar.expired || a.calendar.lastCheckOk===false?'<p class="sub">Bookings are paused for this calendar. Try checking again or reconnect.</p>':''}
+            <div class="btn-row" style="margin-top:14px">
+              ${a.calendar.connected?'<button type="button" class="btn btn-primary" id="syncCal">Check next 7 days</button>':''}
+              ${a.calendarAvailable?`<a class="btn" href="/api/calendar/google/start">${a.calendar.account?'Reconnect':'Connect Google Calendar'}</a>`:'<p class="sub">Google Calendar is unavailable on this server. Unconnected accounts use weekly hours and interview bookings.</p>'}
+              ${a.calendar.connected||a.calendar.expired?'<button type="button" class="btn" id="disconnectCal">Disconnect</button>':''}
+            </div>` }
         </div>
       </div>`,
     mount(root) {
@@ -441,6 +445,12 @@ export async function availability({ query }) {
         bindForm($('#slotForm', box), async (d) => { await post('/availability', { day: Number(d.day), start: d.start, end: d.end }); closeModal(); toast('Window added'); refresh(); });
       });
       $$('[data-rem]', root).forEach((b) => b.addEventListener('click', () => busy(b, async () => { await del(`/availability/${b.dataset.rem}`); toast('Window removed'); refresh(); })));
+      $('#syncCal',root)?.addEventListener('click',e=>busy(e.currentTarget,async()=>{
+        const r=await post('/calendar/sync');
+        if (r.state==='checked') toast('Google Calendar checked for the next seven days.');
+        else toast('Calendar unavailable. Retry or reconnect.','error');
+        refresh();
+      }));
       $('#disconnectCal', root)?.addEventListener('click', (e) => busy(e.currentTarget, async () => { await post('/calendar/disconnect', {}); toast('Calendar disconnected'); refresh(); }));
     }
   };

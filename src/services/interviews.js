@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { config } from '../config.js';
 import {
-  parse, notFound, forbidden, conflict, badRequest, cap, MODE_LABEL, toMode, zonedToUtc, localParts, tzShort, randomToken, sha256, VERDICT, DAYS, encrypt, decrypt
+  parse, notFound, forbidden, conflict, badRequest, cap, MODE_LABEL, toMode, zonedToUtc, localParts, tzShort, randomToken, sha256, VERDICT, encrypt, decrypt
 } from '../lib/util.js';
 import { audit, createAlert, emitEvent, enqueueJob } from './events.js';
 import { notifyEvent } from './notify.js';
@@ -10,7 +10,7 @@ import { createRoom } from './videosdk.js';
 import { completedCall } from './aiWorkspace.js';
 import { draftFeedback as aiDraftFeedback } from './ai.js';
 import { createTask, completeTasksFor } from './queue.js';
-import { googleBusy } from './experts.js';
+import { checkManual, matchSlots } from './scheduling.js';
 import { kitWarning } from './kitReviews.js';
 import { ROLES, can } from '../auth.js';
 
@@ -51,6 +51,7 @@ export function interviewDto(i, ctx = null) {
     id: i.id, candidateId: i.candidate_id, candidateName: i.candidate_name, jobId: i.job_id, jobTitle: i.job_title,
     applicationId: i.application_id, roundId: i.round_id, roundTitle: i.round_title,
     mode: MODE_LABEL[i.interview_mode], modeCode: i.interview_mode, date, time, tz: tzShort(i.timezone), timezone: i.timezone,
+    bookingFrom:i.booking_from, bookingMinutes:i.booking_minutes,
     allowSlotChange: Boolean(i.allow_slot_change && i.interviewer_user_id && human), version: i.version,
     startAt: i.scheduled_start_at, endAt: i.scheduled_end_at, deadline: i.completion_deadline_at,
     interviewer: i.interviewer_name || (human ? 'Interviewer to be confirmed' : `${MODE_LABEL[i.interview_mode]} Agent`), interviewerUserId: i.interviewer_user_id,
@@ -58,7 +59,7 @@ export function interviewDto(i, ctx = null) {
     provider: String(i.provider_room_id || '').startsWith('local-') ? 'Local dev room' : i.media_provider === 'videosdk' ? 'VideoSDK' : cap(i.media_provider),
     hasScorecard: Boolean(i.has_scorecard), startedAt: i.actual_started_at, endedAt: i.actual_ended_at, durationSeconds: i.duration_seconds,
     ...(ctx?.kind === 'staff' && human ? {
-      needsInterviewer: !i.interviewer_user_id && AWAITING_CALL.includes(i.status),
+      needsInterviewer: !i.booking_from && !i.interviewer_user_id && AWAITING_CALL.includes(i.status),
       assignment: i.assignment_status ? {
         status: i.assignment_status, label: ASSIGNMENT_LABEL[i.assignment_status], interviewerUserId: i.assignment_user_id, interviewerName: i.assignment_user_name,
         respondedAt: i.assignment_responded_at, declineReason: i.assignment_decline_reason
@@ -92,7 +93,8 @@ export async function listInterviews(db, ctx, { status = 'All' } = {}) {
   else if (status === 'Cancelled') where.push(`i.status IN ('cancelled','no_show','failed')`);
   const rows = await db.many(
     `${IV_SELECT} ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
-     ORDER BY (i.status IN ('scheduled','in_progress','reschedule_requested')) DESC, i.scheduled_start_at ASC`,
+     ORDER BY (i.status='invited' AND i.booking_from IS NOT NULL) DESC,
+       (i.status IN ('scheduled','in_progress','reschedule_requested')) DESC, i.scheduled_start_at ASC`,
     params
   );
   return rows.map((r) => interviewDto(r, ctx));
@@ -113,14 +115,16 @@ function deadlineFor(mode, end, tz, value, previous) {
 }
 
 const ScheduleInput = z.object({
+  candidateChooses:z.boolean().default(false),
+  matchedSlot:z.boolean().default(false),
   allowSlotChange: z.boolean().default(false),
   candidateId: z.string().uuid(),
   jobId: z.string().uuid().optional(),
   applicationId: z.string().uuid().optional(),
   roundId: z.string().uuid().optional(),
   mode: z.string().optional(),
-  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD'),
-  time: z.string().regex(/^\d{2}:\d{2}$/, 'Use HH:MM (24h)'),
+  date: z.iso.date(),
+  time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use HH:MM (24h)').optional(),
   deadline: deadlineField,
   durationMinutes: z.coerce.number().int().min(10).max(90).optional(),
   interviewerUserId: z.string().uuid().optional().nullable(),
@@ -150,53 +154,17 @@ function overlapMessage(o) {
     : `${o.interviewer} is already interviewing ${o.full_name} at ${when.time} ${tzShort(o.timezone)} on ${when.date}.`;
 }
 
-/** Suggestions are advisory. The exclusion constraints still arbitrate simultaneous bookings. */
-export async function suggestSlots(db, ctx, input, zone = null) {
-  const d = parse(z.object({
-    candidateId: z.string().uuid(), interviewerUserId: z.string().uuid().optional(),
-    date: z.string().date(), duration: z.coerce.number().int().min(10).max(180)
-  }), input);
-  const person = await resolveInterviewer(db, ctx, d, 'human_video');
-  const tz = zone || await db.val('SELECT default_timezone FROM tenant_settings WHERE tenant_id=$1', [ctx.tenantId]) || 'Asia/Kolkata';
-  const first = zonedToUtc(d.date, '00:00', tz);
-  const last = new Date(+first + 8 * 86400000);
-  const windows = await db.many('SELECT * FROM availability_windows WHERE user_id=$1 AND is_active',[person.id]);
-  const busy = await db.many(`SELECT scheduled_start_at AS start, scheduled_end_at AS "end" FROM interviews
-    WHERE (candidate_id=$1 OR interviewer_user_id=$2) AND status IN ('scheduled','in_progress')
-      AND scheduled_start_at < $4 AND scheduled_end_at > $3`, [d.candidateId, person.id, first, last]);
-  const external = await googleBusy(db, person.id, first, last).catch(() => null);
-  if (zone && external === null && await db.val("SELECT 1 FROM calendar_connections WHERE user_id=$1 AND status IN ('connected','expired') LIMIT 1",[person.id])) {
-    throw conflict('The interviewer calendar is unavailable. Request a new time instead.');
-  }
-  busy.push(...(external || []));
-  const slots = [];
-  for (let t = +first; t < +last && slots.length < 8; t += 1800000) {
-    const finish = t + d.duration * 60000;
-    if (t < Date.now() || busy.some(b => t < +new Date(b.end) && finish > +new Date(b.start))) continue;
-    const fits = windows.some(w => {
-      const a = localParts(t, w.timezone), b = localParts(finish, w.timezone);
-      return new Date(a.date).getUTCDay() === w.day_of_week && a.date === b.date &&
-        a.time >= w.start_time.slice(0,5) && b.time <= w.end_time.slice(0,5);
-    });
-    if (fits) slots.push(localParts(t, tz));
-  }
-  return { slots, interviewer: person.full_name, interviewerUserId: person.id, calendarChecked: external !== null };
-}
+export const suggestSlots = matchSlots;
 
-async function availabilityWarning(db, userId, start, end) {
+async function availabilityWarning(db, ctx, userId, start, end) {
   if (!userId) return null;
-  const windows = await db.many('SELECT day_of_week, start_time, end_time, timezone FROM availability_windows WHERE user_id = $1 AND is_active', [userId]);
-  if (windows.length) {
-    const tz = windows[0].timezone;
-    const s = localParts(start, tz);
-    const e = localParts(end, tz);
-    const dow = new Date(`${s.date}T00:00:00Z`).getUTCDay();
-    const ok = windows.some((w) => w.day_of_week === dow && w.start_time.slice(0, 5) <= s.time && w.end_time.slice(0, 5) >= e.time && s.date === e.date);
-    if (!ok) return `Outside the interviewer's weekly availability (${DAYS[dow]} ${s.time}–${e.time} ${tzShort(tz)}).`;
-  }
-  // Connected Google Calendar: warn (do not block) when the slot overlaps a busy block.
-  const busy = await googleBusy(db, userId, start, end).catch(() => null);
-  if (busy?.length) return "The interviewer's Google Calendar shows them busy during this slot.";
+  await checkManual(db,ctx,userId,start,end);
+  const windows=await db.many('SELECT * FROM availability_windows WHERE user_id=$1 AND is_active',[userId]);
+  if (windows.length && !windows.some(w=>{
+    const a=localParts(start,w.timezone), b=localParts(end,w.timezone);
+    return a.date===b.date && new Date(a.date).getUTCDay()===w.day_of_week &&
+      a.time>=w.start_time.slice(0,5) && b.time<=w.end_time.slice(0,5);
+  })) return "Outside the interviewer's weekly availability.";
   return null;
 }
 
@@ -204,7 +172,7 @@ async function resolveInterviewer(db, ctx, d, mode) {
   if (mode !== 'human_video') return null;
   if (d.interviewerUserId) {
     const m = await db.one(`SELECT u.id, u.full_name, u.email FROM users u JOIN organization_memberships m ON m.user_id = u.id
-      WHERE u.id = $1 AND m.status = 'active'`, [d.interviewerUserId]);
+      WHERE u.id = $1 AND m.tenant_id=$2 AND m.status = 'active' AND u.status='active' AND u.deleted_at IS NULL`, [d.interviewerUserId,ctx.tenantId]);
     if (!m) throw badRequest('Interviewer is not an active member of this organization.');
     return m;
   }
@@ -238,6 +206,14 @@ export async function inviteLink(db, tenantId, interviewId, candidateId, { rotat
 }
 
 export async function sendInvite(db, ctx, iv, joinUrl, trigger = 'candidate_invite') {
+  if (iv.booking_from) {
+    return notifyEvent(db,ctx.tenantId,'booking_invitation',{
+      candidate:{email:iv.candidate_email},entityType:'interview',entityId:iv.id,
+      vars:{subject:'Choose your interview time · '+iv.job_title,
+        detail:`Choose a time for your ${iv.booking_minutes}-minute ${iv.job_title} interview during the seven days starting ${iv.booking_from} (${iv.timezone}). Open this private link and select Choose a time. No time is reserved until you confirm.`,
+        join_url:joinUrl}
+    });
+  }
   const org = await db.val('SELECT name FROM organizations WHERE id = $1', [ctx.tenantId]);
   return notifyEvent(db, ctx.tenantId, trigger, {
     calendar: calendarEvent(iv, iv.candidate_email),
@@ -310,21 +286,64 @@ export async function scheduleInterview(db, ctx, input) {
     : await db.one(
       `SELECT * FROM job_rounds WHERE job_id = $1 ORDER BY ($2::text IS NOT NULL AND interview_mode = $2) DESC,
          (id = $3) DESC, round_order LIMIT 1`, [app.job_id, mode, app.current_round_id]);
+  if (d.roundId && !round) throw badRequest('Choose a round for this job.');
   mode = mode || round?.interview_mode || 'human_video';
   const tz = d.timezone || (await db.val('SELECT default_timezone FROM tenant_settings WHERE tenant_id = $1', [ctx.tenantId])) || 'Asia/Kolkata';
-  const start = zonedToUtc(d.date, d.time, tz);
-  if (start.getTime() < Date.now() - 5 * 60_000) throw badRequest('Choose a time in the future.');
+  try { new Intl.DateTimeFormat('en',{timeZone:tz}); } catch { throw badRequest('Choose a valid time zone.'); }
   const duration = d.durationMinutes || round?.duration_minutes || (mode === 'human_video' ? 60 : 30);
+  if (d.candidateChooses) {
+    if (mode!=='human_video' || round?.interview_mode!=='human_video' || ctx.kind!=='staff' || d.interviewerName || d.deadline) {
+      throw badRequest('Self-scheduling requires a human interview round.');
+    }
+    const matches=await matchSlots(db,ctx,{date:d.date,duration,candidateId:cand.id,roundId:round.id,interviewerUserId:d.interviewerUserId||undefined},{zone:tz});
+    if (!matches.slots.length) throw conflict('No openings during this week. Choose another start date.');
+    await db.query('SELECT id FROM applications WHERE id=$1 FOR UPDATE',[app.id]);
+    if (await db.val(`SELECT 1 FROM interviews WHERE application_id=$1 AND round_id=$2
+      AND status IN ('invited','scheduled','reschedule_requested','in_progress')`,[app.id,round.id])) {
+      throw conflict('An interview or invitation is already open for this round.');
+    }
+    const id=await db.val(`INSERT INTO interviews(tenant_id,application_id,job_id,round_id,candidate_id,interview_mode,timezone,status,
+      booking_from,booking_minutes,booking_host_id,created_by,idempotency_key)
+      VALUES($1,$2,$3,$4,$5,'human_video',$6,'invited',$7,$8,$9,$10,$11) RETURNING id`,
+      [ctx.tenantId,app.id,app.job_id,round.id,cand.id,tz,d.date,duration,d.interviewerUserId||null,ctx.userId,d.idempotencyKey||null]);
+    const joinUrl=await inviteLink(db,ctx.tenantId,id,cand.id);
+    const iv=await loadInterview(db,id);
+    const deliveries=await sendInvite(db,ctx,iv,joinUrl);
+    await audit(db,ctx,{entityType:'interview',entityId:id,action:'booking_invited',
+      summary:`Invited ${cand.full_name} to choose a time for ${iv.job_title}`,refs:{candidate_id:cand.id,job_id:app.job_id,interview_id:id}});
+    return {interview:interviewDto(iv,ctx),joinUrl,channels:deliveries.map(d=>d.channel),warnings:[]};
+  }
+  if (!d.time) throw badRequest('Choose a time.');
+  const start = zonedToUtc(d.date, d.time, tz);
+  const local=localParts(start,tz);
+  if (local.date!==d.date || local.time!==d.time) throw badRequest('This local time does not exist.');
+  if (start.getTime() < Date.now() - 5 * 60_000) throw badRequest('Choose a time in the future.');
   const end = new Date(start.getTime() + duration * 60_000);
+  const automatic=mode==='human_video' && (d.matchedSlot || (!d.interviewerUserId && !d.interviewerName?.trim()));
+  if (automatic) {
+    const matches=await matchSlots(db,ctx,{date:d.date,duration,candidateId:cand.id,roundId:round?.interview_mode==='human_video'?round.id:undefined,
+      interviewerUserId:d.interviewerUserId||undefined},{zone:tz,at:start});
+    if (!matches.slots.length) throw conflict('No interviewer is available for this time. Search for a new opening.');
+    d.interviewerUserId=matches.slots[0].interviewerUserId;
+  }
   const interviewer = await resolveInterviewer(db, ctx, d, mode);
 
   const overlap = await findOverlap(db, { start, end, candidateId: cand.id, interviewerUserId: interviewer?.id });
   if (overlap) throw conflict(overlapMessage(overlap), { candidateId: cand.id, jobId: app.job_id, startAt: start.toISOString() });
   const warnings = [];
-  const avail = await availabilityWarning(db, interviewer?.id, start, end);
+  const avail = !automatic && await availabilityWarning(db,ctx,interviewer?.id, start, end);
   if (avail) warnings.push(avail);
   const kit = await kitWarning(db, round);
   if (kit) warnings.push(kit);
+
+  // Serialize with invitation creation for this application, including manual bookings.
+  if (round && mode==='human_video') {
+    await db.query('SELECT id FROM applications WHERE id=$1 FOR UPDATE',[app.id]);
+    if (await db.val(`SELECT 1 FROM interviews WHERE application_id=$1 AND round_id=$2
+      AND status='invited' AND booking_from IS NOT NULL`,[app.id,round.id])) {
+      throw conflict('Cancel the open scheduling invitation before booking manually.');
+    }
+  }
 
   const media = (await db.val('SELECT default_media_provider FROM tenant_settings WHERE tenant_id = $1', [ctx.tenantId])) || 'videosdk';
   const created = await db.one(
@@ -334,9 +353,13 @@ export async function scheduleInterview(db, ctx, input) {
     [ctx.tenantId, app.id, app.job_id, round?.id || null, cand.id, interviewer?.id || null, mode, media, start, end,
       deadlineFor(mode, end, tz, d.deadline), tz, d.idempotencyKey || null, ctx.kind === 'staff' ? ctx.userId : null]
   );
+  return finishBooking(db,ctx,created,{cand,app,round,mode,start,end,tz,interviewer,warnings,allowSlotChange:d.allowSlotChange});
+}
+
+async function finishBooking(db,ctx,created,{cand,app,round,mode,start,end,tz,interviewer,warnings=[],allowSlotChange=false}) {
   const roomId = await createRoom(created.id);
   await db.query('UPDATE interviews SET provider_room_id = $2, allow_slot_change=$3 WHERE id = $1',
-    [created.id, roomId, mode === 'human_video' && d.allowSlotChange]);
+    [created.id, roomId, mode === 'human_video' && allowSlotChange]);
 
   const joinUrl = await inviteLink(db, ctx.tenantId, created.id, cand.id);
   if (interviewer) {
@@ -374,25 +397,44 @@ export async function scheduleInterview(db, ctx, input) {
   return { interview: interviewDto(iv, ctx), joinUrl, warnings };
 }
 
-export async function candidateSlots(db, ctx, id) {
+async function candidateMatches(db, ctx, id) {
   const iv = await loadInterview(db,id);
   if (ctx.kind !== 'candidate' || ctx.candidateId !== iv.candidate_id) throw forbidden();
-  if (!iv.allow_slot_change || iv.interview_mode !== 'human_video' || !iv.interviewer_user_id ||
-      !['scheduled','invited'].includes(iv.status) || +new Date(iv.scheduled_start_at) <= Date.now()) {
+  const initial=iv.booking_from && iv.status==='invited';
+  if (iv.interview_mode!=='human_video' || (!initial && (!iv.allow_slot_change || !iv.interviewer_user_id ||
+      !['scheduled','invited'].includes(iv.status) || +new Date(iv.scheduled_start_at) <= Date.now()))) {
     throw conflict('This interview is not available for self-scheduling.');
   }
-  const date = localParts(iv.scheduled_start_at, iv.timezone).date;
-  const duration = Math.round((new Date(iv.scheduled_end_at) - new Date(iv.scheduled_start_at))/60000);
-  const result = await suggestSlots(db,ctx,{date,duration,candidateId:iv.candidate_id,interviewerUserId:iv.interviewer_user_id},iv.timezone);
-  return {slots:result.slots,version:iv.version,timezone:iv.timezone};
+  const date = iv.booking_from || localParts(iv.scheduled_start_at, iv.timezone).date;
+  const duration = iv.booking_minutes || Math.round((new Date(iv.scheduled_end_at) - new Date(iv.scheduled_start_at))/60000);
+  const result = await matchSlots(db,ctx,{date,duration,candidateId:iv.candidate_id,roundId:initial?iv.round_id:undefined,
+    interviewerUserId:iv.booking_host_id||iv.interviewer_user_id||undefined},{zone:iv.timezone});
+  return {iv,slots:result.slots};
+}
+
+export async function candidateSlots(db,ctx,id) {
+  const {iv,slots}=await candidateMatches(db,ctx,id);
+  return {slots:slots.map(({date,time})=>({date,time})),version:iv.version,timezone:iv.timezone,initial:Boolean(iv.booking_from)};
 }
 
 export async function selectCandidateSlot(db,ctx,id,input) {
   const selection = parse(z.object({date:z.string().date(),time:z.string().regex(/^\d\d:\d\d$/),version:z.number().int()}).strict(),input);
   await lockInterview(db,id);
-  const {slots,version} = await candidateSlots(db,ctx,id);
-  if (selection.version !== version || !slots.some(s => s.date === selection.date && s.time === selection.time)) {
+  const {iv,slots} = await candidateMatches(db,ctx,id);
+  const slot=slots.find(s=>s.date===selection.date && s.time===selection.time);
+  if (selection.version !== iv.version || !slot) {
     throw conflict('This time is no longer available. Refresh and choose another slot.');
+  }
+  if (iv.booking_from) {
+    const start=zonedToUtc(slot.date,slot.time,iv.timezone);
+    const end=new Date(+start+iv.booking_minutes*60000);
+    const interviewer=await resolveInterviewer(db,ctx,slot,'human_video');
+    await db.query(`UPDATE interviews SET scheduled_start_at=$2,scheduled_end_at=$3,interviewer_user_id=$4,
+      status='scheduled',booking_from=NULL,booking_host_id=NULL,booking_minutes=NULL,version=version+1 WHERE id=$1`,
+      [id,start,end,interviewer.id]);
+    await finishBooking(db,ctx,{id},{cand:{id:iv.candidate_id,full_name:iv.candidate_name},app:{id:iv.application_id,job_id:iv.job_id},
+      round:{id:iv.round_id},mode:'human_video',start,end,tz:iv.timezone,interviewer});
+    return {ok:true};
   }
   await moveBooking(db,ctx,id,{date:selection.date,time:selection.time,reason:'Candidate selected an available time'});
   return {ok:true};
@@ -411,6 +453,7 @@ async function moveBooking(db, ctx, id, input) {
   await lockInterview(db, id);
   const iv = await loadInterview(db, id);
   if (!AWAITING_CALL.includes(iv.status)) throw conflict('Only pending interviews can be moved.');
+  if (iv.booking_from) throw conflict('Cancel the open scheduling invitation before booking manually.');
   const human = iv.interview_mode === 'human_video';
   const newInterviewer = human && d.interviewerUserId && d.interviewerUserId !== iv.interviewer_user_id
     ? await resolveInterviewer(db, ctx, { interviewerUserId: d.interviewerUserId }, 'human_video')
@@ -424,6 +467,7 @@ async function moveBooking(db, ctx, id, input) {
   const end = new Date(start.getTime() + (new Date(iv.scheduled_end_at) - new Date(iv.scheduled_start_at)));
   const deadline = deadlineFor(iv.interview_mode, end, iv.timezone, d.deadline, iv);
   const moved = start.getTime() !== new Date(iv.scheduled_start_at).getTime();
+  if (human && ctx.kind!=='candidate' && (moved || newInterviewer)) await checkManual(db,ctx,interviewerId,start,end);
   const overlap = await findOverlap(db, { start, end, candidateId: iv.candidate_id, interviewerUserId: interviewerId, excludeId: id });
   if (overlap) throw conflict(overlapMessage(overlap));
   await db.query(
@@ -473,7 +517,7 @@ export async function requestReschedule(db, ctx, id, input = {}) {
   const d = parse(z.object({ reason: z.string().max(500).optional(), preferred: z.string().max(200).optional() }), input);
   const iv = await loadInterview(db, id);
   if (!canAccessInterview(ctx, iv)) throw forbidden();
-  if (!['scheduled', 'invited'].includes(iv.status)) throw conflict('Only scheduled interviews can be rescheduled.');
+  if (iv.booking_from || !['scheduled', 'invited'].includes(iv.status)) throw conflict('Only scheduled interviews can be rescheduled.');
   await db.query(`UPDATE interviews SET status = 'reschedule_requested' WHERE id = $1`, [id]);
   await db.query(
     `INSERT INTO interview_reschedule_logs (tenant_id, interview_id, requested_by_role, requested_by_id, old_start_at, reason) VALUES ($1,$2,$3,$4,$5,$6)`,
@@ -584,9 +628,11 @@ export async function cancelInterview(db, ctx, id, input = {}) {
   const row = await db.one("UPDATE interviews SET status='cancelled', version=version+1 WHERE id=$1 AND status NOT IN ('cancelled','completed') RETURNING version", [id]);
   if (!row) throw conflict('This interview has already ended.');
   iv.version = row.version;
-  await calendarMail(db, iv, iv.candidate_email, true);
-  await calendarMail(db, iv, iv.interviewer_email, true);
-  await completeTasksFor(db, ctx, { interviewId: id, categories: ['scheduling_conflict','reminder_followup','sms_followup'], note: 'Interview cancelled' });
+  if (!iv.booking_from) {
+    await calendarMail(db, iv, iv.candidate_email, true);
+    await calendarMail(db, iv, iv.interviewer_email, true);
+  }
+  await completeTasksFor(db, ctx, { interviewId: id, categories: ['scheduling_conflict','reminder_followup','sms_followup','failed_invitation'], note: 'Interview cancelled' });
   await emitEvent(db, ctx.tenantId, { aggregateType: 'interview', aggregateId: id, eventName: 'interview.cancelled', payload: { interview_id: id, reason: reason || null } });
   await audit(db, ctx, {
     entityType: 'interview', entityId: id, action: 'cancelled', summary: `Cancelled ${iv.candidate_name}'s ${MODE_LABEL[iv.interview_mode]}${reason ? `: ${reason}` : ''}`,

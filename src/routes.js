@@ -14,6 +14,7 @@ import * as merge from './services/merge.js';
 import * as bgJobs from './services/backgroundJobs.js';
 import { audit } from './services/events.js';
 import { calendarEvent } from './services/calendar.js';
+import { preferences as schedulingPreferences } from './services/scheduling.js';
 import * as interviews from './services/interviews.js';
 import * as room from './services/room.js';
 import * as queue from './services/queue.js';
@@ -176,9 +177,11 @@ api.get('/me/profile', allow('candidate'), tx(async (db, ctx) => {
 api.get('/interviews', allow([...ROLES.STAFF, 'candidate']), tx((db, ctx, req) => interviews.listInterviews(db, ctx, { status: req.query.status || 'All' })));
 api.post('/interviews', HIRING, tx((db, ctx, req) => interviews.scheduleInterview(db, ctx, req.body)));
 api.get('/interviews/slots', HIRING, tx((db, ctx, req) => interviews.suggestSlots(db, ctx, req.query)));
+api.get('/interviews/scheduling', HIRING, tx(schedulingPreferences));
 api.get('/interviews/:id/calendar.ics', allow([...ROLES.STAFF, 'candidate']), tx(async (db, ctx, req, res) => {
   const iv = await interviews.loadInterview(db, req.params.id);
   if (!interviews.canAccessInterview(ctx, iv)) throw forbidden();
+  if (iv.booking_from) throw new HttpError(409,'Choose an interview time first.');
   res.set('Cache-Control','private, no-store').attachment('interview.ics').type('text/calendar').send(calendarEvent(iv, ctx.email));
 }));
 api.get('/interviews/:id', allow([...ROLES.STAFF, 'candidate']), tx(async (db, ctx, req) => {
@@ -286,6 +289,7 @@ api.get('/calendar/google/callback', TENANT_STAFF, async (req, res) => {
   }
 });
 api.post('/calendar/disconnect', TENANT_STAFF, tx((db, ctx) => experts.disconnectCalendar(db, ctx)));
+api.post('/calendar/sync', TENANT_STAFF, tx(experts.syncCalendar));
 
 /* ------------------------------------------------------------------ team, settings, billing */
 api.get('/team', TENANT_STAFF, tx((db, ctx) => settings.listTeam(db, ctx)));

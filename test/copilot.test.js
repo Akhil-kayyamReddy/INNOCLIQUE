@@ -36,6 +36,14 @@ test('rules engine: reads times, modes and interviewers', () => {
 
 test('Copilot schedules an interview end to end', async () => {
   const jordan = await signIn('Jordan Lee');
+  const disabled = await jordan.post('/api/copilot', { text: 'Schedule Anika for tomorrow at 3pm' });
+  assert.match(disabled.body.reply,/select an interviewer/i);
+  const admin = await signIn('Isha Rao');
+  await admin.patch('/api/settings/compliance',{autoSlotSelection:true});
+  const avery = await signIn('Avery Brooks');
+  const day = new Date(schedule('Schedule Anika for tomorrow at 3pm').date).getUTCDay();
+  // The seeded Wednesday window already covers 15:00.
+  if (day !== 3) await avery.post('/api/availability',{day,start:'15:00',end:'17:00'});
   const r = await jordan.post('/api/copilot', { text: 'Schedule Anika for tomorrow at 3pm' });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.equal(r.body.engine, 'rules');

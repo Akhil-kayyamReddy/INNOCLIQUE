@@ -21,10 +21,12 @@ export async function getAvailability(db, ctx, userId = null) {
     'SELECT id, day_of_week, start_time, end_time, timezone FROM availability_windows WHERE user_id = $1 AND is_active ORDER BY day_of_week, start_time',
     [target]
   );
-  const cal = await db.one(`SELECT provider, external_account_id, status, updated_at FROM calendar_connections WHERE user_id = $1 AND status = 'connected' ORDER BY updated_at DESC LIMIT 1`, [target]);
+  const cal = target === ctx.userId && await db.one(`SELECT provider, external_account_id, status, last_checked_at,last_check_ok FROM calendar_connections
+    WHERE user_id=$1 AND provider='google' AND status IN ('connected','expired')`, [target]);
   return {
     windows: rows.map((w) => ({ id: w.id, day: DAYS[w.day_of_week], dayOfWeek: w.day_of_week, start: w.start_time.slice(0, 5), end: w.end_time.slice(0, 5), tz: tzShort(w.timezone) })),
-    calendar: cal ? { connected: true, provider: cap(cal.provider), account: cal.external_account_id, since: cal.updated_at } : { connected: false },
+    calendar: cal ? { connected: cal.status==='connected', expired:cal.status==='expired', provider: cap(cal.provider),
+      account: cal.external_account_id, checkedAt:cal.last_checked_at, lastCheckOk:cal.last_check_ok } : { connected: false },
     calendarAvailable: googleEnabled()
   };
 }
@@ -80,9 +82,11 @@ export function googleAuthUrl(ctx) {
 export async function googleCallback(db, ctx, { code, state }) {
   let s;
   try { s = jwt.verify(String(state), config.jwtSecret); } catch { throw badRequest('Calendar connection expired. Please try again.'); }
-  if (s.p !== 'gcal' || s.uid !== ctx.userId) throw forbidden();
+  staffOnly(ctx);
+  if (s.p !== 'gcal' || s.uid !== ctx.userId || s.tid !== ctx.tenantId) throw forbidden();
+  if (!googleEnabled() || !code) throw badRequest('Calendar connection was not completed.');
   const res = await fetch(GOOGLE.token, {
-    method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    method: 'POST', signal:AbortSignal.timeout(8000), headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ code: String(code), client_id: process.env.GOOGLE_CLIENT_ID, client_secret: process.env.GOOGLE_CLIENT_SECRET, redirect_uri: redirectUri(), grant_type: 'authorization_code' })
   });
   const tok = await res.json().catch(() => ({}));
@@ -93,8 +97,9 @@ export async function googleCallback(db, ctx, { code, state }) {
     `INSERT INTO calendar_connections (tenant_id, user_id, provider, external_account_id, primary_calendar_id, encrypted_access_token, encrypted_refresh_token, token_expires_at, status)
      VALUES ($1,$2,'google',$3,'primary',$4,$5, NOW() + make_interval(secs => $6), 'connected')
      ON CONFLICT (user_id, provider) DO UPDATE SET external_account_id = EXCLUDED.external_account_id, encrypted_access_token = EXCLUDED.encrypted_access_token,
-       encrypted_refresh_token = COALESCE(EXCLUDED.encrypted_refresh_token, calendar_connections.encrypted_refresh_token),
-       token_expires_at = EXCLUDED.token_expires_at, status = 'connected'`,
+       encrypted_refresh_token = COALESCE(EXCLUDED.encrypted_refresh_token,
+          CASE WHEN EXCLUDED.external_account_id=calendar_connections.external_account_id THEN calendar_connections.encrypted_refresh_token END),
+       last_checked_at=NULL, last_check_ok=NULL, token_expires_at = EXCLUDED.token_expires_at, status = 'connected'`,
     [windowTenant(ctx), ctx.userId, email, encrypt(tok.access_token), tok.refresh_token ? encrypt(tok.refresh_token) : null, Number(tok.expires_in || 3600)]
   );
   if (ctx.tenantId) await audit(db, ctx, { entityType: 'availability', entityId: ctx.userId, action: 'calendar_connected', summary: `Connected Google Calendar (${email})` });
@@ -103,29 +108,52 @@ export async function googleCallback(db, ctx, { code, state }) {
 
 export async function disconnectCalendar(db, ctx) {
   staffOnly(ctx);
-  const r = await db.query(`UPDATE calendar_connections SET status = 'disconnected', encrypted_access_token = 'revoked', encrypted_refresh_token = NULL WHERE user_id = $1 AND status = 'connected'`, [ctx.userId]);
+  const r = await db.query(`UPDATE calendar_connections SET status = 'disconnected', encrypted_access_token = 'revoked',
+    encrypted_refresh_token=NULL,last_checked_at=NULL,last_check_ok=NULL
+    WHERE user_id=$1 AND provider='google' AND status IN ('connected','expired')`, [ctx.userId]);
   if (r.rowCount && ctx.tenantId) await audit(db, ctx, { entityType: 'availability', entityId: ctx.userId, action: 'calendar_disconnected', summary: 'Disconnected calendar sync' });
   return { ok: true };
 }
 
-/** Returns busy intervals from the user's Google Calendar, or null when not connected. */
-export async function googleBusy(db, userId, start, end) {
-  if (!googleEnabled()) return null;
-  const c = await db.one(`SELECT * FROM calendar_connections WHERE user_id = $1 AND provider = 'google' AND status = 'connected'`, [userId]);
-  if (!c) return null;
+/** Never equate an unsuccessful FreeBusy response with a free calendar. */
+export async function calendarAvailability(db,userId,start,end) {
+  const c=await db.one(`SELECT * FROM calendar_connections WHERE user_id=$1 AND provider='google'
+    AND status IN ('connected','expired')`,[userId]);
+  if (!c) return {state:'local',busy:[]};
+  let busy=null;
+  if (c.status==='connected' && googleEnabled()) {
+    try { busy=await fetchGoogleBusy(db,c,start,end); }
+    catch (err) { if (err.severity) throw err; } // Database errors must roll back.
+  }
+  const result=await db.one(`UPDATE calendar_connections SET last_checked_at=clock_timestamp(),last_check_ok=$2
+    WHERE id=$1 AND status<>'disconnected' AND external_account_id=$3 RETURNING last_checked_at`,[c.id,busy!==null,c.external_account_id]);
+  return result && busy!==null ? {state:'checked',busy,checkedAt:result.last_checked_at} : {state:'unavailable',busy:[]};
+}
+
+export async function syncCalendar(db,ctx) {
+  staffOnly(ctx);
+  const start=new Date();
+  const result=await calendarAvailability(db,ctx.userId,start,new Date(+start+7*86400000));
+  if (result.state==='local') throw badRequest('Connect a calendar first.');
+  return {state:result.state,checkedAt:result.checkedAt};
+}
+
+async function fetchGoogleBusy(db,c,start,end) {
   let access = decrypt(c.encrypted_access_token);
   if (new Date(c.token_expires_at) < new Date(Date.now() + 60_000) && c.encrypted_refresh_token) {
     const r = await fetch(GOOGLE.token, {
-      method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      method: 'POST', signal:AbortSignal.timeout(8000), headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ refresh_token: decrypt(c.encrypted_refresh_token), client_id: process.env.GOOGLE_CLIENT_ID, client_secret: process.env.GOOGLE_CLIENT_SECRET, grant_type: 'refresh_token' })
     });
     const t = await r.json().catch(() => ({}));
-    if (!r.ok) {
-      await db.query(`UPDATE calendar_connections SET status = 'expired' WHERE id = $1`, [c.id]);
+    if (!r.ok || !t.access_token) {
+      if (t.error==='invalid_grant') await db.query(`UPDATE calendar_connections SET status='expired' WHERE id=$1 AND encrypted_refresh_token=$2`, [c.id,c.encrypted_refresh_token]);
       return null;
     }
     access = t.access_token;
-    await db.query(`UPDATE calendar_connections SET encrypted_access_token = $2, token_expires_at = NOW() + make_interval(secs => $3) WHERE id = $1`, [c.id, encrypt(access), Number(t.expires_in || 3600)]);
+    const refreshed=await db.query(`UPDATE calendar_connections SET encrypted_access_token=$2,token_expires_at=NOW()+make_interval(secs=>$3)
+      WHERE id=$1 AND status='connected' AND encrypted_refresh_token=$4`,[c.id,encrypt(access),Number(t.expires_in || 3600),c.encrypted_refresh_token]);
+    if (!refreshed.rowCount) return null;
   }
   const r = await fetch(GOOGLE.freeBusy, {
     method: 'POST', headers: { Authorization: `Bearer ${access}`, 'Content-Type': 'application/json' },
@@ -138,7 +166,7 @@ export async function googleBusy(db, userId, start, end) {
   const calendar = data.calendars?.[c.primary_calendar_id || 'primary'];
   if (!calendar || calendar.errors?.length || !Array.isArray(calendar.busy)) return null;
   if (calendar.busy.some(b => !(Date.parse(b?.end) > Date.parse(b?.start)))) return null;
-  return calendar.busy;
+  return calendar.busy.map(b=>({start:Date.parse(b.start),end:Date.parse(b.end)}));
 }
 
 /* ------------------------------------------------------------------ expert onboarding */

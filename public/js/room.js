@@ -203,7 +203,7 @@ export function leaveRoom(nextHash = '') {
 }
 
 async function roomPicker() {
-  const list = await api('/interviews?status=Scheduled');
+  const list = (await api('/interviews?status=Scheduled')).filter(i => !i.bookingFrom);
   return {
     crumb: 'Interview Room',
     html: `

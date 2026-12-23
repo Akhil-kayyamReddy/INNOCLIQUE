@@ -43,7 +43,8 @@ export async function calendarMail(db, iv, to, cancelled = false) {
     trigger: cancelled ? 'calendar_cancel' : 'calendar_assignment',
     channel:'email', to, calendar:calendarEvent(iv, to, cancelled), subject: title + ' · ' + iv.job_title,
     body: title + ' for ' + new Date(iv.scheduled_start_at).toUTCString() + '. ' +
-      (cancelled ? 'Remove the event from your calendar.' : 'Sign in to review the assignment at ' + config.baseUrl + '/#/interviews'),
+      (cancelled ? 'Remove the event from your calendar.' :
+        'Sign in to review the assignment at ' + config.baseUrl + '/#/interviews\nInterviewer room ' + config.baseUrl + '/#/room/' + iv.id),
     entityType:'interview', entityId:iv.id
   });
 }
