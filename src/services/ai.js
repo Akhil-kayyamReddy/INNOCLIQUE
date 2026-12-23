@@ -19,9 +19,9 @@ export async function logUsage(db, tenantId, usage, interviewId = null) {
   for (const [unit, qty, price] of rows) {
     if (!qty) continue;
     await db.query(
-      `INSERT INTO ai_provider_usage_logs (tenant_id, interview_id, service_category, provider_name, usage_unit, quantity, estimated_cost_inr)
-       VALUES ($1,$2,'llm_inference','Anthropic',$3,$4,$5)`,
-      [tenantId, interviewId, unit, qty, Math.round(qty * price * USD_INR * 10000) / 10000]
+      `INSERT INTO ai_provider_usage_logs (tenant_id, interview_id, service_category, provider_name, usage_unit, quantity, estimated_cost_inr, model_name)
+       VALUES ($1,$2,'llm_inference','Anthropic',$3,$4,$5,$6)`,
+      [tenantId, interviewId, unit, qty, Math.round(qty * price * USD_INR * 10000) / 10000, config.ai.model]
     );
   }
 }
@@ -39,11 +39,13 @@ function baseRequest({ system, effort = 'low', maxTokens = 16000 }) {
 }
 
 /** One structured-output call. Throws on refusal / unparsable output so callers fall back. */
-export async function structured({ system, prompt, schema, effort = 'low', db = null, tenantId = null, interviewId = null }) {
+export async function structured({ system, prompt, schema, effort = 'low', db = null, tenantId = null, interviewId = null, apiKey, onUsage }) {
   const req = baseRequest({ system, effort });
   req.output_config.format = { type: 'json_schema', schema };
-  const res = await claude().beta.messages.create({ ...req, messages: [{ role: 'user', content: prompt }] });
-  await logUsage(db, tenantId, res.usage, interviewId).catch(() => {});
+  const modelClient=apiKey ? new Anthropic({apiKey,maxRetries:2,timeout:90000}) : claude();
+  const res = await modelClient.beta.messages.create({ ...req, messages: [{ role: 'user', content: prompt }] });
+  if (onUsage) await onUsage(res.usage);
+  else await logUsage(db, tenantId, res.usage, interviewId).catch(() => {});
   if (res.stop_reason === 'refusal') throw new Error('Model declined the request');
   const text = res.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
   return JSON.parse(text);
@@ -51,12 +53,12 @@ export async function structured({ system, prompt, schema, effort = 'low', db = 
 
 const obj = (properties, required = Object.keys(properties)) => ({ type: 'object', properties, required, additionalProperties: false });
 
-async function tryClaude(fn, fallback, label) {
-  if (!config.ai.enabled) return { ...(await fallback()), engine: 'rules' };
+async function tryClaude(fn, fallback, label, enabled=config.ai.enabled) {
+  if (!enabled) return { ...(await fallback()), engine: 'rules' };
   try {
     return { ...(await fn()), engine: 'claude' };
   } catch (err) {
-    if (!config.isTest) console.warn(`[ai] ${label} fell back to rules: ${err.message}`);
+    if (!config.isTest) console.warn(`[ai] ${label} fell back to rules`);
     return { ...(await fallback()), engine: 'rules' };
   }
 }
@@ -187,7 +189,7 @@ const TURN_SCHEMA = obj({
  * Next utterance for AI Voice / Avatar interviews. state: { questionIndex, followUps }.
  * The rules engine asks each kit question once, in order.
  */
-export async function interviewerTurn({ jobTitle, candidateName, questions, transcript, state, db = null, tenantId = null, interviewId = null }) {
+export async function interviewerTurn({ jobTitle, candidateName, questions, transcript, state, db = null, tenantId = null, interviewId = null, apiKey, onUsage }) {
   const idx = state.questionIndex ?? -1;
   const rulesTurn = () => {
     const next = idx + 1;
@@ -214,11 +216,11 @@ export async function interviewerTurn({ jobTitle, candidateName, questions, tran
     }
     return say ? {say, questionIndex:idx, followUps:1, done:false} : rulesTurn();
   };
-  if (idx < 0 || !config.ai.enabled) return { ...offlineTurn(), engine: 'rules' };
+  if (idx < 0) return { ...offlineTurn(), engine: 'rules' };
   return tryClaude(async () => {
     const current = questions[idx];
     const out = await structured({
-      db, tenantId, interviewId,
+      db, tenantId, interviewId, apiKey, onUsage,
       system: 'You are a professional, warm AI interviewer conducting a structured screening. Ask one thing at a time. You may ask at most one short follow-up per question when the answer is vague; otherwise move on. Never give feedback on correctness, never reveal rubrics, never ask about protected characteristics.',
       prompt: `Role: ${jobTitle}\nCandidate: ${candidateName}\nCurrent question (${idx + 1}/${questions.length}): ${current?.question_text}\nRubric (private): ${current?.sample_answer || '-'}\nFollow-ups already asked for this question: ${state.followUps || 0}\nNext question if moving on: ${questions[idx + 1]?.question_text || '(none — wrap up the interview)'}\n\nRecent transcript:\n${transcript.slice(-6).map((t) => `${t.speaker_name || t.speaker_role}: ${t.transcript_text}`).join('\n')}`,
       schema: TURN_SCHEMA
@@ -228,7 +230,7 @@ export async function interviewerTurn({ jobTitle, candidateName, questions, tran
     const r = rulesTurn();
     if (out.interview_complete || r.done) return { say: out.say, questionIndex: questions.length, done: true };
     return { say: out.say, questionIndex: r.questionIndex, followUps: 0, done: false };
-  }, offlineTurn, 'interviewerTurn');
+  }, offlineTurn, 'interviewerTurn', Boolean(apiKey || config.ai.enabled));
 }
 
 /* ------------------------------------------------------------------ post-interview report */

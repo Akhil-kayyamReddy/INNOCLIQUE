@@ -134,6 +134,7 @@ export const QUEUE_CATEGORY_LABEL = {
   scheduling_conflict: 'Scheduling',
   failed_invitation: 'Invitation',
   reminder_followup: 'Reminder follow-up',
+  sms_followup: 'SMS reply',
   overdue_feedback: 'Feedback',
   question_review: 'Questions',
   availability_request: 'Availability',

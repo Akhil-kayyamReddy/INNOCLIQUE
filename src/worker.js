@@ -20,6 +20,7 @@ import { attemptDelivery, fanOut } from './services/webhooks.js';
 import { createTask } from './services/queue.js';
 import { cleanupErasure } from './services/privacy.js';
 import { processCalls, queueCall } from './services/ivr.js';
+import { processReply } from './services/sms.js';
 import { deleteObject } from './services/storage.js';
 
 const WORKER_ID = `${os.hostname()}:${process.pid}`;
@@ -29,6 +30,7 @@ const log = (...a) => { if (!config.isTest) console.log('[worker]', ...a); };
 
 /* ------------------------------------------------------------------ job handlers */
 const handlers = {
+  process_sms_reply: processReply,
   async send_notification(db, { deliveryId }) {
     await dispatchQueuedDelivery(db, deliveryId);
   },
@@ -94,16 +96,17 @@ const handlers = {
   async deliver_ats_webhook(db, { deliveryId }, job) {
     const r = await attemptDelivery(db, deliveryId);
     if (r.skipped || r.ok) return r.ok ? 'delivered' : 'skipped';
-    const d = await db.one('SELECT status, next_retry_at, attempt_count FROM ats_webhook_deliveries WHERE id = $1', [deliveryId]);
+    const d = await db.one('SELECT status, next_retry_at, attempt_count, event_type FROM ats_webhook_deliveries WHERE id = $1', [deliveryId]);
     if (d.status === 'retrying') {
       await enqueueJob(db, { tenantId: job.tenant_id, jobType: 'deliver_ats_webhook', payload: { deliveryId }, runAfter: d.next_retry_at, priority: 5, idempotencyKey: `wh:${deliveryId}:${d.attempt_count}` });
       return `retry ${d.attempt_count} scheduled (HTTP ${r.status ?? 'error'})`;
     }
-    await createAlert(db, job.tenant_id, { severity: 'warning', title: 'ATS webhook delivery failed', detail: `Gave up after ${d.attempt_count} attempts: ${r.excerpt || `HTTP ${r.status}`}`, entityType: 'ats', entityId: deliveryId });
+    await createAlert(db, job.tenant_id, { severity: 'warning', title: d.event_type.startsWith('ai.call.') ? 'AI post-call webhook failed' : 'ATS webhook delivery failed', detail: `Gave up after ${d.attempt_count} attempts: ${r.excerpt || `HTTP ${r.status}`}`, entityType: 'ats', entityId: deliveryId });
     return 'dead_letter';
   },
 
   async dpdp_retention_sweep(db) {
+    await db.query("DELETE FROM sms_receipts WHERE received_at < now()-interval '30 days'");
     let files = 0;
     const expiredIntros = await db.many("SELECT id,intro_bucket,intro_key FROM expert_profiles WHERE intro_key IS NOT NULL AND intro_expires_at<=NOW() LIMIT 100 FOR UPDATE SKIP LOCKED");
     for (const row of expiredIntros) {

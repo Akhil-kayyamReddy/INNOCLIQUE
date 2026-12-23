@@ -7,6 +7,7 @@ import { audit, createAlert, emitEvent, enqueueJob } from './events.js';
 import { notifyEvent } from './notify.js';
 import { calendarMail, calendarEvent } from './calendar.js';
 import { createRoom } from './videosdk.js';
+import { completedCall } from './aiWorkspace.js';
 import { draftFeedback as aiDraftFeedback } from './ai.js';
 import { createTask, completeTasksFor } from './queue.js';
 import { googleBusy } from './experts.js';
@@ -240,6 +241,7 @@ export async function sendInvite(db, ctx, iv, joinUrl, trigger = 'candidate_invi
   const org = await db.val('SELECT name FROM organizations WHERE id = $1', [ctx.tenantId]);
   return notifyEvent(db, ctx.tenantId, trigger, {
     calendar: calendarEvent(iv, iv.candidate_email),
+    startAt: iv.scheduled_start_at,
     candidate: { email: iv.candidate_email, phone_e164: iv.candidate_phone },
     vars: {
       subject: 'Interview invitation · ' + iv.job_title,
@@ -453,7 +455,7 @@ async function moveBooking(db, ctx, id, input) {
   if (moved || newInterviewer) await calendarMail(db, updated, updated.interviewer_email);
   await scheduleReminder(db, updated);
   await completeTasksFor(db, ctx, {
-    interviewId: id, categories: moved ? ['scheduling_conflict','reminder_followup'] : ['scheduling_conflict'], note: newInterviewer ? `${newInterviewer.full_name} assigned` : 'Resolved by rescheduling'
+    interviewId: id, categories: moved ? ['scheduling_conflict','reminder_followup','sms_followup'] : ['scheduling_conflict'], note: newInterviewer ? `${newInterviewer.full_name} assigned` : 'Resolved by rescheduling'
   });
   if (interviewerId && interviewerId !== ctx.userId && (newInterviewer || moved)) {
     await alertAssigned(db, ctx.tenantId, interviewerId, updated, newInterviewer ? 'New interview assigned' : 'Interview time changed');
@@ -584,7 +586,7 @@ export async function cancelInterview(db, ctx, id, input = {}) {
   iv.version = row.version;
   await calendarMail(db, iv, iv.candidate_email, true);
   await calendarMail(db, iv, iv.interviewer_email, true);
-  await completeTasksFor(db, ctx, { interviewId: id, categories: ['scheduling_conflict','reminder_followup'], note: 'Interview cancelled' });
+  await completeTasksFor(db, ctx, { interviewId: id, categories: ['scheduling_conflict','reminder_followup','sms_followup'], note: 'Interview cancelled' });
   await emitEvent(db, ctx.tenantId, { aggregateType: 'interview', aggregateId: id, eventName: 'interview.cancelled', payload: { interview_id: id, reason: reason || null } });
   await audit(db, ctx, {
     entityType: 'interview', entityId: id, action: 'cancelled', summary: `Cancelled ${iv.candidate_name}'s ${MODE_LABEL[iv.interview_mode]}${reason ? `: ${reason}` : ''}`,
@@ -621,6 +623,7 @@ export async function completeInterview(db, ctx, id, endedByRole = 'host') {
     [id, endedByRole]
   );
   if (!done) return false;
+  await completedCall(db, done);
   await db.query(`UPDATE interview_participants SET left_at = COALESCE(left_at, NOW()) WHERE interview_id = $1 AND joined_at IS NOT NULL`, [id]);
   const charged = await db.val(`SELECT 1 FROM credit_ledger WHERE reference_type = 'interview' AND reference_id = $1`, [id]);
   if (!charged) {

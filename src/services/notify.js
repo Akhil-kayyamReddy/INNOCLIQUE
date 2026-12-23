@@ -5,6 +5,7 @@ import { config } from '../config.js';
 import { HttpError } from '../lib/util.js';
 import { createAlert, enqueueJob } from './events.js';
 import { providerFor, sendViaProvider } from './providers.js';
+import { canDispatch, queueReminder } from './sms.js';
 
 const fill = (tpl, vars) => (tpl == null ? null : String(tpl).replace(/\{\{(\w+)\}\}/g, (_, k) => (vars[k] ?? '')));
 
@@ -42,7 +43,7 @@ export async function queueDelivery(db, tenantId, { trigger, channel, to, subjec
  * Fans a hiring event out to a candidate and/or staff users according to the
  * tenant's notification_rules (email / sms / whatsapp / in-app toggles).
  */
-export async function notifyEvent(db, tenantId, trigger, { calendar = null, candidate = null, users = [], vars = {}, entityType = null, entityId = null, severity = 'info', dedupeKey = null, runAfter = null }) {
+export async function notifyEvent(db, tenantId, trigger, { calendar = null, candidate = null, users = [], vars = {}, entityType = null, entityId = null, severity = 'info', dedupeKey = null, runAfter = null, startAt = null }) {
   const rule = (await db.one('SELECT * FROM notification_rules WHERE tenant_id = $1 AND trigger_event = $2', [tenantId, trigger])) ||
     { email_enabled: true, sms_enabled: false, whatsapp_enabled: false, in_app_enabled: true };
   const created = [];
@@ -56,6 +57,11 @@ export async function notifyEvent(db, tenantId, trigger, { calendar = null, cand
     ];
     for (const [channel, on, to] of channels) {
       if (!on || !to) continue;
+      if (channel==='sms' && trigger==='reminder_1h' && rule.sms_assistant_enabled) {
+        const reminder=await queueReminder(db,tenantId,entityId,startAt,to);
+        if (reminder) created.push(reminder);
+        continue;
+      }
       const message = await renderTemplate(db, tenantId, trigger, channel, vars);
       const subject = message.subject || vars.subject;
       const body = [message.body, vars.join_url && !message.body.includes(vars.join_url) ? vars.join_url : '', vars.deadline || ''].filter(Boolean).join('\n');
@@ -117,9 +123,13 @@ export async function sendOtpNow(db, tenantId, { channel = 'email', to, code, en
 
 /** Called by the worker for send_notification jobs. */
 export async function dispatchQueuedDelivery(db, deliveryId) {
-  const d = await db.one('SELECT * FROM notification_deliveries WHERE id = $1', [deliveryId]);
+  const d = await db.one('SELECT * FROM notification_deliveries WHERE id = $1 FOR UPDATE', [deliveryId]);
   // Voice calls have a separate, single-attempt dispatcher and signed callbacks.
   if (!d || d.status !== 'queued' || d.channel === 'ivr') return;
+  if (d.channel==='sms' && !await canDispatch(db,d)) {
+    await db.query("UPDATE notification_deliveries SET status='skipped',error_detail='Opted out or reminder no longer active' WHERE id=$1",[d.id]);
+    return;
+  }
   try {
     if (d.provider === 'aws_ses' && await db.val(`SELECT EXISTS(SELECT 1 FROM notification_deliveries
       WHERE tenant_id=$1 AND provider='aws_ses' AND lower(recipient_address)=lower($2) AND error_detail='SES complaint')`,

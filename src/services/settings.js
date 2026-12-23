@@ -90,10 +90,10 @@ export async function updateMember(db, ctx, membershipId, input) {
 export async function listAts(db, ctx) {
   admin(ctx);
   const keys = await db.many(`SELECT k.id, k.name, k.key_prefix, k.scopes, k.last_used_at, k.revoked_at, k.created_at, u.full_name AS created_by FROM ats_api_keys k LEFT JOIN users u ON u.id = k.created_by ORDER BY k.created_at DESC`);
-  const hooks = await db.many('SELECT id, target_url, subscribed_events, is_active, updated_at FROM ats_webhooks ORDER BY created_at');
+  const hooks = await db.many('SELECT id, target_url, subscribed_events, is_active, updated_at FROM ats_webhooks WHERE NOT ai_post_call ORDER BY created_at');
   const deliveries = await db.many(
     `SELECT d.id, d.event_type, d.http_status, d.attempt_count, d.status, d.next_retry_at, d.response_excerpt, d.created_at
-     FROM ats_webhook_deliveries d ORDER BY d.created_at DESC LIMIT 25`
+     FROM ats_webhook_deliveries d JOIN ats_webhooks w ON w.id=d.webhook_id WHERE NOT w.ai_post_call ORDER BY d.created_at DESC LIMIT 25`
   );
   return {
     keys: keys.map((k) => ({ id: k.id, name: k.name, prefix: `${k.key_prefix}…`, scopes: k.scopes, lastUsedAt: k.last_used_at, revoked: Boolean(k.revoked_at), createdAt: k.created_at, createdBy: k.created_by })),
@@ -143,12 +143,12 @@ export async function saveWebhook(db, ctx, input) {
   let secret = null;
   let id = d.id;
   if (id) {
-    const before = await db.one('SELECT target_url, subscribed_events, is_active FROM ats_webhooks WHERE id = $1', [id]);
+    const before = await db.one('SELECT target_url, subscribed_events, is_active FROM ats_webhooks WHERE id = $1 AND NOT ai_post_call', [id]);
     if (!before) throw notFound('Webhook');
     if (d.rotateSecret) secret = `whsec_${randomToken(24)}`;
     await db.query(
       `UPDATE ats_webhooks SET target_url = $2, subscribed_events = COALESCE($3, subscribed_events), is_active = COALESCE($4, is_active),
-         signing_secret_enc = COALESCE($5, signing_secret_enc) WHERE id = $1`,
+         signing_secret_enc = COALESCE($5, signing_secret_enc) WHERE id = $1 AND NOT ai_post_call`,
       [id, d.url, d.events || null, d.active ?? null, secret ? encrypt(secret) : null]
     );
     await audit(db, ctx, { entityType: 'ats', entityId: id, action: 'webhook_updated', before, after: { target_url: d.url }, summary: `Updated ATS webhook → ${d.url}${secret ? ' (secret rotated)' : ''}` });
@@ -167,7 +167,7 @@ export async function saveWebhook(db, ctx, input) {
 /** Sends a signed test event right away and reports the receiver's response. */
 export async function testWebhook(db, ctx, id) {
   admin(ctx);
-  const hook = await db.one('SELECT id, target_url FROM ats_webhooks WHERE id = $1', [id]);
+  const hook = await db.one('SELECT id, target_url FROM ats_webhooks WHERE id = $1 AND NOT ai_post_call', [id]);
   if (!hook) throw notFound('Webhook');
   const r = await db.one(
     `INSERT INTO ats_webhook_deliveries (tenant_id, webhook_id, event_type, payload_json) VALUES ($1,$2,'webhook.test',$3) RETURNING id`,
@@ -282,24 +282,28 @@ export async function listRules(db, ctx) {
   return rows.sort((a, b) => order.indexOf(a.trigger_event) - order.indexOf(b.trigger_event)).map((r) => ({
     id: r.id, trigger: TRIGGER_LABEL[r.trigger_event] || r.trigger_event, triggerCode: r.trigger_event,
     email: r.email_enabled, sms: r.sms_enabled, whatsapp: r.whatsapp_enabled, inApp: r.in_app_enabled,
-    ivr: r.ivr_enabled, escalate: r.escalate_unconfirmed
+    ivr: r.ivr_enabled, escalate: r.escalate_unconfirmed, smsAssistant:r.sms_assistant_enabled
   }));
 }
 
 export async function updateRule(db, ctx, id, input) {
   admin(ctx);
-  const d = parse(z.object({ channel: z.enum(['email', 'sms', 'whatsapp', 'inApp', 'ivr','escalate']), enabled: z.boolean() }), input);
+  const d = parse(z.object({ channel: z.enum(['email', 'sms', 'whatsapp', 'inApp', 'ivr','escalate','smsAssistant']), enabled: z.boolean() }), input);
   const col = { email: 'email_enabled', sms: 'sms_enabled', whatsapp: 'whatsapp_enabled', inApp: 'in_app_enabled',
-    ivr:'ivr_enabled', escalate:'escalate_unconfirmed' }[d.channel];
-  if (['ivr','escalate'].includes(d.channel)) {
+    ivr:'ivr_enabled', escalate:'escalate_unconfirmed', smsAssistant:'sms_assistant_enabled' }[d.channel];
+  if (['ivr','escalate','smsAssistant'].includes(d.channel)) {
     const event = await db.val('SELECT trigger_event FROM notification_rules WHERE id=$1',[id]);
     if (!event) throw notFound('Rule');
-    if (event !== 'reminder_1h') throw badRequest('Calls apply only to one-hour reminders.');
+    if (event !== 'reminder_1h') throw badRequest('This option applies only to one-hour reminders.');
+    if (d.channel==='smsAssistant' && d.enabled && config.isProd &&
+        (!config.twilio.enabled || !/^\+[1-9]\d{7,14}$/.test(config.twilio.smsFrom) || !config.baseUrl.startsWith('https://'))) {
+      throw badRequest('Configure a two-way Twilio number and a public HTTPS address first.');
+    }
     if (d.channel==='ivr' && d.enabled && config.isProd && !config.twilio.voiceEnabled) {
       throw badRequest('Configure Twilio Voice and a public HTTPS address first.');
     }
   }
-  const channelLabel = { inApp:'in-app', sms:'SMS', ivr:'IVR calls', escalate:'unconfirmed call escalations' }[d.channel] || cap(d.channel);
+  const channelLabel = { inApp:'in-app', sms:'SMS', smsAssistant:'two-way SMS reminders', ivr:'IVR calls', escalate:'unconfirmed call escalations' }[d.channel] || cap(d.channel);
   const r = await db.one(`UPDATE notification_rules SET ${col} = $2 WHERE id = $1 RETURNING trigger_event`, [id, d.enabled]);
   if (!r) throw notFound('Rule');
   await audit(db, ctx, {

@@ -11,6 +11,7 @@ import { audit } from './events.js';
  */
 
 export const JOB_LABEL = {
+  process_sms_reply: 'Process SMS reply',
   parse_jd_file: 'Parse JD file',
   generate_ai_questions: 'Generate AI questions',
   bulk_csv_import: 'CSV import',

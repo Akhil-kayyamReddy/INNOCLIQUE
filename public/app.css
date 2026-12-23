@@ -289,6 +289,12 @@ tbody tr:hover {background:rgba(150,172,255,.04)}
 .privacy-periods strong{display:block;margin-top:5px;font-size:1.1rem}
 .privacy-periods .field{margin:0}
 .privacy-section{margin:18px 0;border-top:1px solid var(--line);padding-top:16px}
+.sms-thread summary{cursor:pointer;overflow-wrap:anywhere;line-height:1.8}
+.sms-chat{display:flex;flex-direction:column;gap:12px;margin:16px 0}
+.sms-bubble{background:var(--bg-2);border:1px solid var(--line);border-radius:12px 12px 12px 3px;padding:12px 14px;max-width:92%;align-self:flex-start;overflow-wrap:anywhere}
+.sms-bubble.incoming{align-self:flex-end;border-radius:12px 12px 3px 12px;background:rgba(32,180,220,.12)}
+.sms-bubble p{margin:6px 0;white-space:pre-wrap;line-height:1.55}
+.sms-bubble small{color:var(--muted)}
 .privacy-section p,#eraseRequest p,#reviewRequest{margin:10px 0 14px;line-height:1.6}
 .privacy-request,#privacy .list-item,#privacyQueue .card-head{flex-wrap:wrap;overflow-wrap:anywhere}
 .privacy-action{border:0;margin:0;padding:0;min-width:0}

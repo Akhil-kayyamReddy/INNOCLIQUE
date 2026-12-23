@@ -8,6 +8,7 @@ import dns from 'node:dns/promises';
 import net from 'node:net';
 import { config } from '../config.js';
 import { badRequest, decrypt } from '../lib/util.js';
+import { targets, SIMULATED_TARGET } from './aiWorkspace.js';
 
 export const MAX_ATTEMPTS = 6;
 const BACKOFF_MIN = [1, 5, 30, 120, 720]; // minutes before attempts 2..6
@@ -50,15 +51,22 @@ export async function assertSafeTarget(url) {
 /** Sends one delivery row. Updates its status; returns { ok, status, excerpt }. */
 export async function attemptDelivery(db, deliveryId) {
   const d = await db.one(
-    `SELECT d.*, w.target_url, w.signing_secret_enc, w.is_active FROM ats_webhook_deliveries d JOIN ats_webhooks w ON w.id = d.webhook_id WHERE d.id = $1`,
+    `SELECT d.*, w.target_url, w.signing_secret_enc, w.is_active, w.ai_post_call FROM ats_webhook_deliveries d
+     JOIN ats_webhooks w ON w.id=d.webhook_id AND w.tenant_id=d.tenant_id WHERE d.id=$1 FOR UPDATE OF d`,
     [deliveryId]
   );
   if (!d || d.status === 'delivered' || d.status === 'dead_letter') return { ok: d?.status === 'delivered', skipped: true };
-  if (!d.is_active) {
+  if (!d.is_active || (d.ai_post_call && !targets(d.tenant_id).includes(d.target_url))) {
     await db.query(`UPDATE ats_webhook_deliveries SET status = 'dead_letter', response_excerpt = 'Webhook disabled' WHERE id = $1`, [d.id]);
     return { ok: false, status: null, excerpt: 'Webhook disabled' };
   }
   const body = JSON.stringify({ id: d.id, type: d.event_type, created_at: d.created_at, data: d.payload_json });
+  if (d.ai_post_call && d.target_url===SIMULATED_TARGET) {
+    const secret=decrypt(d.signing_secret_enc);
+    if (!verifySignature(secret,body,sign(secret,body))) throw new Error('Simulation failed');
+    await db.query("UPDATE ats_webhook_deliveries SET status='delivered',response_excerpt='Simulated',next_retry_at=NULL WHERE id=$1",[d.id]);
+    return {ok:true,simulated:true};
+  }
   let status = null;
   let excerpt = '';
   try {
@@ -75,9 +83,10 @@ export async function attemptDelivery(db, deliveryId) {
       signal: AbortSignal.timeout(10_000)
     });
     status = res.status;
-    excerpt = (await res.text().catch(() => '')).slice(0, 500);
+    if (d.ai_post_call) await res.body?.cancel().catch(()=>{});
+    else excerpt = (await res.text().catch(() => '')).slice(0, 500);
   } catch (err) {
-    excerpt = `Network error: ${err.message}`.slice(0, 500);
+    excerpt = d.ai_post_call ? 'Post-call delivery failed' : `Network error: ${err.message}`.slice(0, 500);
   }
   const ok = status >= 200 && status < 300;
   const attempt = d.attempt_count;
@@ -98,7 +107,7 @@ export async function attemptDelivery(db, deliveryId) {
 /** Fans an outbox event out to every active webhook subscribed to it. Returns delivery ids. */
 export async function fanOut(db, evt) {
   const hooks = await db.many(
-    `SELECT id FROM ats_webhooks WHERE tenant_id = $1 AND is_active AND $2 = ANY(subscribed_events)`,
+    `SELECT id FROM ats_webhooks WHERE tenant_id = $1 AND NOT ai_post_call AND is_active AND $2 = ANY(subscribed_events)`,
     [evt.tenant_id, evt.event_name]
   );
   const ids = [];

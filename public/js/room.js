@@ -771,7 +771,7 @@ async function startAiInterview(root) {
   const replay = $('#aiReplay', root);
   const prompt = $('#spokenPrompt', root);
   let promptId = null;
-  stage.voice = speaker(root, media => stage.captureAudio?.(media));
+  stage.voice = speaker(root, media => stage.captureAudio?.(media), stage.data.voice?.locale);
   let speaking = false, paused = false, answering = false, recording = false;
   const offline = session.features.localSpeech && micBtn;
   if (offline) {

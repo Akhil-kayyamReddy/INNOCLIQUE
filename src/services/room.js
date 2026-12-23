@@ -11,7 +11,8 @@ import { sendOtpNow } from './notify.js';
 import { joinConfig } from './videosdk.js';
 import { putObject, deleteObject } from './storage.js';
 import { publish } from './realtime.js';
-import { interviewerTurn } from './ai.js';
+import { interviewerTurn, logUsage } from './ai.js';
+import { interviewerKey } from './aiWorkspace.js';
 import { loadInterview, canAccessInterview, interviewDto, completeInterview, KIT_SCOPE } from './interviews.js';
 import { ROLES, can, verifyOtp } from '../auth.js';
 
@@ -98,6 +99,8 @@ export async function getRoom(db, ctx, id) {
     FROM jobs j WHERE j.id=$1`, [iv.job_id, iv.candidate_id]) : undefined;
   return {
     details,
+    voice: isAi ? await db.one(`SELECT v.name,v.locale FROM tenant_settings s JOIN ai_voice_profiles v
+      ON v.id=s.default_voice_profile_id WHERE s.tenant_id=$1 AND v.is_active`,[iv.tenant_id]) : null,
     interview: interviewDto(iv),
     orgName: org,
     me: { role, name: ctx.name, participantId: participant?.id || null },
@@ -252,7 +255,7 @@ export async function joinRoom(db, ctx, id, input) {
   const startsCall = role === 'candidate' || role === 'host';
   if (startsCall && ['scheduled', 'invited', 'reschedule_requested'].includes(iv.status)) {
     await db.query(`UPDATE interviews SET status = 'in_progress', actual_started_at = COALESCE(actual_started_at, NOW()) WHERE id = $1`, [id]);
-    await completeTasksFor(db, ctx, { interviewId:id, categories:['reminder_followup'], note:'Interview started' });
+    await completeTasksFor(db, ctx, { interviewId:id, categories:['reminder_followup','sms_followup'], note:'Interview started' });
   }
 
   // Browser observations are advisory. They are never treated as identity proof.
@@ -495,7 +498,7 @@ export async function aiTurn(ctx, id, input = {}) {
       return { iv, questions, transcript, state, retry };
     }
     if (answer) transcript.push({ speaker_role:'candidate', speaker_name:iv.candidate_name, transcript_text:answer });
-    return { iv, questions, transcript, state, answerAt };
+    return { iv, questions, transcript, state, answerAt, apiKey:await interviewerKey(db,iv.tenant_id) };
   });
   if (prep.state.done) return { say: null, done: true };
   const previous = prep.transcript.at(-1);
@@ -505,7 +508,8 @@ export async function aiTurn(ctx, id, input = {}) {
   }
   const turn = await interviewerTurn({
     jobTitle: prep.iv.job_title, candidateName: prep.iv.candidate_name, questions: prep.questions, transcript: prep.transcript,
-    state: prep.state, tenantId: prep.iv.tenant_id, interviewId: id
+    state: prep.state, tenantId: prep.iv.tenant_id, interviewId: id, apiKey:prep.apiKey,
+    onUsage:usage=>withTx(ctx,db=>logUsage(db,ctx.tenantId,usage,id)).catch(()=>{})
   });
   return withTx(ctx, async (db) => {
     const next = {
