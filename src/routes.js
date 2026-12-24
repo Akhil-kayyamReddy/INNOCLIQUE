@@ -151,6 +151,7 @@ api.post('/candidates/:id/merge', HIRING, tx((db, ctx, req) => merge.mergeCandid
 api.get('/candidates/:id', HIRING, tx((db, ctx, req) => candidates.getCandidate(db, ctx, req.params.id)));
 api.post('/candidates/:id/documents', HIRING, upload, tx((db, ctx, req) => docs.uploadCandidateDocument(db, ctx, req.params.id, fileOf(req), { docType: req.query.type || 'resume' })));
 api.get('/candidates/:id/documents/:docId', HIRING, tx(async (db, ctx, req, res) => sendFile(res, await docs.downloadCandidateDocument(db, ctx, req.params.id, req.params.docId))));
+api.post('/candidates/:id/documents/:docId/rematch', HIRING, tx((db, ctx, req) => docs.rematchResume(db, ctx, req.params.id, req.params.docId)));
 api.delete('/candidates/:id/documents/:docId', HIRING, tx((db, ctx, req) => docs.deleteCandidateDocument(db, ctx, req.params.id, req.params.docId)));
 api.post('/applications/:id/stage', HIRING, tx((db, ctx, req) => candidates.setStage(db, ctx, req.params.id, req.body)));
 api.patch('/applications/:id/source', allow('org_admin','recruiter'), tx((db,ctx,req) => candidates.setSource(db,ctx,req.params.id,req.body)));

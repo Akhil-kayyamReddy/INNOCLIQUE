@@ -139,6 +139,7 @@ authRouter.get('/me', async (req, res) => {
   const ctx = req.ctx;
   const features = {
     aiWorkspace: true,
+    resumeClaude: config.ai.resumeClaude,
     smsAssistant: true,
     ai: config.ai.enabled, videosdk: config.videosdk.enabled, email: config.email.enabled, sms: config.twilio.enabled,
     localSpeech: hasLocalSpeech(req), expertSignup: config.expertSignup, ivr: config.twilio.voiceEnabled,

@@ -79,7 +79,7 @@ export async function getJob(db, ctx, id) {
     inBank: Boolean(q.source_bank_id)
   }));
   const apps = await db.many(
-    `SELECT a.id, a.stage, a.ai_match_score, a.ai_match_rationale, c.id AS candidate_id, c.full_name, c.email,
+    `SELECT a.id, a.stage, a.ai_match_score, a.ai_match_rationale, a.match_engine, c.id AS candidate_id, c.full_name, c.email,
        (SELECT row_to_json(x) FROM (
           SELECT i.id, i.interview_mode, i.scheduled_start_at, i.timezone, i.status, u.full_name AS interviewer
           FROM interviews i LEFT JOIN users u ON u.id = i.interviewer_user_id
@@ -91,7 +91,7 @@ export async function getJob(db, ctx, id) {
     [id]
   );
   job.applications = apps.map((a) => ({
-    id: a.id, stage: cap(a.stage), match: a.ai_match_score, matchRationale: a.ai_match_rationale,
+    id: a.id, stage: cap(a.stage), match: a.ai_match_score, matchRationale: a.ai_match_rationale, engine:a.match_engine,
     candidate: { id: a.candidate_id, name: a.full_name, email: a.email },
     interview: a.interview ? {
       id: a.interview.id, mode: MODE_LABEL[a.interview.interview_mode], status: cap(a.interview.status).replace('_', ' '),

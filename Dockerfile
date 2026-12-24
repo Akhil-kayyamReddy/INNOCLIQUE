@@ -1,6 +1,7 @@
 # Innoclique web app / worker image. The same image runs `node src/server.js`
 # (web) and `node src/worker.js` (background worker).
 FROM node:22-alpine
+RUN apk add --no-cache poppler-utils tesseract-ocr tesseract-ocr-data-eng
 WORKDIR /app
 ENV NODE_ENV=production
 COPY package.json package-lock.json ./

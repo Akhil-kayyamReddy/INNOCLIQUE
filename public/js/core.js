@@ -38,6 +38,11 @@ export const uploadFile = (path, file, headers = {}) => api(path, {
 });
 export const fmtSize = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 export const DOC_ACCEPT = '.pdf,.docx,.txt,.md,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain';
+export const RESUME_ACCEPT = DOC_ACCEPT + ',.jpg,.jpeg,.png,image/png,image/jpeg';
+export const matchEngine = engine => ({claude:'Claude assisted',rules:'Skill rules',fallback:'Skill rules · Claude unavailable'})[engine] || '';
+export const resumeNotice = () => session.features.resumeClaude
+  ? 'Claude receives filtered résumé text and job skills. Check the evidence before making a decision.'
+  : 'Matching uses local skill rules. Claude assistance is off.';
 
 export const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 export const initials = (s) => String(s || 'U').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase() || 'U';

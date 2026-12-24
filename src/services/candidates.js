@@ -20,7 +20,7 @@ export async function listCandidates(db, ctx, { search = '' } = {}) {
   assertHiring(ctx);
   const rows = await db.many(
     `SELECT c.id, c.full_name, c.email, c.phone_e164, c.resume_summary, c.created_at,
-       a.id AS application_id, a.stage, a.ai_match_score, j.id AS job_id, j.title AS job_title,
+       a.id AS application_id, a.stage, a.ai_match_score, a.match_engine, j.id AS job_id, j.title AS job_title,
        (SELECT COUNT(*) FROM applications x WHERE x.candidate_id = c.id) AS application_count
      FROM candidates c
      LEFT JOIN LATERAL (SELECT * FROM applications a WHERE a.candidate_id = c.id ORDER BY a.updated_at DESC LIMIT 1) a ON TRUE
@@ -32,7 +32,7 @@ export async function listCandidates(db, ctx, { search = '' } = {}) {
   return rows.map((c) => ({
     id: c.id, name: c.full_name, email: c.email, phone: c.phone_e164, resume: c.resume_summary,
     applicationId: c.application_id, jobId: c.job_id, jobTitle: c.job_title, stage: cap(c.stage) || 'Applied',
-    match: c.ai_match_score, applicationCount: Number(c.application_count), createdAt: c.created_at
+    match: c.ai_match_score, engine:c.match_engine, applicationCount: Number(c.application_count), createdAt: c.created_at
   }));
 }
 
@@ -53,7 +53,7 @@ export async function getCandidate(db, ctx, id) {
   const c = await db.one('SELECT * FROM candidates WHERE id = $1 AND deleted_at IS NULL', [id]);
   if (!c) throw await mergedNotFound(db, id);
   const applications = await db.many(
-    `SELECT a.id, a.stage, a.ai_match_score, a.ai_match_rationale, a.source, a.acquisition_source, a.created_at, j.id AS job_id, j.title AS job_title
+    `SELECT a.id, a.stage, a.ai_match_score, a.ai_match_rationale, a.match_engine, a.source, a.acquisition_source, a.created_at, j.id AS job_id, j.title AS job_title
      FROM applications a JOIN jobs j ON j.id = a.job_id WHERE a.candidate_id = $1 ORDER BY a.updated_at DESC`,
     [id]
   );
@@ -77,7 +77,7 @@ export async function getCandidate(db, ctx, id) {
     experienceYears: c.total_experience_yrs, resume: c.resume_summary, otpVerified: c.otp_verified, source: c.ats_source,
     jobId: primary?.job_id, jobTitle: primary?.job_title, stage: cap(primary?.stage), match: primary?.ai_match_score,
     applications: applications.map((a) => ({ id: a.id, jobId: a.job_id, jobTitle: a.job_title, stage: cap(a.stage), match: a.ai_match_score,
-      rationale: a.ai_match_rationale, source: a.source, acquisitionSource: isSelf ? undefined : a.acquisition_source })),
+      rationale: a.ai_match_rationale, engine:a.match_engine, source: a.source, acquisitionSource: isSelf ? undefined : a.acquisition_source })),
     interviews: interviews.map((i) => ({
       id: i.id, mode: MODE_LABEL[i.interview_mode], status: cap(i.status).replace('_', ' '), jobId: i.job_id, jobTitle: i.job_title,
       ...localParts(i.scheduled_start_at, i.timezone), tz: tzShort(i.timezone),

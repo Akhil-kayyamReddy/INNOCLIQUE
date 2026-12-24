@@ -19,6 +19,8 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: Install local résumé OCR tools
+        run: sudo apt-get update && sudo apt-get install -y poppler-utils tesseract-ocr tesseract-ocr-eng
       - name: Start PostgreSQL with pgvector and both database roles
         run: docker compose up -d --wait --wait-timeout 120 db
       - name: Check database setup and repeated migration

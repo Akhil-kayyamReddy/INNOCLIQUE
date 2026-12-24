@@ -6,6 +6,7 @@ import { can, ROLES } from '../auth.js';
 import { addCandidate, acquisitionSource } from './candidates.js';
 import { readUpload, uploadCandidateDocument } from './documents.js';
 import { matchCandidate } from './ai.js';
+import { assistResume } from './resumeMatch.js';
 import { audit } from './events.js';
 
 const emailField = z.string().trim().max(254).toLowerCase().email();
@@ -14,6 +15,7 @@ const profile = z.object({
   name: z.string().trim().min(2).max(120).regex(/^[^\p{Cc}]+$/u),
   candidateId: z.string().uuid().nullable(),
   primaryId: z.string().uuid().nullable(),
+  scanReviewed: z.boolean().default(false),
   acquisitionSource
 }).strict();
 
@@ -55,9 +57,11 @@ function contact(text) {
   }
   const email = emails.size === 1 ? [...emails][0] : '';
   let name = '';
-  for (const raw of text.split('\n',4)) {
+  for (const raw of text.split('\n',10).filter(s=>s.trim()).slice(0,4)) {
     const line = raw.slice(0,400).trim().replace(/^(?:full )?name\s*[:\-]\s*/i,'')
       .split(/\s+(?:[-–—]|e-?mail\b|phone\b|mobile\b)|[|•·,]|\S+@\S+/i)[0].trim();
+    // OCR can turn a decorative rule above the name into repeated characters.
+    if (/^(.)\1{2,}$/u.test(line) || /^[^\p{L}\p{N}]+$/u.test(line)) continue;
     if (/^(?:curriculum vitae|resume|résumé|cv|profile|summary|contact|experience|skills|education|references|professional summary)(?:$|[\s:])/i.test(line)) continue;
     if (/^[\p{L}\p{M}.'’\-]+(?: [\p{L}\p{M}.'’\-]+){1,4}$/u.test(line) && line.length <= 120) name = line;
     if (line) break;
@@ -67,12 +71,15 @@ function contact(text) {
 
 export async function preview(db, ctx, jobId, file) {
   const job = await getJob(db,ctx,jobId);
-  const {text} = await readUpload(file);
+  const {text,ocrPages} = await readUpload(file,true);
   const fields = contact(text);
   const existing = fields.email ? await findProfile(db,ctx,job.id,fields.email) : null;
-  const score = text && await matchCandidate(db, {mustHave:job.must_have_skills || [],
+  const assistance = await assistResume(db,ctx,text,fields.name,[job]);
+  const score = text && await matchCandidate(db, {assistance,mustHave:job.must_have_skills || [],
     niceToHave:job.nice_to_have_skills || [], resumeText:text, jobTitle:job.title});
-  return {...fields,existing,noText:!text,match:score ? score.score : null,rationale:score ? score.rationale : ''};
+  return {...fields,existing,noText:!text,ocrPages,ocrPreview:ocrPages ? text.slice(0,4000) : '',
+    engine:score?.engine || null,evidence:assistance.evidence || [],
+    match:score ? score.score : null,rationale:score ? score.rationale : ''};
 }
 
 export async function importResume(db, ctx, jobId, file, header) {
@@ -98,8 +105,9 @@ export async function importResume(db, ctx, jobId, file, header) {
     refs:{candidate_id:id,job_id:job.id}});
   // Use the normal storage, retention and scoring path. A rejected document
   // rolls back any newly created profile and application in this transaction.
-  const doc = await uploadCandidateDocument(db,ctx,id,file,{requireText:!result.duplicate});
+  const doc = await uploadCandidateDocument(db,ctx,id,file,{requireText:!result.duplicate,scanReviewed:d.scanReviewed});
   const score = doc.rescored.find(r=>r.applicationId===result.applicationId);
   return {action,candidateId:id,applicationId:result.applicationId,documentId:doc.document.id,
-    match:score?.after ?? null,rationale:score?.rationale || '',noText:doc.noText};
+    match:score?.after ?? null,rationale:score?.rationale || '',engine:score?.engine || null,
+    ocrPages:doc.document.ocrPages,noText:doc.noText};
 }

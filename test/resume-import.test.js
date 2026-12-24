@@ -32,6 +32,8 @@ test('previews PDF, Word and ambiguous contacts without saving an application',a
   const w=ok(await recruiter.upload(base+'/preview',word,'cv.docx'));
   assert.equal(w.name,'Amélie Roy');
   assert.equal(w.email,'amelie@example.org');
+  const noisy=ok(await recruiter.upload(base+'/preview',Buffer.from('SSS\n\nMira Nair\nmira@example.org'),'scan.txt'));
+  assert.equal(noisy.name,'Mira Nair');
   const ambiguous=ok(await admin.upload(base+'/preview',Buffer.from('Nia Ray\nnia@example.org\nref@example.org'),'cv.txt'));
   assert.equal(ambiguous.multipleEmails,true);
   assert.equal(ambiguous.email,'');

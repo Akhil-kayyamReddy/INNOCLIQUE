@@ -122,10 +122,13 @@ export async function generateQuestions({ title, department = '', description = 
 }
 
 /* ------------------------------------------------------------------ matching */
-export async function matchCandidate(db, { mustHave = [], niceToHave = [], resumeText = '', jobTitle = '' }) {
+export async function matchCandidate(db, { mustHave = [], niceToHave = [], resumeText = '', jobTitle = '', assistance }) {
   const found = new Set(await extractSkills(db, resumeText));
   const must = mustHave.map((s) => s.toLowerCase());
   const nice = niceToHave.map((s) => s.toLowerCase());
+  const relevant = new Set([...must,...nice]);
+  const added = (assistance?.skills || []).filter(s=>relevant.has(s) && !found.has(s));
+  for (const skill of added) found.add(skill);
   const matched = must.filter((s) => found.has(s));
   const niceMatched = nice.filter((s) => found.has(s));
   const yrs = Number((String(resumeText).match(/(\d{1,2})\s*\+?\s*(?:yrs|years)/i) || [])[1] || 0);
@@ -135,7 +138,8 @@ export async function matchCandidate(db, { mustHave = [], niceToHave = [], resum
   const rationale = must.length
     ? `Matched ${matched.length}/${must.length} must-have skills for ${jobTitle || 'the role'}${matched.length ? ` (${matched.join(', ')})` : ''}${missing.length ? `; not evidenced: ${missing.join(', ')}` : ''}${yrs ? `; ${yrs} yrs experience` : ''}.`
     : 'No must-have skills defined on the job; scored on general profile.';
-  return { score, rationale, matched, missing, engine: 'rules' };
+  const detail = added.length ? ` Claude identified additional evidence for ${added.join(', ')}.` : '';
+  return { score, rationale:rationale+detail, matched, missing, engine: assistance?.engine || 'rules' };
 }
 
 /* ------------------------------------------------------------------ feedback */

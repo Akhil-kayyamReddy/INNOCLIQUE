@@ -149,7 +149,7 @@ Neither the dev sign-in nor the on-screen OTP exists in production
 | **Overview** | KPIs, upcoming interviews, pipeline and open tasks per role. Platform admins get a cross-tenant view. |
 | [**Hiring Analytics**](docs/hiring-analytics.md) | Recruiters and organization admins can compare recruiting sources and entry methods, filter by job and application date, and export conversion results. |
 | **Jobs** | Create jobs with interview rounds (Human video / AI voice / AI avatar), typing the description or uploading a JD file (PDF, Word or text) that pre-fills the form and stays attached to the job. Preview and generate questions. Change the job's status. Move applicants between stages. See the per-job scoreboard and timeline. |
-| [**Batch résumé import**](docs/resume-import.md) | Start from any job, including an empty pipeline. Review up to 25 files, correct extracted names and emails, confirm existing profiles and check skill matches before saving. |
+| [**Batch résumé import**](docs/resume-import.md) | Review up to 25 files, including scanned PDFs and images. Confirm contact details and OCR text, review skill evidence and recheck existing primary résumés. |
 | **Candidates** | Add a candidate (resume scored against the job's must-have skills). Upload resumes, portfolios and ID proof (PDF, Word or text, up to 5 MB): the text is extracted, a new resume re-scores every application, downloads are audited, and files are deleted after the retention period. Import a CSV, with duplicate and invalid-row reporting. Message a candidate (email/SMS/WhatsApp). View the full timeline. |
 | **Interviews** | Schedule, reschedule, cancel and resend invites. Overlaps are refused for both the interviewer and the candidate, including under concurrent requests (enforced by a database exclusion constraint). Candidates can ask for a new time. |
 | **Interviewer accept/decline** | Each human interview waits for its interviewer to **Accept** or **Decline** (with a reason) from Assigned Interviews. Booking yourself counts as accepted; moving the time or assigning someone new asks again. A decline takes the interviewer off the interview and frees their slot, keeps the time without telling the candidate, alerts and emails whoever booked it, and opens a "Find a new interviewer" task. The task closes when someone is assigned (Interviews → Assign Interviewer) or the interview is cancelled. Candidates never see the response or the reason. |
@@ -179,6 +179,7 @@ app reads `.env` from the project root if one exists.
 | Integration | Set | Without it |
 |---|---|---|
 | **Claude** (questions, AI interviewer, feedback drafts, reports, Copilot) | `ANTHROPIC_API_KEY` (model: `AI_MODEL`, default `claude-opus-5-5`) | Deterministic rules engine. Every AI feature still works, more simply. |
+| [**Claude-assisted résumé matching**](docs/resume-import.md) | `RESUME_CLAUDE_ENABLED=true`, `ANTHROPIC_API_KEY`, `AI_MODEL` and `DEV_LOGIN=false` | Local skill rules remain active when Claude is disabled or unavailable. |
 | **VideoSDK** (rooms, optional human captions) | `VIDEOSDK_API_KEY`, `VIDEOSDK_SECRET` | In-browser room: local camera, shared live events over SSE. No remote video between people. |
 | **Email** (Amazon SES) | `SES_FROM_EMAIL`, AWS credentials, `AWS_REGION` | Dev outbox: messages print to the server console and appear in the delivery log as "not sent". |
 | **SMS / WhatsApp** (Twilio) | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_SMS_FROM`, `TWILIO_WHATSAPP_FROM` | Dev outbox. |
@@ -546,12 +547,12 @@ These are stated plainly so nothing is mistaken for finished.
 - **SES delivery, bounce and complaint handling** requires the worker queue and identity notification settings described in [release verification](docs/release-verification.md). The seed uses demo events.
 - **Billing is sandbox-only.** Top-ups, plan purchases, downloadable invoice summaries and simulated expert settlements are available. Live charges, recurring mandates, refunds, tax invoices and bank transfers remain outside this implementation.
 - **Semantic search / RAG over resumes is not implemented.** The schema's
-  pgvector columns are unused. Resume matching uses the skills taxonomy,
-  job requirements and years of experience found in the text.
+  pgvector columns are unused. The skill matcher can use [optional Claude
+  evidence and local OCR](docs/resume-import.md) with the existing score formula.
 - **Uploaded files are not virus-scanned.** The type is checked from the
-  content (PDF, Word .docx or UTF-8 text only), files are capped at 5 MB and
-  always downloaded as attachments, never displayed inline. Scanned (image-only)
-  PDFs are stored, but no text is read from them (there is no OCR).
+  content (PDF, DOCX or UTF-8 text, plus JPG and PNG for résumés). Files
+  are capped at 5 MB and downloaded as attachments. Native installations
+  need Poppler and Tesseract with English data for résumé OCR.
 - **Live captions and dictation** depend on the browser's Web Speech API. It
   is not available in Firefox, and Chrome sends the audio to Google for
   recognition.

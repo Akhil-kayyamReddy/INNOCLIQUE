@@ -1,4 +1,4 @@
-import { $, $$, esc, openModal, onModalClose, refresh, uploadFile, DOC_ACCEPT, fmtSize, post } from '../core.js';
+import { $, $$, esc, openModal, onModalClose, refresh, uploadFile, RESUME_ACCEPT, fmtSize, post, matchEngine, resumeNotice } from '../core.js';
 import { sourceField } from './hiringAnalytics.js';
 
 export function compareCandidates(applications) {
@@ -42,10 +42,11 @@ export function bulkResumes(job) {
   const box = openModal('Import résumés', `
     <div class="resume-batch">
       <p><b>${esc(job.title)}</b> · Review each profile before importing. New applications start at Applied.</p>
+      <p class="sub">${esc(resumeNotice())}</p>
       <div class="field-row">
         <div class="field"><label for="resumeFiles">Up to 25 files · 5 MB each</label>
-          <input type="file" multiple id="resumeFiles" accept="${DOC_ACCEPT}" class="input">
-          <small>PDF, Word (.docx) or text</small></div>
+          <input type="file" multiple id="resumeFiles" accept="${RESUME_ACCEPT}" class="input">
+          <small>PDF, DOCX, text, JPG or PNG · English OCR for up to 6 scanned pages</small></div>
         ${sourceField(true)}
       </div>
       <div id="resumeMatches"></div>
@@ -102,6 +103,19 @@ export function bulkResumes(job) {
     select.value = data.existing || data.noText ? '' : 'new';
     $('option[value=new]',select).disabled = data.noText;
     $('[data-match]',el).textContent = data.noText ? 'No text' : data.match+'% match';
+    $('[data-engine]',el).textContent = matchEngine(data.engine);
+    if (data.evidence?.length) {
+      $('[data-evidence]',el).hidden = false;
+      $('[data-evidence] ul',el).innerHTML = data.evidence.map(hit =>
+        `<li><b>${esc(hit.skill)}</b> · “${esc(hit.quote)}”</li>`).join('');
+    }
+    const review = $('[data-reviewed]',el);
+    if (data.ocrPages) {
+      $('[data-ocr]',el).hidden = false;
+      $('[data-ocr] summary',el).textContent = `Review OCR text · ${data.ocrPages} scanned ${data.ocrPages===1?'page':'pages'}`;
+      $('[data-ocr] pre',el).textContent = data.ocrPreview;
+      review.onchange = show;
+    }
     $('[data-reason]',el).textContent = data.rationale || 'No readable text. Attach to an existing application without rescoring, or choose a text-based file.';
 
     let lookup = 0;
@@ -136,6 +150,10 @@ export function bulkResumes(job) {
         }
       } else if (!r.skipped) {
         note.textContent = data.existing ? data.existing.email+' belongs to '+data.existing.name+'. Select the profile to confirm.' : 'Select a candidate or skip this file.';
+      }
+      if (data.ocrPages && r.profile) {
+        if (review.checked) r.profile.scanReviewed = true;
+        else r.profile = null;
       }
       update();
     }
@@ -186,9 +204,14 @@ export function bulkResumes(job) {
       const el = document.createElement('section');
       el.className = 'resume-entry';
       el.innerHTML = `<div class="resume-head"><b>${esc(file.name)}</b><span class="sub">${fmtSize(file.size)}</span>
-          <span class="badge b-blue" data-match>Reading…</span></div>
+          <span class="sub" data-engine></span><span class="badge b-blue" data-match>Reading…</span></div>
         <p data-reason class="sub"></p>
         <div data-editor hidden>
+          <details data-evidence hidden><summary>Review Claude’s skill evidence</summary><ul></ul></details>
+          <div data-ocr hidden>
+            <details open><summary></summary><pre class="doc-text"></pre></details>
+            <label class="check-row"><input type="checkbox" data-reviewed>I checked the recognized text and contact details.</label>
+          </div>
           <label class="field">Import as<select class="input" data-person>
             <option value="">Choose a profile</option><option value="new">New candidate</option><option value="skip">Skip this file</option>
           </select></label>
@@ -242,6 +265,7 @@ export function bulkResumes(job) {
         const score = $('[data-match]',row.el);
         score.className = 'badge b-green';
         score.textContent = result.noText ? 'Saved' : result.match+'% match';
+        $('[data-engine]',row.el).textContent = matchEngine(result.engine);
         $('[data-reason]',row.el).textContent = result.rationale;
         note.textContent = label+' · '+row.profile.name;
         row.el.classList.add('resume-done');

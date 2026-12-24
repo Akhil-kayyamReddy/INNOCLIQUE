@@ -27,6 +27,14 @@ code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--ra
 .resume-head .badge{margin-left:auto}
 .resume-entry :is([data-editor],p:not(:empty)){margin-top:8px}
 .resume-entry [data-note]{color:var(--amber)}
+.resume-entry [data-ocr]{margin:10px 0;border-top:1px solid var(--line-2);padding-top:10px}
+.resume-entry [data-ocr] summary{cursor:pointer;color:var(--brand-dark);font-size:.86rem;font-weight:600}
+.resume-entry [data-ocr] pre{max-height:158px;white-space:pre-wrap;overflow:auto;margin:8px 0}
+.resume-entry [data-ocr] .check-row{margin-top:10px}
+.resume-entry [data-engine]{color:var(--copy)}
+.resume-entry [data-evidence]{margin:10px 0;color:var(--copy)}
+.resume-entry [data-evidence] summary{cursor:pointer;color:var(--brand-dark)}
+.resume-entry [data-evidence] ul{padding:6px 0 0 18px}
 .resume-done [data-note]{color:var(--ok)}
 .resume-actions{position:sticky;bottom:-20px;background:var(--card);border-top:1px solid var(--line-2);margin-top:16px;padding:14px 0;justify-content:space-between}
 .resume-actions .sub{margin:0}
