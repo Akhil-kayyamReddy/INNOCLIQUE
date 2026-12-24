@@ -9,6 +9,8 @@ export const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
 const MAX_TEXT = 100_000;
 
 export const KINDS = {
+  png: { mime: 'image/png', label: 'PNG' },
+  jpeg: { mime: 'image/jpeg', label: 'JPEG' },
   pdf: { mime: 'application/pdf', label: 'PDF' },
   docx: { mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', label: 'Word' },
   txt: { mime: 'text/plain; charset=utf-8', label: 'Text' }
@@ -82,7 +84,7 @@ function docxText(buf) {
     .replace(/<[^>]+>/g, ''));
 }
 
-const tidy = (s) => s.replace(/\r\n?/g, '\n').replace(/[ \t\f\v]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, MAX_TEXT);
+export const tidy = (s) => s.replace(/\r\n?/g, '\n').replace(/[ \t\f\v]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, MAX_TEXT);
 
 /** Plain text of a supported upload. Throws (with a user-facing message) when it cannot be read. */
 export async function extractText(buf, kind) {

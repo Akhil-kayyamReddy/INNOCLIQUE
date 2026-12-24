@@ -14,6 +14,7 @@ Object.assign(process.env, {
   DEV_SHOW_OTP: 'true',
   // Tests are deterministic: no external providers, Claude falls back to the rules engine.
   ANTHROPIC_API_KEY: '',
+  RESUME_CLAUDE_ENABLED:'false',
   GOOGLE_CLIENT_ID:'', GOOGLE_CLIENT_SECRET:'',
   AI_CALLBACK_TARGETS: '{}',
   VIDEOSDK_API_KEY: '',

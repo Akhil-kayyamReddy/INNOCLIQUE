@@ -3,6 +3,7 @@ import {createRequire} from 'node:module';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import {makePdf,makeDocx} from '../test/fixtures.js';
+import {scanFixture} from '../test/scan-fixtures.js';
 import {BASE,startTestServer,stopTestServer,seedId} from '../test/helpers.js';
 const {chromium}=createRequire(import.meta.url)('playwright');
 for(const value of [process.env.DATABASE_URL,process.env.MIGRATION_DATABASE_URL]) {
@@ -83,8 +84,68 @@ try {
   await p.click('#startBatch');
   await p.getByText('1 imported · 1 skipped',{exact:true}).waitFor();
   await rows.first().getByText('Résumé updated · Mira Nair').waitFor();
+  await p.click('[data-close-modal]');
+  await p.click('#bulkResumes');
+  const scan=scanFixture(['Rita Shah','rita.demo@example.org','6 years building React and TypeScript applications','Maintained PostgreSQL databases and Node.js APIs']);
+  await p.setInputFiles('#resumeFiles',[upload('Rita-Shah-scan.pdf',scan)]);
+  await p.waitForSelector('[data-reviewed]');
+  assert.equal(await p.inputValue('[data-email]'),'rita.demo@example.org');
+  assert.equal(await p.isDisabled('#startBatch'),true);
+  assert.equal(await p.textContent('[data-engine]'),'Skill rules');
+  await capture(p,'OCR');
+  await p.setViewportSize({width:390,height:844});
+  await capture(p,'OCR-Mobile');
+  await p.fill('[data-name]','Rita Shah');
+  await p.check('[data-reviewed]');
+  await p.click('#startBatch');
+  await p.getByText('1 imported',{exact:true}).waitFor();
+  await p.click('[data-close-modal]');
+  await p.setViewportSize({width:1440,height:980});
+  await p.getByRole('link',{name:'Rita Shah',exact:true}).first().click();
+  await p.waitForSelector('[data-rematch]');
+  const completed=p.waitForResponse(r=>r.url().endsWith('/rematch'));
+  await p.click('[data-rematch]');
+  assert.equal((await completed).status(),200);
+  await p.getByText('OCR · 1 page',{exact:true}).waitFor();
+  // Exercise the Claude review UI locally. Block all model network traffic
+  // and supply an evidence response against the real seeded requirements.
+  const {config}=await import('../src/config.js');
+  const original=globalThis.fetch;
+  let calls=0;
+  globalThis.fetch=async (target,options)=>{
+    assert.ok(String(target).startsWith('https://api.anthropic.com/'));
+    calls++;
+    const request=JSON.parse(options.body);
+    const payload=JSON.parse(request.messages[0].content);
+    const skill=payload.requirements.find(s=>s.skill==='aws lambda');
+    assert.ok(skill);
+    return Response.json({stop_reason:'end_turn',usage:{input_tokens:10,output_tokens:8},
+      content:[{type:'text',text:JSON.stringify({matches:[{index:skill.index,quote:'deployed functions on Lambda'}]})}]});
+  };
+  config.ai.resumeMatching=true;
+  config.ai.apiKey='local-fixture';
+  try {
+    await p.goto(BASE+'/#/jobs/'+seedId('job-1'));
+    await p.reload();
+    await p.click('#bulkResumes');
+    await p.setInputFiles('#resumeFiles',[upload('Fictional-profile.txt',
+      Buffer.from('Lena Hart\nlena@example.org\nBuilt React and TypeScript applications and deployed functions on Lambda.'))]);
+    await p.waitForSelector('[data-evidence] summary');
+    await p.click('[data-evidence] summary');
+    assert.equal(await p.textContent('[data-engine]'),'Claude assisted');
+    assert.match(await p.textContent('[data-evidence] ul'),/deployed functions on Lambda/);
+    await capture(p,'Mock-Claude');
+    await p.click('#startBatch');
+    await p.getByText('1 imported',{exact:true}).waitFor();
+    assert.equal(await p.textContent('[data-engine]'),'Claude assisted');
+    assert.equal(calls,1);
+  } finally {
+    config.ai.apiKey='';
+    config.ai.resumeMatching=false;
+    globalThis.fetch=original;
+  }
   assert.deepEqual(errors,[]);
-  console.log('PDF, Word and text review, duplicate control, corrections, existing profile, mobile import and job refresh passed.');
+  console.log('Batch review, corrections, real scan OCR, mobile confirmation, recheck and simulated Claude evidence passed.');
 } finally {
   await browser?.close();
   await stopTestServer();

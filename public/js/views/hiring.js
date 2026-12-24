@@ -3,7 +3,7 @@
 import {
   api, post, patch, del, esc, $, $$, toast, fail, openModal, closeModal, bindForm, busy, confirmModal, go, refresh,
   modeBadge, statusBadge, timelineCard, fmtDateTime, fmtMs, todayOffset, tzLabel, plural, session, isHiring, isCandidate,
-  INTERVIEWER_ROLES, uploadFile, fmtSize, DOC_ACCEPT
+  INTERVIEWER_ROLES, uploadFile, fmtSize, DOC_ACCEPT, RESUME_ACCEPT, matchEngine, resumeNotice
 } from '../core.js';
 import { compareCandidates, bulkResumes } from './applicants.js';
 import { sourceField, sourceEditor } from './hiringAnalytics.js';
@@ -161,7 +161,7 @@ async function jobDetail(id) {
     const live = iv && ['Scheduled', 'In progress', 'Reschedule requested', 'Invited'].includes(iv.status);
     return `<tr>
       <td><a href="#/candidates/${esc(a.candidate.id)}"><b>${esc(a.candidate.name)}</b></a><span class="sub">${esc(a.candidate.email)}</span></td>
-      <td><span class="badge b-blue" title="${esc(a.matchRationale || '')}">${a.match ?? '—'}% match</span></td>
+      <td><span class="badge b-blue" title="${esc(a.matchRationale || '')}">${a.match ?? '—'}% match</span><span class="sub">${esc(matchEngine(a.engine))}</span></td>
       <td><select class="input input-sm" data-stage-app="${esc(a.id)}">${STAGES.map((s) => `<option value="${s}" ${cap(s) === a.stage ? 'selected' : ''}>${cap(s)}</option>`).join('')}</select></td>
       <td>${iv ? `<div>${modeBadge(iv.mode)}<span class="sub" style="margin-top:3px">${iv.date ? `${esc(iv.date)} · ${esc(iv.time)} ${esc(iv.tz)} · ${esc(iv.interviewer)}` : "No time reserved"} (${esc(iv.status)})</span></div>` : '<span class="sub">Not scheduled yet</span>'}</td>
       <td>${a.scoreboard?.total != null && a.scoreboard.rounds > 0 ? `<b>#${a.scoreboard.rank ?? '—'}</b> · ${Math.round(a.scoreboard.total)}<span class="sub">${esc(a.scoreboard.verdict || '')}</span>` : '<span class="sub">—</span>'}</td>
@@ -370,7 +370,7 @@ export async function candidates({ params }) {
   const rows = (items) => items.map((c) => `<tr>
     <td><a href="#/candidates/${esc(c.id)}"><b>${esc(c.name)}</b></a>${dupIds.has(c.id) ? ' <span class="badge b-amber">Possible duplicate</span>' : ''}<span class="sub">${esc(c.email)}${c.resume ? ` · ${esc(c.resume)}` : ''}</span></td>
     <td>${esc(c.jobTitle || 'Unassigned')}${c.applicationCount > 1 ? `<span class="sub">+${c.applicationCount - 1} more</span>` : ''}</td>
-    <td><span class="badge b-blue">${c.match ?? '—'}%</span></td>
+    <td><span class="badge b-blue">${c.match ?? '—'}%</span><span class="sub">${esc(matchEngine(c.engine))}</span></td>
     <td><span class="badge b-gray">${esc(c.stage || '—')}</span></td>
     <td><div class="btn-row"><a class="btn btn-sm" href="#/candidates/${esc(c.id)}">Open</a><button type="button" class="btn btn-sm btn-primary" data-sched-cand="${esc(c.id)}" data-job="${esc(c.jobId || '')}">Schedule</button></div></td>
   </tr>`).join('') || '<tr><td colspan="5">No matching candidates.</td></tr>';
@@ -431,7 +431,7 @@ async function candidateDetail(id) {
         <div class="card">
           <div class="card-head"><div><h2>Applications (${c.applications.length})</h2></div></div>
           ${c.applications.map((a) => `<div class="list-item">
-            <div><a href="#/jobs/${esc(a.jobId)}"><b>${esc(a.jobTitle)}</b></a><span class="sub">${esc(a.rationale || '')}</span>
+            <div><a href="#/jobs/${esc(a.jobId)}"><b>${esc(a.jobTitle)}</b></a><span class="sub">${esc(matchEngine(a.engine))}</span><span class="sub">${esc(a.rationale || '')}</span>
               ${['org_admin','recruiter'].includes(session.me.role)?sourceEditor(a):''}</div>
             <div class="btn-row"><span class="badge b-blue">${a.match ?? '—'}%</span>
               <select class="input input-sm" data-stage-app="${esc(a.id)}">${STAGES.map((s) => `<option value="${s}" ${cap(s) === a.stage ? 'selected' : ''}>${cap(s)}</option>`).join('')}</select></div>
@@ -451,17 +451,19 @@ async function candidateDetail(id) {
       </div>
       <div class="card">
         <div class="card-head">
-          <div><h2>Resume & Documents (${c.documents.length})</h2><p>PDF, Word or text up to 5 MB. A new resume is read automatically and re-scores the AI match; files are deleted after your retention period.</p></div>
+          <div><h2>Resume & Documents (${c.documents.length})</h2><p>PDF, DOCX or text up to 5 MB. Résumés also support JPG and PNG scans. ${esc(resumeNotice())}</p></div>
           <div class="btn-row" style="flex-wrap:nowrap">
             <select id="docType" class="input input-sm" aria-label="Document type">${DOC_TYPE_OPTIONS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select>
             <label class="btn btn-sm btn-primary" for="docFile" style="cursor:pointer">Upload File</label>
-            <input type="file" id="docFile" accept="${DOC_ACCEPT}" hidden>
+            <input type="file" id="docFile" accept="${RESUME_ACCEPT}" hidden>
           </div>
         </div>
         ${c.documents.map((d) => `
           <div class="list-item" style="align-items:flex-start">
             <div style="flex:1;min-width:0">
               <b>${esc(d.fileName)}</b> ${d.primary ? '<span class="badge b-green">Primary resume</span>' : `<span class="badge b-gray">${esc(d.typeLabel)}</span>`}
+              ${d.ocrPages ? `<span class="badge b-blue">OCR · ${plural(d.ocrPages,'page')}</span>` : ''}
+              ${d.primary ? `<button class="btn btn-sm" type="button" data-rematch="${esc(d.id)}">Recheck résumé</button>` : ''}
               <span class="sub">${esc(fmtSize(d.size))} · uploaded ${esc(fmtDateTime(d.uploadedAt))}${d.uploadedBy ? ` by ${esc(d.uploadedBy)}` : ''}${d.expiresAt ? ` · kept until ${esc(fmtDateTime(d.expiresAt, { time: false }))}` : ''}</span>
               ${d.textChars ? `<details class="doc-details"><summary>Extracted text (${d.textChars.toLocaleString('en-IN')} characters)</summary><pre class="doc-text">${esc(d.textPreview)}${d.textChars > d.textPreview.length ? '\n…' : ''}</pre></details>` : '<span class="sub">No readable text (scanned image?).</span>'}
             </div>
@@ -493,6 +495,12 @@ async function candidateDetail(id) {
         } catch (err) { fail(err); }
         finally { refresh(); }
       });
+      $('#docType',root).onchange = e => { $('#docFile',root).accept = e.target.value==='resume' ? RESUME_ACCEPT : DOC_ACCEPT; };
+      $$('[data-rematch]',root).forEach(b=>b.onclick=()=>busy(b,async()=>{
+        const r=await post(`/candidates/${c.id}/documents/${b.dataset.rematch}/rematch`);
+        toast(`Rechecked ${plural(r.rescored.length,'application')} · ${matchEngine(r.rescored[0]?.engine)}`);
+        refresh();
+      }));
       $('#docFile', root).addEventListener('change', async (e) => {
         const file = e.target.files[0];
         if (!file) return;
@@ -529,7 +537,7 @@ export async function openAddCandidateModal(presetJobId = '') {
       <div class="field"><label>Job Role</label><select name="jobId" class="input">${jobsList.map((j) => `<option value="${esc(j.id)}" ${j.id === presetJobId ? 'selected' : ''}>${esc(j.title)}</option>`).join('')}</select></div>
       ${sourceField()}
       <div class="field"><label>Resume Summary</label><textarea name="resume" class="input" rows="3" placeholder="e.g. 5 yrs React & AWS · Bengaluru"></textarea></div>
-      <div class="field"><label for="candResume">Resume File (optional · PDF, Word or text, up to 5 MB)</label><input type="file" id="candResume" name="resumeFile" accept="${DOC_ACCEPT}" class="input"></div>
+      <div class="field"><label for="candResume">Resume File (optional · PDF, DOCX, text, JPG or PNG up to 5 MB)</label><input type="file" id="candResume" name="resumeFile" accept="${RESUME_ACCEPT}" class="input"><small>${esc(resumeNotice())}</small></div>
       <button type="submit" class="btn btn-primary" style="width:100%">Add Candidate</button>
     </form>`);
   bindForm($('#addCandForm', box), async (d) => {
