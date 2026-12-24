@@ -17,6 +17,20 @@ code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--ra
 .inline-label{display:flex;align-items:center;gap:6px;font-size:.82rem;font-weight:600;color:var(--muted)}
 .check-row input{flex:none;margin-top:3px}
 .modal.wide{width:min(760px,100%)}
+.resume-batch{font-size:.88rem;line-height:1.45;overflow-wrap:anywhere}
+.resume-batch .field-row{margin-top:12px}
+.resume-batch .field,.resume-batch .input{min-width:0;width:100%;text-overflow:ellipsis}
+.resume-batch .field{margin:0}
+.resume-batch input::file-selector-button{cursor:pointer;color:var(--brand-dark);background:var(--brand-soft);border:0;border-radius:5px;padding:4px 8px;margin-right:8px}
+.resume-entry{border:1px solid var(--line-2);border-radius:12px;padding:14px;margin-top:14px;background:var(--bg-2)}
+.resume-head,.resume-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.resume-head .badge{margin-left:auto}
+.resume-entry :is([data-editor],p:not(:empty)){margin-top:8px}
+.resume-entry [data-note]{color:var(--amber)}
+.resume-done [data-note]{color:var(--ok)}
+.resume-actions{position:sticky;bottom:-20px;background:var(--card);border-top:1px solid var(--line-2);margin-top:16px;padding:14px 0;justify-content:space-between}
+.resume-actions .sub{margin:0}
+.resume-batch :is(input,select){scroll-margin-bottom:96px}
 .field-row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 #schedForm .field-row>*,#schedForm .input{min-width:0}
 #schedForm .input{width:100%;text-overflow:ellipsis}

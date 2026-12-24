@@ -33,8 +33,8 @@ export const patch = (path, body = {}) => api(path, { method: 'PATCH', body });
 export const put = (path, body = {}) => api(path, { method: 'PUT', body });
 export const del = (path) => api(path, { method: 'DELETE' });
 /** Uploads a File as the raw body; the server detects the type from its content. */
-export const uploadFile = (path, file) => api(path, {
-  method: 'POST', raw: file, headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(file.name) }
+export const uploadFile = (path, file, headers = {}) => api(path, {
+  method: 'POST', raw: file, headers: { ...headers, 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(file.name) }
 });
 export const fmtSize = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 export const DOC_ACCEPT = '.pdf,.docx,.txt,.md,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain';

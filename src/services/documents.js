@@ -18,7 +18,7 @@ export const DOC_TYPES = { resume: 'Resume', portfolio: 'Portfolio', id_proof: '
 const PREVIEW_CHARS = 4000;
 
 /** Validates an upload and returns { kind, fileName, text }. */
-async function readUpload(file) {
+export async function readUpload(file) {
   if (!file?.buffer?.length) throw badRequest('Choose a file to upload.');
   if (file.buffer.length > MAX_UPLOAD_BYTES) throw badRequest('Files can be up to 5 MB.');
   const fileName = String(file.fileName || 'document').replace(/[\\/\u0000-\u001f]/g, '_').slice(-120) || 'document';
@@ -60,12 +60,13 @@ async function rescore(db, candidateId, resumeText) {
   return out;
 }
 
-export async function uploadCandidateDocument(db, ctx, candidateId, file, { docType = 'resume' } = {}) {
+export async function uploadCandidateDocument(db, ctx, candidateId, file, { docType = 'resume', requireText = false } = {}) {
   assertHiring(ctx);
   const type = parse(z.enum(Object.keys(DOC_TYPES)), docType);
   const cand = await db.one('SELECT id, full_name, resume_summary FROM candidates WHERE id = $1 AND deleted_at IS NULL FOR UPDATE', [candidateId]);
   if (!cand) throw notFound('Candidate');
   const { kind, fileName, text } = await readUpload(file);
+  if (requireText && !text) throw badRequest('A new application needs a résumé with readable text. Use a text-based PDF, Word document or text file.');
   const id = crypto.randomUUID();
   const obj = await putObject(`tenants/${ctx.tenantId}/candidates/${candidateId}/${id}-${storageName(fileName)}`, file.buffer, KINDS[kind].mime);
   return removeOnFailure(obj, async () => {
