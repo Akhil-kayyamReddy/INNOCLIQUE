@@ -248,7 +248,7 @@ export const ROLE_NAV = {
     more: [['Alerts', '#/alerts']]
   },
   platform_admin: {
-    main: [['Overview', '#/overview'], ['Organizations', '#/platform/orgs'], ['Plans & Billing', '#/platform/plans'], ['AI Console', '#/platform/ai'], ['Question Bank', '#/question-bank'], ['Expert Review', '#/platform/experts'], ['Background Jobs', '#/platform/jobs']],
+    main: [['Overview', '#/overview'], ['Organizations', '#/platform/orgs'], ['Demo inquiries', '#/platform/inquiries'], ['Plans & Billing', '#/platform/plans'], ['AI Console', '#/platform/ai'], ['Question Bank', '#/question-bank'], ['Expert Review', '#/platform/experts'], ['Background Jobs', '#/platform/jobs']],
     more: []
   },
   candidate: { main: [['My Interviews', '#/interviews'], ['Interview Room', '#/room'], ['Avatar Practice', '#/avatar-practice'], ['My Profile', '#/profile']], more: [] }

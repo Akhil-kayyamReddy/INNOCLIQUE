@@ -4,13 +4,15 @@ import crypto from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import express from 'express';
+import rateLimit from 'express-rate-limit';
+import { catalog, submitInquiry } from './services/sales.js';
 import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
 import { webhook as razorpayWebhook } from './services/billing.js';
 import { callback as ivrCallback } from './services/ivr.js';
 import { webhook as smsWebhook } from './services/sms.js';
 import { config } from './config.js';
-import { pool, closePools } from './db.js';
+import { pool, closePools, withSystem } from './db.js';
 import { HttpError } from './lib/util.js';
 import { authRouter, sessionMiddleware, exchangeInviteToken } from './auth.js';
 import { api } from './routes.js';
@@ -64,6 +66,16 @@ export function createApp() {
   app.post('/api/billing/razorpay/webhook',express.raw({type:'application/json',limit:'256kb',inflate:false}),razorpayWebhook);
   app.post('/api/ivr/:id/:action', express.urlencoded({extended:false,limit:'16kb',inflate:false}), ivrCallback);
   app.post('/api/sms/inbound', express.urlencoded({extended:false,limit:'32kb',inflate:false}), smsWebhook);
+  app.get('/api/public/interviews',async (_req,res)=>{
+    res.set('Cache-Control','no-store').json({...await withSystem(catalog),preview:config.devLogin});
+  });
+  app.post('/api/public/inquiries',
+    rateLimit({windowMs:15*60*1000,limit:8,standardHeaders:'draft-7',legacyHeaders:false,
+      message:{error:'Too many requests. Please try again in 15 minutes.'}}),
+    express.json({limit:'12kb',inflate:false}),async (req,res)=>{
+      const result=await withSystem(db=>submitInquiry(db,req.body));
+      res.status(201).set('Cache-Control','no-store').json(result);
+    });
   app.use(express.json({ limit: '8mb' }));
   app.use(cookieParser());
   app.use(sessionMiddleware);

@@ -9,6 +9,7 @@ The application includes
 - a **Node.js API** (Express 5) on the supplied **PostgreSQL 16** schema, with
   row-level security enforced for every request;
 - a **web app** with seven role-specific workspaces in the Senoryx theme;
+- a [public interviews page](docs/public-site.md) at `/interviews/` with plan publishing, an ROI calculator, hiring guides and a demo booking inbox for platform administrators;
 - a **background worker** (notifications, AI reports, scoreboards, signed ATS
   webhooks, DPDP retention);
 - **integrations** with Claude, VideoSDK, Amazon SES, Twilio, S3 and Google

@@ -26,6 +26,7 @@ import * as settings from './services/settings.js';
 import * as organization from './services/organization.js';
 import * as experts from './services/experts.js';
 import * as platform from './services/platform.js';
+import * as sales from './services/sales.js';
 import * as bank from './services/questionBank.js';
 import * as labels from './services/labels.js';
 import * as kits from './services/kitReviews.js';
@@ -361,6 +362,14 @@ api.get('/expert/earnings/:invoice/invoice.txt', allow('external_expert'), tx(as
 }));
 
 /* ------------------------------------------------------------------ platform superadmin */
+api.get('/platform/inquiries', PLATFORM, tx((db,ctx,req,res)=>{
+  res.set('Cache-Control','private, no-store');
+  return sales.inbox(db,ctx,req.query);
+}));
+api.patch('/platform/inquiries/:id', PLATFORM, tx((db,ctx,req)=>sales.updateInquiry(db,ctx,req.params.id,req.body)));
+api.delete('/platform/inquiries/:id', PLATFORM, tx((db,ctx,req)=>sales.removeInquiry(db,ctx,req.params.id)));
+api.post('/platform/demo-slots', PLATFORM, tx((db,ctx,req)=>sales.publishSlot(db,ctx,req.body)));
+api.delete('/platform/demo-slots/:id', PLATFORM, tx((db,ctx,req)=>sales.withdrawSlot(db,ctx,req.params.id)));
 api.get('/platform/orgs', PLATFORM, tx((db, ctx) => platform.listOrgs(db, ctx)));
 api.post('/platform/orgs', PLATFORM, tx((db, ctx, req) => platform.provisionOrg(db, ctx, req.body)));
 api.post('/platform/orgs/:id/status', PLATFORM, tx((db, ctx, req) => platform.setOrgStatus(db, ctx, req.params.id, req.body)));

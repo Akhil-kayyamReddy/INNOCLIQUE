@@ -630,14 +630,15 @@ export async function platformPlans() {
         </div>
       </div>
       <div class="card">
-        <div class="card-head"><h2>Plans</h2></div>
-        <div class="table-wrap"><table><thead><tr><th>Plan</th><th>Monthly price (₹)</th><th>Included credits</th><th>Tenants</th><th>Active</th><th></th></tr></thead>
+        <div class="card-head"><div><h2>Plans</h2><p>Only active plans marked public show their name, monthly price and credits on the <a href="/interviews/#pricing">public site</a>.</p></div></div>
+        <div class="table-wrap"><table><thead><tr><th>Plan</th><th>Monthly price (₹)</th><th>Included credits</th><th>Tenants</th><th>Active</th><th>Public</th><th></th></tr></thead>
         <tbody>${p.plans.map((x) => `<tr data-plan="${esc(x.id)}">
           <td><b>${esc(x.name)}</b><span class="sub">${esc(x.code)} · ${Object.entries(x.features || {}).filter(([, v]) => v).map(([k, v]) => (v === true ? k.replace('_', ' ') : `${k.replace('_', ' ')} ${v}`)).join(', ')}</span></td>
           <td><input class="input input-sm" type="number" min="0" name="priceInr" value="${x.priceInr}" style="width:110px"></td>
           <td><input class="input input-sm" type="number" min="0" name="credits" value="${x.credits}" style="width:90px"></td>
           <td>${x.tenants}</td>
           <td><input type="checkbox" name="active" ${x.active ? 'checked' : ''}></td>
+          <td><input type="checkbox" name="published" aria-label="Publish ${esc(x.name)} price" ${x.published ? 'checked' : ''}></td>
           <td><button type="button" class="btn btn-sm btn-primary" data-save-plan>Save</button></td></tr>`).join('')}</tbody></table></div>
       </div>
       <div class="card">
@@ -650,7 +651,7 @@ export async function platformPlans() {
       mountPayouts(root,payouts);
       $$('[data-save-plan]', root).forEach((b) => b.addEventListener('click', () => busy(b, async () => {
         const tr = b.closest('[data-plan]');
-        await patch(`/platform/plans/${tr.dataset.plan}`, { priceInr: Number($('[name=priceInr]', tr).value), credits: Number($('[name=credits]', tr).value), active: $('[name=active]', tr).checked });
+        await patch(`/platform/plans/${tr.dataset.plan}`, { priceInr: Number($('[name=priceInr]', tr).value), credits: Number($('[name=credits]', tr).value), active: $('[name=active]', tr).checked, published: $('[name=published]',tr).checked });
         toast('Plan saved');
       })));
     }
