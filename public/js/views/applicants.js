@@ -1,4 +1,5 @@
-import { $, $$, esc, openModal, onModalClose, refresh, uploadFile, DOC_ACCEPT, fmtSize, toast } from '../core.js';
+import { $, $$, esc, openModal, onModalClose, refresh, uploadFile, DOC_ACCEPT, fmtSize, post } from '../core.js';
+import { sourceField } from './hiringAnalytics.js';
 
 export function compareCandidates(applications) {
   const box = openModal('Compare candidates', `
@@ -36,53 +37,223 @@ export function compareCandidates(applications) {
   render(true);
 }
 
-export function bulkResumes(applications) {
-  const box = openModal('Upload résumés', `<p>Choose up to 25 files and confirm the candidate for each one. Each uploaded résumé becomes the primary document and updates the profile match.</p>
-    <label class="field">PDF, Word or text · up to 5 MB each<input type="file" multiple id="resumeFiles" accept="${DOC_ACCEPT}" class="input"></label>
-    <div id="resumeMatches"></div><p id="batchStatus" class="sub" role="status"></p>
-    <button id="startBatch" class="btn btn-primary" disabled>Upload selected</button>`, {wide:true});
-  const picker = $('#resumeFiles',box), output = $('#resumeMatches',box), status = $('#batchStatus',box), submit = $('#startBatch',box);
-  let rows = [], closed = false, changed = false;
-  onModalClose(() => { closed = true; if (changed) refresh(); });
-  const options = applications.map(a => `<option value="${esc(a.candidate.id)}">${esc(a.candidate.name)} · ${esc(a.candidate.email)}</option>`).join('');
-  picker.onchange = () => {
-    const files = [...picker.files];
-    submit.disabled = true;
+export function bulkResumes(job) {
+  const base = '/jobs/' + job.id + '/resumes';
+  const box = openModal('Import résumés', `
+    <div class="resume-batch">
+      <p><b>${esc(job.title)}</b> · Review each profile before importing. New applications start at Applied.</p>
+      <div class="field-row">
+        <div class="field"><label for="resumeFiles">Up to 25 files · 5 MB each</label>
+          <input type="file" multiple id="resumeFiles" accept="${DOC_ACCEPT}" class="input">
+          <small>PDF, Word (.docx) or text</small></div>
+        ${sourceField(true)}
+      </div>
+      <div id="resumeMatches"></div>
+      <div class="resume-actions"><span id="batchStatus" class="sub" role="status">Choose files to preview matches.</span>
+        <button type="button" id="startBatch" class="btn btn-primary" disabled>Import selected</button></div>
+    </div>`, {wide:true});
+  const picker = $('#resumeFiles',box), output = $('#resumeMatches',box), status = $('#batchStatus',box);
+  const source = $('#acquisitionSource',box), submit = $('#startBatch',box);
+  const applicants = new Map(job.applications.map(a=>[a.candidate.id,a.candidate]));
+  const options = document.createDocumentFragment();
+  for (const p of applicants.values()) options.append(new Option(p.name+' · '+p.email,p.id));
+  let rows = [], closed = false, running = false, changed = false;
+  onModalClose(() => {
+    closed = true;
+    picker.value = '';
     output.replaceChildren();
-    status.textContent = '';
-    if (files.length > 25) { status.textContent = 'Choose at most 25 files at a time.'; return; }
-    rows = files.map(file => {
-      const row = document.createElement('div');
-      row.className = 'field';
-      row.innerHTML = `<label>${esc(file.name)} · ${fmtSize(file.size)}<select class="input"><option value="">Skip this file</option>${options}</select></label><span class="sub"></span>`;
-      output.append(row);
-      const person = $('select',row), note = $('span',row);
-      if (!file.size || file.size > 5242880) { person.disabled = true; note.textContent = 'Choose a nonempty file up to 5 MB.'; }
-      return {file, person, note, done:false};
-    });
-    submit.disabled = !files.length;
+    if (changed) refresh();
+  });
+
+  function update() {
+    const imported = rows.filter(r=>r.done).length;
+    const ready = rows.filter(r=>!r.done && r.profile);
+    const emails = new Set(rows.filter(r=>r.done).map(r=>r.profile.email));
+    let duplicate = false;
+    for (const r of ready) {
+      if (emails.has(r.profile.email)) duplicate = true;
+      emails.add(r.profile.email);
+    }
+    const pending = rows.some(r=>r.checking);
+    const attention = rows.filter(r=>!r.done && !r.profile && !r.skipped).length;
+    const skipped = rows.filter(r=>r.skipped).length;
+    submit.disabled = running || pending || !ready.length || duplicate;
+    submit.textContent = ready.length ? `Import ${ready.length} selected` : 'Import selected';
+    status.textContent = duplicate ? 'Choose only one résumé for each email address.' :
+      pending ? 'Checking profiles…' :
+      [imported && imported+' imported',ready.length && ready.length+' ready',attention && attention+' to review',
+       skipped && skipped+' skipped'].filter(Boolean).join(' · ') || 'Choose files to preview matches.';
+  }
+
+  function fields(r, data) {
+    const {el} = r;
+    const select = $('[data-person]',el), name = $('[data-name]',el), email = $('[data-email]',el);
+    const note = $('[data-note]',el);
+    select.append(options.cloneNode(true));
+    const profiles = new Map();
+    function include(p) {
+      if (!applicants.has(p.id) && !profiles.has(p.id)) select.add(new Option(p.name+' · '+p.email,p.id),3);
+      profiles.set(p.id,p);
+    }
+    if (data.existing) include(data.existing);
+
+    name.value = data.name;
+    email.value = data.email;
+    select.value = data.existing || data.noText ? '' : 'new';
+    $('option[value=new]',select).disabled = data.noText;
+    $('[data-match]',el).textContent = data.noText ? 'No text' : data.match+'% match';
+    $('[data-reason]',el).textContent = data.rationale || 'No readable text. Attach to an existing application without rescoring, or choose a text-based file.';
+
+    let lookup = 0;
+    function show() {
+      lookup++;
+      r.checking = false;
+      r.profile = null;
+      r.skipped = select.value === 'skip';
+      const create = select.value === 'new';
+      $('[data-details]',el).hidden = !create;
+      note.textContent = '';
+      if (create) {
+        const address = email.value.trim().toLowerCase();
+        if (!address || !email.validity.valid || name.value.trim().length < 2) {
+          note.textContent = data.multipleEmails && !address ? 'Several emails found. Enter the candidate’s email.' : 'Enter a full name and valid email to include this file.';
+        } else if (data.existing?.email.toLowerCase() === address) {
+          note.textContent = 'This email belongs to '+data.existing.name+'. Select that profile above or correct the email.';
+        } else {
+          r.profile = {name:name.value.trim(),email:address,candidateId:null,primaryId:null};
+        }
+      } else if (select.value && !r.skipped) {
+        const p = profiles.get(select.value) || applicants.get(select.value);
+        if (p.primaryId === undefined) {
+          check(p.email,lookup,p.id);
+        } else if (data.noText && !p.inJob) {
+          note.textContent = 'Choose someone already on this job for a file without text.';
+        } else {
+          r.profile = {name:p.name,email:p.email.toLowerCase(),candidateId:p.id,primaryId:p.primaryId};
+          note.textContent = (p.inJob ? '' : 'Adds this person to the job. ') +
+            (p.primaryId ? 'Replaces the primary résumé. ' : 'Sets the primary résumé. ') +
+            (data.noText ? 'Scores stay unchanged.' : 'Recalculates matches across their applications.');
+        }
+      } else if (!r.skipped) {
+        note.textContent = data.existing ? data.existing.email+' belongs to '+data.existing.name+'. Select the profile to confirm.' : 'Select a candidate or skip this file.';
+      }
+      update();
+    }
+
+    async function check(address,request,expectedId) {
+      r.checking = true;
+      r.profile = null;
+      update();
+      try {
+        const {existing} = await post(base+'/lookup',{email:address});
+        if (closed || request!==lookup) return;
+        if (existing) include(existing);
+        if (expectedId && existing?.id!==expectedId) throw new Error('Profile changed. Reopen this job to refresh the list.');
+        if (!expectedId) {
+          data.existing = existing;
+          data.email = address;
+          select.value = existing || data.noText ? '' : 'new';
+          email.value = address;
+        }
+        show();
+      } catch (err) {
+        if (request!==lookup || closed) return;
+        r.checking = false;
+        note.textContent = err.message;
+        update();
+      }
+    }
+    select.onchange = name.oninput = email.oninput = show;
+    // Resolve edited addresses before saving. The server also checks the
+    // profile and primary document at the point of import.
+    r.corrected = () => !r.profile.candidateId && r.profile.email !== data.email;
+    r.recheck = () => check(r.profile.email,++lookup);
+    show();
+  }
+  picker.onchange = async () => {
+    const files = [...picker.files];
+    rows = [];
+    output.replaceChildren();
+    submit.disabled = true;
+    if (files.length > 25) {
+      status.textContent = 'Choose at most 25 files at a time.';
+      picker.value = '';
+      return;
+    }
+    picker.disabled = running = true;
+    for (const file of files) {
+      if (closed) return;
+      const el = document.createElement('section');
+      el.className = 'resume-entry';
+      el.innerHTML = `<div class="resume-head"><b>${esc(file.name)}</b><span class="sub">${fmtSize(file.size)}</span>
+          <span class="badge b-blue" data-match>Reading…</span></div>
+        <p data-reason class="sub"></p>
+        <div data-editor hidden>
+          <label class="field">Import as<select class="input" data-person>
+            <option value="">Choose a profile</option><option value="new">New candidate</option><option value="skip">Skip this file</option>
+          </select></label>
+          <div data-details class="field-row">
+            <label class="field">Full name<input data-name class="input" maxlength="120" autocomplete="off" required></label>
+            <label class="field">Email<input type="email" data-email class="input" maxlength="254" autocomplete="off" required></label>
+          </div>
+        </div><p data-note class="sub"></p>`;
+      const row = {file,el,done:false};
+      rows.push(row);
+      output.append(el);
+      status.textContent = `Reading ${rows.length} of ${files.length}…`;
+      try {
+        if (!file.size || file.size > 5242880) throw new Error('Choose a nonempty file up to 5 MB.');
+        const data = await uploadFile(base+'/preview',file);
+        if (closed) return;
+        $('[data-editor]',el).hidden = false;
+        fields(row,data);
+      } catch (err) {
+        $('[data-match]',el).textContent = 'Skipped';
+        $('[data-note]',el).textContent = err.message;
+        row.skipped = true;
+      }
+    }
+    picker.disabled = running = false;
+    update();
   };
+
   submit.onclick = async () => {
-    const ready = rows.filter(r => r.person.value && !r.done);
-    if (!ready.length) return toast('Choose the candidate for each file you want to upload.', 'error');
-    const ids = rows.map(r => r.person.value).filter(Boolean);
-    if (new Set(ids).size !== ids.length) return toast('Choose only one résumé per candidate.', 'error');
-    submit.disabled = picker.disabled = true;
-    const active = rows.filter(r => !r.person.disabled);
-    active.forEach(r => r.person.disabled = true);
+    const ready = rows.filter(r=>r.profile && !r.done);
+    if (!ready.length || submit.disabled) return;
+    running = picker.disabled = source.disabled = submit.disabled = true;
+    output.inert = true;
     for (const row of ready) {
       if (closed) break;
-      row.note.textContent = 'Uploading…';
+      if (row.corrected()) {
+        await row.recheck();
+        if (closed) return;
+        if (!row.profile) continue;
+      }
+      const note = $('[data-note]',row.el);
+      note.textContent = 'Importing…';
+      status.textContent = 'Importing '+row.file.name;
       try {
-        await uploadFile('/candidates/'+row.person.value+'/documents?type=resume', row.file);
+        const data = {...row.profile,acquisitionSource:source.value || undefined};
+        const result = await uploadFile(base+'/import',row.file,{'X-Resume-Profile':encodeURIComponent(JSON.stringify(data))});
         row.done = changed = true;
-        row.note.textContent = 'Uploaded';
-        if (closed) refresh();
-      } catch (err) { row.note.textContent = err.message; }
+        if (closed) { refresh(); return; }
+        const label = {updated:'Résumé updated',created:'Candidate added',linked:'Application added'}[result.action];
+        $('[data-editor]',row.el).hidden = true;
+        const score = $('[data-match]',row.el);
+        score.className = 'badge b-green';
+        score.textContent = result.noText ? 'Saved' : result.match+'% match';
+        $('[data-reason]',row.el).textContent = result.rationale;
+        note.textContent = label+' · '+row.profile.name;
+        row.el.classList.add('resume-done');
+      } catch (err) {
+        if (closed) return;
+        if (err.status===409) await row.recheck();
+        else note.textContent = err.message;
+      }
     }
-    active.forEach(r => r.person.disabled = r.done);
-    status.textContent = rows.filter(r => r.done).length + ' of ' + rows.length + ' uploaded. Close to refresh the job.';
-    picker.disabled = false;
-    submit.disabled = !rows.some(r => !r.person.disabled);
+    if (closed) return;
+    output.inert = false;
+    running = picker.disabled = source.disabled = false;
+    update();
   };
 }

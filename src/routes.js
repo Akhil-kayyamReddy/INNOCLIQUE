@@ -6,6 +6,7 @@ import { HttpError, forbidden, notFound } from './lib/util.js';
 import { ROLES, allow, requireAuth, checkOtpAttempt } from './auth.js';
 import * as jobs from './services/jobs.js';
 import * as candidates from './services/candidates.js';
+import * as resumes from './services/resumeImport.js';
 import * as privacy from './services/privacy.js';
 import * as ivr from './services/ivr.js';
 import * as sms from './services/sms.js';
@@ -53,7 +54,8 @@ const fileOf = (req) => {
   try { fileName = decodeURIComponent(req.get('x-file-name') || '') || fileName; } catch { /* keep default */ }
   return { buffer: Buffer.isBuffer(req.body) ? req.body : null, fileName };
 };
-const sendFile = (res, f) => res.type(f.mime).attachment(f.fileName).set('Cache-Control', 'private, no-store').send(f.body);
+// attachment() infers a type from the filename. Prefer the validated content.
+const sendFile = (res, f) => res.attachment(f.fileName).type(f.mime).set('Cache-Control', 'private, no-store').send(f.body);
 
 const STAFF = allow(ROLES.STAFF);
 const HIRING = allow(ROLES.HIRING);
@@ -103,6 +105,12 @@ api.post('/jobs', HIRING, tx((db, ctx, req) => jobs.createJob(db, ctx, req.body)
 api.post('/jobs/parse-jd', HIRING, upload, tx((db, ctx, req) => docs.parseJobDescription(db, ctx, fileOf(req))));
 api.post('/jobs/preview-questions', HIRING, tx((db, ctx, req) => jobs.previewQuestions(db, ctx, req.body)));
 api.get('/jobs/:id', HIRING, tx((db, ctx, req) => jobs.getJob(db, ctx, req.params.id)));
+api.post('/jobs/:id/resumes/preview', HIRING, upload, tx((db, ctx, req) =>
+  resumes.preview(db, ctx, req.params.id, fileOf(req))));
+api.post('/jobs/:id/resumes/lookup', HIRING, tx((db, ctx, req) =>
+  resumes.lookup(db, ctx, req.params.id, req.body)));
+api.post('/jobs/:id/resumes/import', HIRING, upload, tx((db, ctx, req) =>
+  resumes.importResume(db, ctx, req.params.id, fileOf(req), req.get('x-resume-profile'))));
 api.patch('/jobs/:id', HIRING, tx((db, ctx, req) => jobs.updateJob(db, ctx, req.params.id, req.body)));
 api.post('/jobs/:id/documents', HIRING, upload, tx((db, ctx, req) => docs.uploadJobDocument(db, ctx, req.params.id, fileOf(req))));
 api.get('/jobs/:id/documents/:docId', HIRING, tx(async (db, ctx, req, res) => sendFile(res, await docs.downloadJobDocument(db, ctx, req.params.id, req.params.docId))));

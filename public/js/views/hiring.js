@@ -182,7 +182,7 @@ async function jobDetail(id) {
         </div>
         <div class="btn-row">
           <select class="input" id="jobStatus" aria-label="Job status">${['draft', 'open', 'paused', 'filled', 'closed'].map((s) => `<option value="${s}" ${cap(s) === job.status ? 'selected' : ''}>${cap(s)}</option>`).join('')}</select>
-          <button type="button" class="btn" id="bulkResumes" ${job.applications.length ? '' : 'disabled'}>Upload résumés</button>
+          <button type="button" class="btn" id="bulkResumes">Import résumés</button>
           <button type="button" class="btn" id="importToJob">Import CSV</button>
           <button type="button" class="btn btn-primary" id="addCandToJob">+ Add Candidate</button>
         </div>
@@ -245,7 +245,7 @@ async function jobDetail(id) {
         if (!(await confirmModal('Remove JD file?', 'The file is deleted. The job description text on this page is not changed.', { confirmLabel: 'Remove', danger: true }))) return;
         try { await del(`/jobs/${job.id}/documents/${b.dataset.delJd}`); toast('JD file removed'); refresh(); } catch (err) { fail(err); }
       }));
-      $('#bulkResumes', root).onclick = () => bulkResumes(job.applications);
+      $('#bulkResumes', root).onclick = () => bulkResumes(job);
       $('#compareApplicants', root).onclick = () => compareCandidates(job.applications);
       $('#importToJob', root).addEventListener('click', () => openImportModal(job.id));
       $('#jobStatus', root).addEventListener('change', async (e) => {
