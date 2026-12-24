@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Senoryx Interviews · Product, pricing and demos</title>
+  <meta name="description" content="Explore Senoryx voice, avatar and human interviews. Estimate hiring team time savings, review pricing and reserve a demo.">
+  <link rel="icon" href="/brand/favicon-32.png">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="./site.css">
+  <script type="module" src="./site.js"></script>
+</head>
+<body>
+<header><div class="wrap bar">
+  <a href="https://senoryx.com/"><img src="/brand/senoryx-wordmark-reverse.png" alt="Senoryx"></a>
+  <nav aria-label="Product"><a href="#tour">Product</a><a href="#pricing">Pricing</a><a href="#roi">ROI calculator</a><a href="#guides">Guides</a><a href="#faq">FAQ</a></nav>
+  <a href="/" class="login">Sign in ↗</a><a class="cta" href="#contact" data-purpose="demo">Book a demo</a>
+</div></header>
+<main>
+  <section id="tour"><div class="wrap hero">
+    <div>
+      <p class="kicker">Senoryx interviews</p>
+      <h1>One role. <br>Three ways<br>to <em>interview.</em></h1>
+      <p class="lede">Start with an AI voice or avatar screening. Bring an interviewer into the next round and review the answers together.</p>
+      <div class="actions"><a class="cta" href="#contact" data-purpose="demo">Book a demo ↗</a><a href="#roi">Estimate savings ↓</a></div>
+    </div>
+    <div class="preview">
+      <div class="panel-top"><span class="lights">● ● ●</span> Interview preview <span>01 / 03</span></div>
+      <div class="modes" role="group" aria-label="Explore interview modes">
+        <button aria-pressed="true">AI voice</button><button aria-pressed="false">AI avatar</button><button aria-pressed="false">Human 1:1</button>
+      </div>
+      <div class="sample" aria-live="polite">
+        <div class="visual" aria-hidden="true"></div>
+        <p class="kicker" id="round">Engineering · Voice screening</p>
+        <blockquote>“How did you find the cause of a slow API response?”</blockquote>
+        <p id="feature">Review a timestamped transcript alongside the scorecard and recording.</p>
+      </div>
+    </div>
+  </div></section>
+
+  <section id="pricing" class="wrap block">
+    <p class="kicker">Pricing · INR</p><h2>Plan for your hiring volume.</h2>
+    <div id="plans" class="plans" aria-live="polite">Loading plans…</div>
+    <a class="text-link" data-purpose="contact" href="#contact">Ask about pricing and credit usage ↗</a>
+  </section>
+
+  <section id="roi" class="wrap block">
+    <p class="kicker">ROI calculator</p><h2>What is your team’s time worth?</h2>
+    <p class="intro">Replace these sample inputs with your own estimates. Figures stay in this browser.</p>
+    <div class="calc">
+      <form id="assumptions">
+        <label>Interviews per month<input type="number" name="count" min="0" max="1000000" value="100" required></label>
+        <label>Hourly team cost (₹)<input type="number" name="hourly" min="0" max="10000000" value="1200" step=".01" required></label>
+        <label>Staff minutes now<input type="number" name="before" min="0" max="1440" value="60" required></label>
+        <label>Staff minutes with Senoryx<input type="number" name="after" min="0" max="1440" value="25" required></label>
+        <label>Monthly platform cost (₹)<input type="number" name="cost" min="0" max="10000000000" value="35000" step=".01" required></label>
+        <small>Count total staff time per interview. Include review time, fees and any extra credits in your estimates.</small>
+      </form>
+      <div class="results" aria-live="polite">
+        <span>Estimated monthly net savings</span><strong id="net">—</strong>
+        <div><span>Hours saved</span><b id="hours">—</b></div><div><span>Monthly ROI</span><b id="return">—</b></div>
+        <small id="math"></small>
+      </div>
+    </div>
+  </section>
+
+  <section id="guides" class="wrap block split">
+    <div><p class="kicker">Hiring guides</p><h2>In practice.</h2></div>
+    <div>
+      <details><summary>How to design a structured first round</summary>
+        <p>Start with one task the person will do on the job. For a support lead, try “Tell me about a time two urgent incidents competed for your attention.” Ask every applicant for the constraints, the decision and the outcome.</p>
+        <p>Before the first call, agree on what evidence would distinguish the answers. A strong answer might explain how the lead measured impact, delegated a response and checked recovery. Save these prompts and criteria in the question bank.</p>
+        <p>After the first few interviews, have two reviewers score the same answer independently. If they disagree, identify the missing criterion and apply it consistently when revisiting earlier responses.</p>
+      </details>
+      <details><summary>From a scanned résumé to a follow-up question</summary>
+        <p>Start by comparing the recognized text with the uploaded file. Check names, dates and technical terms, especially when the document uses several columns. Correct the contact fields before you import it.</p>
+        <p>Read the surrounding sentences for each skill match. “Worked with the migration team” leaves the person’s contribution unclear. Ask which step they owned, what went wrong and what they measured after the change.</p>
+        <p>Record the answer against the job criteria. If a skill has no supporting excerpt, give the applicant an opportunity to demonstrate it before drawing a conclusion.</p>
+      </details>
+    </div>
+  </section>
+
+  <section id="faq" class="wrap block split">
+    <div><p class="kicker">FAQ</p><h2>Common questions.</h2></div>
+    <div>
+      <details><summary>Who makes the hiring decision?</summary><p>Your hiring team reviews the evidence and chooses who advances. Scores and transcripts help reviewers check specific answers.</p></details>
+      <details><summary>Can I use a human interviewer?</summary><p>Yes. Schedule a one-to-one video round directly or follow an AI screen with a live interview. Interviewers can use structured questions, shared whiteboards and scorecards.</p></details>
+      <details><summary>What does a candidate need?</summary><p>A supported browser, an email address for verification, a camera, a microphone and a stable connection. Candidates review consent choices and run device checks before joining.</p></details>
+      <details><summary>How does a demo reservation work?</summary><p>Choose an available half hour in your time zone. The team will need to confirm your request and share meeting details separately. If no time works, request a different time by email.</p></details>
+    </div>
+  </section>
+
+  <section id="contact" class="wrap block split">
+    <div><p class="kicker">Contact Senoryx</p><h2>Meet the team.</h2><p class="intro">Explore a hiring workflow in a 30-minute demo, or send a question.</p></div>
+    <div>
+      <form id="inquiry">
+        <small id="demoNotice">Preview environment · Use fictional contact details. People with demo access can view submissions.</small>
+        <label>How can we help?<select name="purpose"><option value="demo">Book a demo</option><option value="contact">Ask a question</option></select></label>
+        <label id="when">Demo time <span id="zone"></span><select name="slotId"><option value="">Arrange a time by email</option></select></label>
+        <div class="pair"><label>Full name<input name="name" autocomplete="name" required minlength="2" maxlength="120"></label>
+          <label>Company<input name="company" autocomplete="organization" required minlength="2" maxlength="120"></label></div>
+        <label>Work email<input type="email" name="email" autocomplete="email" required maxlength="254"></label>
+        <label>Message<textarea name="message" rows="3" maxlength="1500" placeholder="What would you like to explore?"></textarea></label>
+        <label class="consent"><input type="checkbox" name="consent" required>I agree that Senoryx can store these details and contact me about this request.</label>
+        <button class="cta" type="submit">Request a demo</button>
+      </form>
+      <p id="notice" role="status" tabindex="-1"></p>
+    </div>
+  </section>
+</main>
+<footer class="wrap bar"><a href="https://senoryx.com/"><img src="/brand/senoryx-wordmark-reverse.png" alt="Senoryx"></a><a href="/">Platform sign in ↗</a><a href="#tour">Back to top ↑</a></footer>
+</body></html>

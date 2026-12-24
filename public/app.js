@@ -11,6 +11,7 @@ import * as admin from './js/views/admin.js';
 import { aiWorkspace } from './js/views/aiWorkspace.js';
 import { questionBank } from './js/views/bank.js';
 import { platformJobs } from './js/views/jobsConsole.js';
+import { salesInbox } from './js/views/sales.js';
 import { kitReview } from './js/views/kitReview.js';
 import { practice } from './js/avatar.js';
 import { room, leaveRoom } from './js/room.js';
@@ -43,6 +44,7 @@ const ROUTES = {
   expert: [admin.expert, ['external_expert','expert_applicant']],
   earnings: [admin.earnings, ['external_expert']],
   profile: [admin.profile, ['candidate']],
+  'platform/inquiries': [salesInbox, ['platform_admin']],
   'platform/orgs': [admin.platformOrgs, ['platform_admin']],
   'platform/plans': [admin.platformPlans, ['platform_admin']],
   'platform/ai': [admin.platformAi, ['platform_admin']],
@@ -115,7 +117,10 @@ function showLogin(note = '') {
           <span class="eyebrow">Senoryx interview platform</span>
           <h1>One workspace for<br><span class="highlight">every interview.</span></h1>
           <p>Prepare questions, run live or AI-led interviews and review candidate responses with your team.</p>
-          ${dev ? '<button class="btn entry-jump" type="button" id="jumpToRoles">Explore demo roles <span aria-hidden="true">↓</span></button>' : ''}
+          <div class="btn-row">
+            <a href="/interviews/" class="btn entry-jump">Explore the platform & book a demo ↗</a>
+            ${dev ? '<button class="btn entry-jump" type="button" id="jumpToRoles">Explore demo roles <span aria-hidden="true">↓</span></button>' : ''}
+          </div>
         </div>
         <div class="auth-card">
         <h2>Sign in</h2>

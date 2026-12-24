@@ -88,7 +88,7 @@ export async function listPlans(db, ctx) {
   const coupons = await db.many('SELECT code, discount_type, discount_value, redeemed_count, reserved_count, max_redemptions, valid_until, is_active FROM coupons ORDER BY created_at');
   const revenue = await db.one(`SELECT COALESCE(SUM(total_inr) FILTER (WHERE status = 'paid' AND paid_at > date_trunc('month', NOW())), 0) AS month, COALESCE(SUM(total_inr) FILTER (WHERE status = 'pending'), 0) AS pending FROM invoices_inr WHERE checkout_mode IS NULL`);
   return {
-    plans: plans.map((p) => ({ id: p.id, code: p.code, name: p.name, priceInr: p.monthly_price_inr, credits: p.included_credits, features: p.features_json, active: p.is_active, tenants: p.tenants })),
+    plans: plans.map((p) => ({ id: p.id, code: p.code, name: p.name, priceInr: p.monthly_price_inr, credits: p.included_credits, features: p.features_json, active: p.is_active, published: p.public_listing, tenants: p.tenants })),
     coupons: coupons.map((c) => ({ code: c.code, type: c.discount_type, value: c.discount_value, used: c.redeemed_count, reserved:c.reserved_count, max: c.max_redemptions, validUntil: c.valid_until, active: c.is_active })),
     revenue: { month: revenue.month, pending: revenue.pending }
   };
@@ -96,10 +96,10 @@ export async function listPlans(db, ctx) {
 
 export async function updatePlan(db, ctx, id, input) {
   platformOnly(ctx);
-  const d = parse(z.object({ priceInr: z.coerce.number().min(0).optional(), credits: z.coerce.number().int().min(0).optional(), active: z.boolean().optional() }), input);
+  const d = parse(z.object({ priceInr: z.coerce.number().min(0).optional(), credits: z.coerce.number().int().min(0).optional(), active: z.boolean().optional(), published:z.boolean().optional() }), input);
   const p = await db.one(
-    `UPDATE plans SET monthly_price_inr = COALESCE($2, monthly_price_inr), included_credits = COALESCE($3, included_credits), is_active = COALESCE($4, is_active) WHERE id = $1 RETURNING name`,
-    [id, d.priceInr ?? null, d.credits ?? null, d.active ?? null]
+    `UPDATE plans SET monthly_price_inr = COALESCE($2, monthly_price_inr), included_credits = COALESCE($3, included_credits), is_active = COALESCE($4, is_active), public_listing = COALESCE($5, public_listing) WHERE id = $1 RETURNING name`,
+    [id, d.priceInr ?? null, d.credits ?? null, d.active ?? null, d.published ?? null]
   );
   if (!p) throw notFound('Plan');
   return { ok: true };

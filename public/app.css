@@ -385,3 +385,8 @@ tbody tr:hover {background:rgba(150,172,255,.04)}
   .ha-table tbody :is(th,td):nth-child(n){text-align:left;padding:0;border:0;white-space:normal}
   .ha-table td::before{content:attr(data-label);display:block;color:var(--muted);text-transform:capitalize;font-size:.71rem;margin-bottom:3px}
 }
+.sales-entry{display:grid;grid-template-columns:160px 1fr auto;gap:16px;padding:20px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.sales-entry .btn-row{align-self:start}
+.sales-note{margin-top:6px;color:var(--copy);white-space:pre-wrap}
+.sales-times{margin-top:14px;max-height:170px;overflow:auto}
+@media(max-width:1050px){.sales-entry{grid-template-columns:1fr;gap:8px}}
