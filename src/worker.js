@@ -134,23 +134,30 @@ const handlers = {
       await db.query('UPDATE room_media_assets SET deleted_at = NOW() WHERE id = $1', [m.id]);
       files++;
     }
-    // Transcripts, bookmarks and whiteboard content follow the tenant's retention window; scores and decisions are kept.
+    // A cancelled call may never receive an end time. Discard abandoned drafts
+    // and drafts from former assignees, even if the call never completed.
+    await db.query(`DELETE FROM interviewer_notes n USING interviews i
+      WHERE i.id=n.interview_id AND (i.status NOT IN ('in_progress','completed')
+        OR i.interviewer_user_id IS DISTINCT FROM n.reviewer_id)`);
+    // Transcripts, notes, bookmarks and whiteboard content follow the tenant's retention window.
     const expired = await db.many(
       `SELECT i.id, i.tenant_id, i.candidate_id, i.job_id FROM interviews i JOIN tenant_settings s ON s.tenant_id = i.tenant_id
        WHERE i.actual_ended_at < NOW() - make_interval(days => coalesce(s.transcript_retention_days,s.retention_days))
          AND EXISTS (SELECT 1 FROM interview_transcript_segments t WHERE t.interview_id = i.id
                      UNION ALL SELECT 1 FROM whiteboard_sessions w WHERE w.interview_id = i.id
                      UNION ALL SELECT 1 FROM interview_bookmarks b WHERE b.interview_id = i.id
+                     UNION ALL SELECT 1 FROM interviewer_notes n WHERE n.interview_id = i.id
                      UNION ALL SELECT 1 FROM interview_camera_events c WHERE c.interview_id = i.id) LIMIT 500`
     );
     for (const i of expired) {
       await db.query('DELETE FROM interview_bookmarks WHERE interview_id = $1', [i.id]);
+      await db.query('DELETE FROM interviewer_notes WHERE interview_id = $1', [i.id]);
       await db.query('DELETE FROM interview_camera_events WHERE interview_id = $1', [i.id]);
       await db.query('DELETE FROM interview_transcript_segments WHERE interview_id = $1', [i.id]);
       await db.query('DELETE FROM whiteboard_sessions WHERE interview_id = $1', [i.id]);
       await audit(db, SYSTEM, {
         tenantId: i.tenant_id, entityType: 'compliance', entityId: i.id, action: 'retention_purged',
-        summary: 'Purged transcript, camera events, bookmarks and whiteboard after the retention period', refs: { candidate_id: i.candidate_id, job_id: i.job_id, interview_id: i.id }
+        summary: 'Purged transcript, private notes, camera events, bookmarks and whiteboard after the retention period', refs: { candidate_id: i.candidate_id, job_id: i.job_id, interview_id: i.id }
       });
     }
     // Uploaded resumes and other candidate documents expire with the tenant's retention period.

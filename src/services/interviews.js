@@ -688,6 +688,7 @@ export async function completeInterview(db, ctx, id, endedByRole = 'host') {
 }
 
 const ScorecardInput = z.object({
+  notesRevision: z.number().int().nonnegative().optional().default(0),
   score: z.coerce.number().int().min(0).max(100),
   verdict: z.enum(['Advance', 'Hold', 'Decline']),
   strengths: z.string().trim().min(3, 'Add at least one strength or piece of evidence').max(5000),
@@ -706,6 +707,9 @@ export async function submitScorecard(db, ctx, interviewId, input) {
   if (!canAccessInterview(ctx, iv)) throw forbidden('Only the assigned interviewer or the hiring team can score this interview.');
   if (iv.status === 'cancelled') throw conflict('This interview was cancelled.');
   if (iv.status !== 'completed') await completeInterview(db, ctx, interviewId, 'host');
+  const notesRevision = await db.val('SELECT revision FROM interviewer_notes WHERE interview_id=$1 AND reviewer_id=$2 FOR UPDATE', [interviewId, ctx.userId]);
+  if (notesRevision && notesRevision !== d.notesRevision) throw conflict('Review the latest private notes before submitting.');
+  if (notesRevision) await db.query('DELETE FROM interviewer_notes WHERE interview_id=$1 AND reviewer_id=$2', [interviewId, ctx.userId]);
 
   const sc = await db.one(
     `INSERT INTO scorecards (tenant_id, interview_id, application_id, job_id, candidate_id, reviewer_user_id, overall_score, recommendation,

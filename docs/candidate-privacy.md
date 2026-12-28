@@ -10,6 +10,8 @@ Confirm the consequences and submit. Keep the request reference for follow-up. T
 
 ## Organization administrator
 
+Migration 031 adds private interviewer notes. Only the assigned interviewer can open them in the app. They stay out of shared room events, AI drafting and reports. Text the interviewer chooses to submit becomes part of the scorecard. Drafts follow transcript expiry and are deleted on reviewer submission or interview erasure. The daily sweep also removes abandoned drafts from cancelled calls and previous assignments.
+
 Migration 030 adds the count of in-call camera observations to the erasure review. These observations share the transcript retention period. The database hides expired rows before the daily sweep and removes the rows when the interview is erased. The consent ledger remains subject to its existing restricted access policy.
 
 Open **Settings & Team → Trust Center** and review the pending request. Check the masked email, merged profile count, application count, upcoming interviews, documents, recordings, transcripts and scorecards. Verify the identity and decide whether any retention obligation applies before approving. A decline reason is visible to the candidate. Declining for a retention period does not suspend the normal expiry schedule.

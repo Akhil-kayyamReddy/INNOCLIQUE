@@ -10,6 +10,14 @@ This is the Express/PostgreSQL implementation. The original Statement of Work ac
 4. The 3D interviewer runs locally with Three.js and WebGL. An SVG portrait takes over if WebGL is unavailable. Mouth animation follows audio playback or browser speech synthesis. Skip or replay the question as needed. Speech recognition depends on browser support. Read the prompt and submit a typed answer when speech is unavailable. Browser speech services can send audio off-device. The avatar does not join VideoSDK as a separate participant.
 5. After completion, an authorized recruiter or assigned interviewer can open Reports and download WebVTT captions. The API uses the requesting participant for speaker attribution. Captions use elapsed time from the interview start and approximate cue durations where speech boundaries are unavailable.
 
+## Private interviewer notes
+
+Apply migration 031 before updating the app and worker. For a local walkthrough, sign in as **Avery Brooks** (Internal Interviewer), open the assigned **Maya Chen** interview and join the human video room. Choose **Notes** in the bottom toolbar. Select a question and enter evidence. Strengths and areas to explore apply to the entire interview. Wait for **Saved** before navigating away. When sharing a screen, keep the private panel out of the shared view.
+
+The server accepts edits only from the assigned host during the call. Each save checks the last revision. If another tab saved first, copy your changes before reloading. A failed save at the end of a call lets you return to your notes or explicitly end without saving. After the call, **Do Later** keeps the saved private copy available until submission or expiry. Add individual observations to feedback, review the score and recommendation, then submit. Unselected observations stay out of the scorecard. A successful submission removes that reviewer's private copy.
+
+Use a disposable local database for the automated walkthrough. With Playwright installed, run `node scripts/check-interviewer-notes.mjs` using the same test database settings as the room tests. Set `CHROMIUM_PATH` for a custom executable and `SCREEN_DIR` for screenshots. This script resets and seeds the test database and uses synthetic media.
+
 ## Optional in-call camera checks
 
 Apply migration 030 before updating the web app and worker. Existing consent records do not enable in-call monitoring. The optional checkbox starts unchecked. Select **Camera motion check** first to enable it. Leaving **In-call camera checks** unchecked does not block the interview.

@@ -169,6 +169,8 @@ test('merged uploads, room recordings and linked dead letters are removed withou
   const {putObject,getObject}=await import('../src/services/storage.js');
   const clip=await putObject(tenant+'/interviews/'+room+'/capture/test.webm',Buffer.from('test fixture'),'video/webm');
   const oldDoc=await db().withSystem(async tx=>{
+    await tx.query(`INSERT INTO interviewer_notes(tenant_id,interview_id,reviewer_id,content)
+      VALUES($1,$2,$3,'{}')`,[tenant,room,seedId('u-avery')]);
     await tx.query(`INSERT INTO room_media_assets(tenant_id,interview_id,asset_type,s3_bucket,s3_key,retention_until)
       VALUES($1,$2,'video_recording',$3,$4,now()+interval '1 day')`,[tenant,room,clip.bucket,clip.key]);
     const job=await tx.one(`INSERT INTO background_jobs(tenant_id,job_type,payload_json,status)
@@ -184,6 +186,7 @@ test('merged uploads, room recordings and linked dead letters are removed withou
   assert.equal(plan.documents,1);
   assert.equal((await approve(admin,row,plan)).status,200);
   await runWorker();
+  assert.equal(await db().withSystem(tx=>tx.val('SELECT count(*) FROM interviewer_notes WHERE interview_id=$1',[room])),0);
   await assert.rejects(getObject(clip.bucket,clip.key),{code:'ENOENT'});
   await assert.rejects(getObject(oldDoc.s3_bucket,oldDoc.s3_key),{code:'ENOENT'});
   await db().withSystem(async tx=>{

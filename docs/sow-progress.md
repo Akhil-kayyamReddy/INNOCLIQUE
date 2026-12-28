@@ -1,6 +1,8 @@
 # Senoryx interview platform delivery review
 
-This review maps the Statement of Work to the Express and PostgreSQL project through optional in-call camera checks in migration 030. It separates implemented code from tests that require a customer environment. The seven preview profiles cover six core roles and a separate AI Operator view. Preview navigation alone does not establish that each task works in production.
+This review maps the Statement of Work to the Express and PostgreSQL project through migration 031. The seven preview profiles cover six core roles and a separate AI Operator view.
+
+**Human interview workspace (pp. 4 and 6)** — [Private structured notes](interview-integration.md#private-interviewer-notes) now connect the live question kit with post-call feedback. The assigned interviewer can save evidence by question, identify strengths and follow-ups, and choose what goes into the scorecard. Local browser checks cover reloads, drawer changes, recovery after a failed save and selective transfer. Confirm the workflow with internal and external interviewers during UAT.
 
 ## Next implementation priorities
 

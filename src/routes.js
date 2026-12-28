@@ -216,6 +216,10 @@ api.post('/interviews/:id/draft-feedback', STAFF, tx((db, ctx, req) => interview
 
 /* ------------------------------------------------------------------ interview room */
 const ROOM = allow([...ROLES.STAFF, 'candidate']);
+api.use('/interviews/:id/room', (req, res, next) => {
+  res.set('Cache-Control', 'private, no-store');
+  next();
+});
 api.get('/interviews/:id/room', ROOM, tx((db, ctx, req) => room.getRoom(db, ctx, req.params.id)));
 api.post('/interviews/:id/room/otp', ROOM, tx((db, ctx, req) => room.sendRoomOtp(db, ctx, req.params.id)));
 const roomEntry = action => async (req, res) => {
@@ -237,6 +241,8 @@ api.post('/interviews/:id/room/recording/clip', ROOM, express.raw({type:'video/w
   tx((db,ctx,req) => room.saveCapture(db,ctx,req.params.id,req.get('X-Capture-Key'),req.body)));
 api.post('/interviews/:id/room/chat', ROOM, tx((db, ctx, req) => room.sendChat(db, ctx, req.params.id, req.body)));
 api.post('/interviews/:id/room/transcript', ROOM, tx((db, ctx, req) => room.addTranscript(db, ctx, req.params.id, req.body)));
+api.get('/interviews/:id/room/notes', STAFF, tx((db, ctx, req) => room.getNotes(db, ctx, req.params.id)));
+api.put('/interviews/:id/room/notes', STAFF, tx((db, ctx, req) => room.saveNotes(db, ctx, req.params.id, req.body)));
 api.post('/interviews/:id/room/bookmarks', STAFF, tx((db, ctx, req) => room.addBookmark(db, ctx, req.params.id, req.body)));
 api.post('/interviews/:id/room/whiteboard/stroke', ROOM, tx((db, ctx, req) => room.addStroke(db, ctx, req.params.id, req.body)));
 api.post('/interviews/:id/room/whiteboard/clear', ROOM, tx((db, ctx, req) => room.clearWhiteboard(db, ctx, req.params.id)));

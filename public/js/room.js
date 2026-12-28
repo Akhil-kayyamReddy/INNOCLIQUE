@@ -13,6 +13,7 @@ import { bindCapture } from './capture.js';
 import { speaker, voiceAnswer } from './speech.js';
 import { checkMotion } from './motion.js';
 import { monitorPresence } from './presence.js';
+import { noteEditor, reviewNotes, bindReview } from './interviewer-notes.js';
 import { wireCaptions } from './provider-captions.js';
 import { noticeHtml } from './views/organization.js';
 
@@ -179,6 +180,7 @@ export async function room({ params }) {
 /** Router hook: tear down live connections; keep the camera only while staying in this room. */
 export function leaveRoom(nextHash = '') {
   if (S) {
+    S.notes?.destroy();
     S.stopPresence?.();
     S.releaseRecording?.();
     S.es?.close();
@@ -385,6 +387,7 @@ function stage(id, data) {
     captionsOn: true, caption: '', presence: 1, color: '#0B6EFD', aiBusy: false, aiStatus: '', progress: null, remoteVideo: null, localVideo: null
   };
   const tabs = role === 'candidate' ? ['Transcript'] : ['Questions', 'Resume', 'Job', 'Transcript'];
+  if (data.privateNotes) tabs.splice(1, 0, 'Notes');
   if (!isAi && role !== 'observer') tabs.push('Chat');
   return {
     crumb: 'Interview Room',
@@ -426,6 +429,7 @@ function stage(id, data) {
       </div>`,
     async mount(root) {
       S = st;
+      if (data.privateNotes) st.notes = noteEditor(id, data.questions, data.privateNotes, $('[data-drawer-tab="Notes"]', root));
       renderStage(root);
       renderDrawer(root);
       paintDock(root);
@@ -545,7 +549,9 @@ function renderDrawer(root) {
   $('#drawerTitle', root).textContent = S.tab;
   const body = $('#drawerBody', root);
   const { data } = S;
-  if (S.tab === 'Chat') {
+  if (S.tab === 'Notes') {
+    body.replaceChildren(S.notes.panel);
+  } else if (S.tab === 'Chat') {
     const stage = S;
     body.innerHTML = `<p class="sub">Live messages disappear when you leave. They are separate from the transcript.</p>
       <div id="chatFeed" aria-live="polite"></div>
@@ -691,13 +697,31 @@ function bindDock(root) {
       ? (role === 'candidate' ? 'Submit your interview now? You cannot rejoin after finishing.' : 'End the call for everyone? The interview is marked complete.')
       : 'Leave the call? You can rejoin while it is still running.';
     if (!(await confirmModal(data.canEnd ? (role === 'candidate' ? 'Finish interview?' : 'End call?') : 'Leave call?', msg, { confirmLabel: data.canEnd ? (role === 'candidate' ? 'Finish' : 'End Call') : 'Leave', danger: true }))) return;
+    const stage = S;
+    if (!stage || stage.ending) return;
+    stage.ending = true;
     try {
-      const stage = S;
+      if (stage.notes) {
+        stage.notes.panel.inert = true;
+        try { await stage.notes.flush(); }
+        catch (err) {
+          if (S !== stage) return;
+          stage.drawerOpen = true;
+          stage.tab = 'Notes';
+          renderDrawer(root);
+          if (!(await confirmModal('Unsaved private notes', `${err.message} Return to copy your edits or end the call without saving them.`, { confirmLabel: 'End without saving', danger: true }))) return;
+        }
+        if (S !== stage) return;
+      }
       await stage.stopRecording?.();
       if (S !== stage) return;
       const r = await post(`/interviews/${stage.id}/room/end`, {});
       if (r.ended) { toast(role === 'candidate' ? 'Interview ended' : 'Interview ended — ready for quick AI-assisted feedback'); refresh(); } else go(isAi || role !== 'candidate' ? '#/interviews' : '#/interviews');
     } catch (err) { fail(err); }
+    finally {
+      stage.ending = false;
+      if (stage.notes) stage.notes.panel.inert = false;
+    }
   });
   $('#closeDrawer', root).addEventListener('click', () => { S.drawerOpen = false; renderDrawer(root); });
   $$('[data-drawer-tab]', root).forEach((b) => b.addEventListener('click', () => {
@@ -1081,6 +1105,8 @@ function staffEnded(id, data) {
 
 async function staffFeedback(id) {
   const iv = await api(`/interviews/${id}`);
+  const notes = iv.modeCode === 'human_video' && iv.interviewerUserId === session.me.user.id && iv.statusCode === 'completed'
+    ? await api(`/interviews/${id}/room/notes`) : null;
   const F = { verdict: 'Advance', score: 80, assisted: false, prompt: '' };
   return {
     crumb: 'Interview Room',
@@ -1090,6 +1116,7 @@ async function staffFeedback(id) {
           <div><h1>Post-Interview Feedback</h1><p>${esc(iv.candidateName)} · ${esc(iv.jobTitle)} · ${esc(iv.roundTitle || iv.mode)} · ${esc(iv.status)}</p></div>
           ${iv.hasScorecard ? '<span class="badge b-blue">A scorecard exists — submitting updates yours</span>' : `<span class="badge ${iv.antiSpoof?.flagged ? 'b-amber' : 'b-green'}">✓ Call Completed${iv.antiSpoof ? ` · Anti-Spoof ${iv.antiSpoof.flagged ? 'flagged' : `${iv.antiSpoof.score}%`}` : ''}</span>`}
         </div>
+        ${reviewNotes(notes)}
         <div class="fb-ai-banner">
           <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px">
             <div><b style="font-size:.9rem;color:var(--brand-dark)">✦ AI Copilot Feedback Assistant</b><span class="sub">Skip manual typing — auto-draft from the transcript & bookmarks, or speak/type a quick note. You review before submitting.</span></div>
@@ -1121,6 +1148,7 @@ async function staffFeedback(id) {
         </div>
       </div>`,
     mount(root) {
+      bindReview(root);
       const setVerdict = (v) => { F.verdict = v; $$('[data-verdict]', root).forEach((b) => b.classList.toggle('active', b.dataset.verdict === v)); };
       const setScore = (n) => { F.score = n; $('#fbScore', root).value = n; $('#fbScoreVal', root).textContent = `${n} / 100`; };
       $$('[data-verdict]', root).forEach((b) => b.addEventListener('click', () => setVerdict(b.dataset.verdict)));
@@ -1129,6 +1157,8 @@ async function staffFeedback(id) {
         btn.textContent = 'Drafting…';
         const note = $('#fbPrompt', root).value.trim();
         const d = await post(`/interviews/${id}/draft-feedback`, note ? { note } : {});
+        if (($('#fbStrengths', root).value || $('#fbGaps', root).value) &&
+            !(await confirmModal('Replace written feedback?', 'The AI draft will replace the score, recommendation and written feedback. Private notes stay available.', { confirmLabel: 'Replace feedback' }))) return;
         setVerdict(d.verdict); setScore(d.score);
         $('#fbStrengths', root).value = d.strengths || '';
         $('#fbGaps', root).value = d.gaps || '';
@@ -1150,7 +1180,7 @@ async function staffFeedback(id) {
         r.start();
       });
       bindForm($('#fbForm', root), async (d) => {
-        await post(`/interviews/${id}/scorecard`, { score: F.score, verdict: F.verdict, strengths: d.strengths, gaps: d.gaps || '', copilotAssisted: F.assisted, copilotPrompt: F.prompt || undefined });
+        await post(`/interviews/${id}/scorecard`, { notesRevision: notes?.revision, score: F.score, verdict: F.verdict, strengths: d.strengths, gaps: d.gaps || '', copilotAssisted: F.assisted, copilotPrompt: F.prompt || undefined });
         toast('Feedback submitted');
         go(isHiring() ? `#/reports/${id}` : '#/interviews');
       });
