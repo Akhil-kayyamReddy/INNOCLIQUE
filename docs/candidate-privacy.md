@@ -10,6 +10,8 @@ Confirm the consequences and submit. Keep the request reference for follow-up. T
 
 ## Organization administrator
 
+Migration 030 adds the count of in-call camera observations to the erasure review. These observations share the transcript retention period. The database hides expired rows before the daily sweep and removes the rows when the interview is erased. The consent ledger remains subject to its existing restricted access policy.
+
 Open **Settings & Team → Trust Center** and review the pending request. Check the masked email, merged profile count, application count, upcoming interviews, documents, recordings, transcripts and scorecards. Verify the identity and decide whether any retention obligation applies before approving. A decline reason is visible to the candidate. Declining for a retention period does not suspend the normal expiry schedule.
 
 - The application blocks approval during a live interview. Resolve any stale session first. It also blocks profile merges while a request is pending.

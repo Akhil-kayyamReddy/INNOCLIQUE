@@ -5,7 +5,7 @@ const reasons = {retention_hold:'Required retention period',identity_review:'Ide
 const states = {pending:'Awaiting review',withdrawn:'Withdrawn',declined:'Declined',processing:'Removing files',retry:'Cleanup needs attention',completed:'Erased'};
 const state = s => `<span class="badge ${s==='completed'?'b-green':s==='retry'?'b-red':s==='pending'?'b-blue':'b-gray'}">${esc(states[s])}</span>`;
 const retained = 'Restricted audit and consent records, financial records and backup copies may remain. External recipients manage their own copies.';
-const scope = 'This removes the profile, applications, uploaded documents, interviews, recordings, transcripts, feedback and reports for this organization, including merged profiles. Interview links will stop working.';
+const scope = 'This removes the profile, applications, uploaded documents, interviews, recordings, transcripts, camera observations, feedback and reports for this organization, including merged profiles. Interview links will stop working.';
 
 export function candidatePrivacy({policy,requests,voice,organization}) {
   const pending = requests.find(r=>r.status==='pending');
@@ -105,7 +105,7 @@ export function mountReviews(root,rows) {
     const confirm='ERASE '+row.reference;
     const box=openModal('Review request '+row.reference,`<h3>${esc(row.name)} · ${esc(row.email)}</h3>
       <p class="sub">${scope} ${retained}</p>
-      <div class="privacy-periods">${[['Profiles','profiles'],['Applications','applications'],['Documents','documents'],['Interviews','interviews'],['Media files','media'],['Transcript entries','segments'],['Scorecards','scorecards']]
+      <div class="privacy-periods">${[['Profiles','profiles'],['Applications','applications'],['Documents','documents'],['Interviews','interviews'],['Media files','media'],['Transcript entries','segments'],['Camera observations','cameraEvents'],['Scorecards','scorecards']]
         .map(([label,key])=>`<div><span class="sub">${label}</span><strong>${inventory[key]}</strong></div>`).join('')}</div>
       ${inventory.upcoming?`<p class="sub">${inventory.upcoming} upcoming interview${inventory.upcoming===1?'':'s'} will be removed. Notify participants separately.</p>`:''}
       <form id="reviewRequest">

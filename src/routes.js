@@ -225,6 +225,8 @@ const roomEntry = action => async (req, res) => {
   res.json(await withTx(req.ctx, (db) => action(db, req.ctx, req.params.id, { ...req.body, userAgent: req.get('user-agent') })));
 };
 api.post('/interviews/:id/room/consent', allow('candidate'), roomEntry(room.prepareConsent));
+api.post('/interviews/:id/room/camera-presence',allow('candidate'),
+  tx((db,ctx,req)=>room.cameraPresence(db,ctx,req.params.id,req.body)));
 api.post('/interviews/:id/room/join', ROOM, roomEntry(room.joinRoom));
 api.get('/interviews/:id/room/events', ROOM, async (req, res) => {
   await withTx(req.ctx, (db) => room.roomParticipantCheck(db, req.ctx, req.params.id));

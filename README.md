@@ -545,7 +545,7 @@ These are stated plainly so nothing is mistaken for finished.
 - **AI interviewer voice** uses local practice clips, Windows speech in loopback development or browser speech where available. The VideoSDK AI-agent voices in the
   voice-profile list are configuration only. No streaming voice agent is wired
   up.
-- **Camera motion checks** use the local MediaPipe model after consent. Browser outcomes can be manipulated and must not be used to verify identity or reject candidates. The demo seed includes historical simulated events. New joins create no simulated scores.
+- **Camera checks** use the local MediaPipe model after consent. The separate [in-call option](docs/interview-integration.md#optional-in-call-camera-checks) records sustained changes in face count or video availability for human review. These browser signals cannot establish identity or fraud. New joins create no simulated scores.
 - **SES, Twilio, S3 and Google Calendar adapters are implemented but untested
   against live accounts.** Without credentials the dev fallbacks are used, and
   those are tested.

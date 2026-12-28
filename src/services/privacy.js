@@ -106,6 +106,7 @@ async function scope(db,row,lock=false) {
     (SELECT count(*)::int FROM candidate_documents WHERE candidate_id=ANY($1)) documents,
     (SELECT count(*)::int FROM room_media_assets WHERE interview_id=ANY($2) AND deleted_at IS NULL) media,
     (SELECT count(*)::int FROM interview_transcript_segments WHERE interview_id=ANY($2)) segments,
+    (SELECT count(*)::int FROM interview_camera_events WHERE interview_id=ANY($2)) AS "cameraEvents",
     (SELECT count(*)::int FROM scorecards WHERE candidate_id=ANY($1)) scorecards`,[ids,rooms]);
   inventory.profiles=ids.length;
   inventory.interviews=rooms.length;

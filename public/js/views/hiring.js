@@ -1087,6 +1087,8 @@ async function reportDetail(id) {
   const r = await api(`/reports/${id}`);
   const ai = r.aiReport;
   const spoof = r.antiSpoof;
+  const cameraLabels={one_face:'One face in view',no_face:'No face detected',multiple_faces:'Multiple faces detected',
+    camera_off:'Camera off',stalled:'Video paused or stalled',unavailable:'Camera check unavailable',stopped:'Candidate stopped checks'};
   return {
     crumb: `Reports / ${r.candidateName}`,
     html: `
@@ -1108,6 +1110,15 @@ async function reportDetail(id) {
         <div class="metric static"><span>Job Scoreboard</span><strong>${r.scoreboard?.rank ? `#${r.scoreboard.rank}` : '—'}</strong><small>${r.scoreboard?.weighted != null ? `Weighted ${Math.round(r.scoreboard.weighted)} · ${plural(r.scoreboard.rounds || 0, 'round')}` : 'Not ranked yet'}</small></div>
         <div class="metric static"><span>AI Anti-Spoof Check</span>${r.motion ? `<small>Camera motion: ${esc(r.motion)} · browser observation only</small>` : ''}<strong style="font-size:1.05rem;color:${spoof?.status === 'flagged' ? 'var(--danger)' : 'var(--ok)'}">${esc(spoof ? cap(spoof.status) : 'Not run')}</strong><small>${esc(spoof?.label || 'No signal recorded')}</small></div>
       </div>
+      ${r.cameraEvents?.length?`<section class="card" id="cameraTimeline">
+        <div class="card-head"><div><h2>In-call camera observations</h2>
+          <p>Optional browser checks · Times from interview start. Lighting and device issues can affect detection. These observations cannot establish identity or misconduct and do not affect scores.</p></div></div>
+        <div style="max-height:245px;overflow:auto" tabindex="0" aria-label="Camera observations">
+          ${r.cameraEvents.map(e=>`<div class="list-item"><span class="badge b-gray">${fmtMs(e.atMs)}</span>
+            <span style="flex:1">${esc(cameraLabels[e.state] || e.state)}</span>
+            <time class="sub">${esc(fmtDateTime(e.observedAt))}</time></div>`).join('')}
+        </div>
+      </section>`:''}
       <div class="grid-2">
         <div>
           ${r.scorecards.map((s) => `<div class="card">

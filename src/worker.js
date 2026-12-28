@@ -140,15 +140,17 @@ const handlers = {
        WHERE i.actual_ended_at < NOW() - make_interval(days => coalesce(s.transcript_retention_days,s.retention_days))
          AND EXISTS (SELECT 1 FROM interview_transcript_segments t WHERE t.interview_id = i.id
                      UNION ALL SELECT 1 FROM whiteboard_sessions w WHERE w.interview_id = i.id
-                     UNION ALL SELECT 1 FROM interview_bookmarks b WHERE b.interview_id = i.id) LIMIT 500`
+                     UNION ALL SELECT 1 FROM interview_bookmarks b WHERE b.interview_id = i.id
+                     UNION ALL SELECT 1 FROM interview_camera_events c WHERE c.interview_id = i.id) LIMIT 500`
     );
     for (const i of expired) {
       await db.query('DELETE FROM interview_bookmarks WHERE interview_id = $1', [i.id]);
+      await db.query('DELETE FROM interview_camera_events WHERE interview_id = $1', [i.id]);
       await db.query('DELETE FROM interview_transcript_segments WHERE interview_id = $1', [i.id]);
       await db.query('DELETE FROM whiteboard_sessions WHERE interview_id = $1', [i.id]);
       await audit(db, SYSTEM, {
         tenantId: i.tenant_id, entityType: 'compliance', entityId: i.id, action: 'retention_purged',
-        summary: 'Purged transcript, bookmarks and whiteboard after the retention period', refs: { candidate_id: i.candidate_id, job_id: i.job_id, interview_id: i.id }
+        summary: 'Purged transcript, camera events, bookmarks and whiteboard after the retention period', refs: { candidate_id: i.candidate_id, job_id: i.job_id, interview_id: i.id }
       });
     }
     // Uploaded resumes and other candidate documents expire with the tenant's retention period.

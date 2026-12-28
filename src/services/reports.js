@@ -114,6 +114,8 @@ export async function getReport(db, ctx, interviewId) {
     verdict: verdictLabel(latest?.recommendation) || 'Pending review',
     strengths: latest?.strengths || (ai ? (ai.strengths_json || []).join('; ') : ''),
     gaps: latest?.areas_to_develop || (ai ? (ai.weaknesses_json || []).join('; ') : ''),
+    cameraEvents: await db.many(`SELECT state,offset_ms AS "atMs",observed_at AS "observedAt"
+      FROM interview_camera_events WHERE interview_id=$1 ORDER BY id`,[interviewId]),
     motion: await db.val("SELECT motion_check FROM interview_participants WHERE interview_id=$1 AND participant_type='candidate'", [interviewId]),
     antiSpoof: spoofLabel(spoof),
     scorecards: scorecards.map((s) => ({
@@ -152,6 +154,12 @@ export function reportToText(r, orgName) {
     `Anti-spoof:     ${r.antiSpoof.label}`,
     ''
   ];
+  if (r.cameraEvents?.length) {
+    lines.push('--- In-call camera observations (browser only, unverified)',
+      'These signals do not establish identity or misconduct and have no effect on scores.');
+    for(const e of r.cameraEvents) lines.push(`  +${Math.floor(e.atMs/1000)}s   ${e.state.replaceAll('_',' ')}`);
+    lines.push('');
+  }
   for (const s of r.scorecards) {
     lines.push(`--- Scorecard by ${s.reviewer} (${s.score}/100 · ${s.verdict}${s.copilotAssisted ? ' · Copilot-assisted' : ''})`);
     lines.push(`Strengths: ${s.strengths}`);

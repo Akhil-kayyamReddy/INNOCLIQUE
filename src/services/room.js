@@ -115,6 +115,7 @@ export async function getRoom(db, ctx, id) {
       organization: role==='candidate' ? organization : undefined
     },
     joined,
+    presenceReceipt: joined && !isStaff && iv.status==='in_progress' ? participant?.presence_receipt : null,
     canTranscribe: joined && role !== 'observer' && await canTranscribe(db, iv),
     ended: ['completed', 'cancelled', 'no_show', 'failed'].includes(iv.status),
     partnerLabel: isAi ? `Senoryx ${MODE_LABEL[iv.interview_mode]}` : role === 'candidate' ? `${iv.interviewer_name || 'Interviewer'} (Interviewer)` : cand.full_name,
@@ -168,7 +169,8 @@ const JoinInput = z.object({
   policyVersion: z.string().max(80).optional(),
   consentId: z.string().uuid().optional(),
   consents: z.object({
-    recording_transcription: z.boolean().optional(), ai_face_anti_spoof: z.boolean().optional(), data_processing_dpdp: z.boolean().optional()
+    recording_transcription: z.boolean().optional(), ai_face_anti_spoof: z.boolean().optional(), data_processing_dpdp: z.boolean().optional(),
+    camera_presence: z.boolean().optional()
   }).optional().default({}),
   device: z.object({
     camera: z.boolean().default(false), microphone: z.boolean().default(false), speaker: z.boolean().default(true),
@@ -190,6 +192,8 @@ async function entryAccess(db, ctx, id) {
 }
 
 async function checkChoices(db, iv, d) {
+  if (d.consents.camera_presence && !d.consents.ai_face_anti_spoof)
+    throw badRequest('Enable the camera motion check before choosing in-call checks.');
   const current = await publicOrganization(db,iv.tenant_id,true);
   const {privacyNotice,privacyUrl,privacyEmail} = current.policy;
   // Older API clients may omit the version only without a custom notice.
@@ -203,6 +207,9 @@ async function checkChoices(db, iv, d) {
 
 // One timestamp for the whole submission. Use the recording row as the receipt.
 async function recordChoices(db, ctx, iv, d, current) {
+  // A new choice invalidates any in-call permission from a previous receipt.
+  await db.query(`UPDATE interview_participants SET presence_receipt=NULL WHERE interview_id=$1
+    AND participant_type='candidate' AND presence_receipt IS NOT NULL`,[iv.id]);
   const rows = await db.many(`INSERT INTO consent_records
     (tenant_id, subject_type, subject_id, interview_id, consent_type, policy_version, granted, ip_address, user_agent, recorded_at,policy_snapshot,notice_version)
     SELECT $1,'candidate',$2,$3,key,$4,value::boolean,$5,$6,statement_timestamp(),
@@ -244,6 +251,7 @@ export async function joinRoom(db, ctx, id, input) {
   if (role === 'candidate') {
     const current = await checkChoices(db, iv, d);
     policyVersion = current.version;
+    if (d.consents.camera_presence && !d.consentId) throw badRequest('Confirm in-call camera consent before joining.');
     if (d.motion && (!d.consentId || !d.consents.ai_face_anti_spoof)) {
       throw badRequest('Confirm camera consent before the motion check.');
     }
@@ -264,7 +272,8 @@ export async function joinRoom(db, ctx, id, input) {
     );
   }
   await db.query(`UPDATE interview_participants SET joined_at = COALESCE(joined_at, NOW()), left_at = NULL,
-    room_session_hash=$2 WHERE id=$1`, [participant.id, ctx.roomSessionHash || null]);
+    room_session_hash=$2,presence_receipt=$3 WHERE id=$1`, [participant.id, ctx.roomSessionHash || null,
+      role==='candidate' && d.consents.camera_presence ? d.consentId : null]);
   const startsCall = role === 'candidate' || role === 'host';
   if (startsCall && ['scheduled', 'invited', 'reschedule_requested'].includes(iv.status)) {
     await db.query(`UPDATE interviews SET status = 'in_progress', actual_started_at = COALESCE(actual_started_at, NOW()) WHERE id = $1`, [id]);
@@ -308,6 +317,41 @@ async function requireLive(db, ctx, id) {
 }
 
 const elapsedMs = (iv) => Math.max(0, Date.now() - new Date(iv.actual_started_at || iv.scheduled_start_at).getTime());
+
+const presenceInput=z.object({
+  receipt:z.string().uuid(),
+  state:z.enum(['check','one_face','no_face','multiple_faces','camera_off','stalled','unavailable','stopped'])
+}).strict();
+
+// Only the current, verified participant may send a state change. Never accept
+// video, landmarks, timestamps, confidence scores or free text from a client.
+export async function cameraPresence(db,ctx,id,input) {
+  const {receipt,state}=parse(presenceInput,input);
+  await db.query('SELECT id FROM interviews WHERE id=$1 FOR UPDATE',[id]);
+  const {iv,role,participant}=await requireLive(db,ctx,id);
+  if (role!=='candidate' || !ctx.roomSessionHash || participant.presence_receipt!==receipt)
+    throw forbidden('In-call camera checks are not enabled for this session.');
+  if (state==='check') return {active:true};
+  const stop=state==='stopped';
+  if (stop) {
+    await db.query(`UPDATE interview_participants SET presence_receipt=NULL WHERE id=$1`,[participant.id]);
+    await db.query(`INSERT INTO consent_records
+      (tenant_id,subject_type,subject_id,interview_id,consent_type,policy_version,granted,notice_version,ip_address)
+      SELECT tenant_id,subject_type,subject_id,interview_id,'camera_presence',policy_version,false,notice_version,$2
+      FROM consent_records WHERE id=$1`,[receipt,ipOrNull(ctx.ip)]);
+  }
+  const last=await db.one(`SELECT state,receipt_id,observed_at>clock_timestamp()-interval '4 seconds' AS recent
+    FROM interview_camera_events WHERE interview_id=$1 ORDER BY id DESC LIMIT 1`,[id]);
+  if (!stop && last?.receipt_id===receipt) {
+    if (last.state===state) return {active:true};
+    if (last.recent) return {active:true,retry:true};
+  }
+  if (!stop && await db.val('SELECT count(*) FROM interview_camera_events WHERE interview_id=$1',[id])>=240)
+    return {active:false,limit:true};
+  await db.query(`INSERT INTO interview_camera_events (tenant_id,interview_id,receipt_id,state,offset_ms)
+    VALUES ($1,$2,$3,$4,$5)`,[iv.tenant_id,id,receipt,state,elapsedMs(iv)]);
+  return {active:!stop};
+}
 
 async function appendSegment(db, iv, { role, name, text, startMs, endMs, eventKey = null }) {
   await db.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`transcript:${iv.id}`]);

@@ -222,7 +222,8 @@ export const sourceLabel = (s) => ({ copilot_chat: 'Copilot', copilot_voice: 'Co
 export const CONSENT_LABEL = {
   recording_transcription: ['Recording & Transcription', 'I consent to session recording and live captions for this interview.'],
   data_processing_dpdp: ['Data Processing (DPDP Act 2023)', 'I consent to my interview data being processed for this hiring decision and retained per the employer\'s policy.'],
-  ai_face_anti_spoof: ['Camera motion check', 'I consent to a blink and head-turn check on this device. Only the outcome is saved. This check does not verify identity.']
+  ai_face_anti_spoof: ['Camera motion check', 'I consent to a blink and head-turn check on this device. Only the outcome is saved. This check does not verify identity.'],
+  camera_presence: ['In-call camera checks', 'I agree to local checks during this interview for zero, one or multiple faces and video interruptions. Reviewers can see timestamped changes. These checks save no images or face measurements, do not affect scores and can be stopped at any time.']
 };
 
 /* ------------------------------------------------------------------ navigation */
