@@ -390,3 +390,17 @@ tbody tr:hover {background:rgba(150,172,255,.04)}
 .sales-note{margin-top:6px;color:var(--copy);white-space:pre-wrap}
 .sales-times{margin-top:14px;max-height:170px;overflow:auto}
 @media(max-width:1050px){.sales-entry{grid-template-columns:1fr;gap:8px}}
+#atsDeliveries .ats-attempt-label{display:none}
+#atsDeliveries summary{cursor:pointer;color:var(--brand-dark)}
+#atsDeliveries .field{min-width:0}
+@media(max-width:820px){
+  #atsDeliveries .ats-attempt-label{display:inline}
+  #atsDeliveries table,#atsDeliveries tbody{display:block;min-width:0;width:100%}
+  #atsDeliveries thead{display:none}
+  #atsDeliveries tr{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:16px 0;border-top:1px solid var(--line)}
+  #atsDeliveries td{display:block;padding:0;white-space:normal;overflow-wrap:anywhere;border:0}
+  #atsDeliveries td:first-child,#atsDeliveries td:nth-child(n+4){grid-column:1/-1}
+  #atsDeliveries td:empty{display:none}
+  #atsDeliveries td code{white-space:normal}
+  #atsDeliveries [data-replay]{width:100%;min-height:42px}
+}

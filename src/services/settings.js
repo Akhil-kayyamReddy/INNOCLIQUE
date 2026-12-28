@@ -8,9 +8,9 @@ import { config } from '../config.js';
 import {
   parse, forbidden, notFound, conflict, badRequest, ROLE_LABEL, ENTITY_LABEL, randomToken, sha256, encrypt, cap, localParts, tzShort, maskPhone
 } from '../lib/util.js';
-import { audit } from './events.js';
+import { audit,enqueueJob } from './events.js';
 import { queueDelivery, renderTemplate } from './notify.js';
-import { assertSafeTarget, attemptDelivery } from './webhooks.js';
+import { assertSafeTarget, attemptDelivery, blockedReason } from './webhooks.js';
 import { auditDto } from './jobs.js';
 import { ROLES, can } from '../auth.js';
 
@@ -88,30 +88,69 @@ export async function updateMember(db, ctx, membershipId, input) {
 }
 
 /* ------------------------------------------------------------------ ATS keys & webhooks */
-export async function listAts(db, ctx) {
+export async function listAts(db, ctx, query={}) {
   admin(ctx);
+  const filters=parse(z.object({
+    status:z.enum(['all','dead_letter','pending','retrying','delivered']).default('all'),
+    hook:z.string().uuid().optional(),page:z.coerce.number().int().min(1).max(1000000).default(1)
+  }),query);
   const keys = await db.many(`SELECT k.id, k.name, k.key_prefix, k.scopes, k.last_used_at, k.revoked_at, k.created_at, u.full_name AS created_by FROM ats_api_keys k LEFT JOIN users u ON u.id = k.created_by ORDER BY k.created_at DESC`);
   const hooks = await db.many('SELECT id, target_url, subscribed_events, is_active, updated_at FROM ats_webhooks WHERE NOT ai_post_call ORDER BY created_at');
   const deliveries = await db.many(
-    `SELECT d.id, d.event_type, d.http_status, d.attempt_count, d.status, d.next_retry_at, d.response_excerpt, d.created_at
-     FROM ats_webhook_deliveries d JOIN ats_webhooks w ON w.id=d.webhook_id WHERE NOT w.ai_post_call ORDER BY d.created_at DESC LIMIT 25`
+    `SELECT d.id,d.webhook_id,d.event_type,d.http_status,d.attempt_count,d.status,d.next_retry_at,
+       d.response_excerpt,d.created_at,d.replay_count,d.target_version,w.target_version AS current_version,
+       w.is_active,w.subscribed_events
+     FROM ats_webhook_deliveries d JOIN ats_webhooks w ON w.id=d.webhook_id AND w.tenant_id=d.tenant_id
+     WHERE d.tenant_id=$1 AND NOT w.ai_post_call AND ($2='all' OR d.status=$2)
+       AND ($3::uuid IS NULL OR d.webhook_id=$3)
+     ORDER BY d.created_at DESC,d.id DESC LIMIT 26 OFFSET $4`,
+    [ctx.tenantId,filters.status,filters.hook??null,(filters.page-1)*25]
   );
   return {
     keys: keys.map((k) => ({ id: k.id, name: k.name, prefix: `${k.key_prefix}…`, scopes: k.scopes, lastUsedAt: k.last_used_at, revoked: Boolean(k.revoked_at), createdAt: k.created_at, createdBy: k.created_by })),
     webhooks: hooks.map((h) => ({ id: h.id, url: h.target_url, events: h.subscribed_events, active: h.is_active, updatedAt: h.updated_at })),
-    deliveries: deliveries.map((x) => ({ id: x.id, event: x.event_type, httpStatus: x.http_status, attempts: x.attempt_count, status: x.status, nextRetryAt: x.next_retry_at, response: x.response_excerpt, at: x.created_at })),
+    deliveryPage:{...filters,hasMore:deliveries.length>25},
+    deliveries: deliveries.slice(0,25).map(x=>({
+      id:x.id,hookId:x.webhook_id,event:x.event_type,httpStatus:x.http_status,
+      attempts:x.attempt_count-(['pending','retrying'].includes(x.status)?1:0),
+      status:x.status,nextRetryAt:x.next_retry_at,response:x.response_excerpt,at:x.created_at,
+      replayCount:x.replay_count,blocked:x.status==='dead_letter'?blockedReason(x,true):null
+    })),
     events: WEBHOOK_EVENTS,
     endpoints: [
       'POST /api/v1/ats/candidates            # Ingest a candidate into a job (dedupes by email/phone/ATS ref)',
       'POST /api/v1/ats/interviews/schedule   # Schedule an interview room (Idempotency-Key header supported)',
       'GET  /api/v1/ats/interviews/:id        # Interview status',
       'GET  /api/v1/ats/reports/:interviewId  # Scorecards + AI report',
-      'WEBHOOK interview.scheduled | interview.completed | interview.rescheduled | interview.cancelled | scorecard.submitted'
+      'WEBHOOK '+WEBHOOK_EVENTS.join(' | ')
     ]
   };
 }
 
-export const WEBHOOK_EVENTS = ['interview.scheduled', 'interview.rescheduled', 'interview.cancelled', 'interview.completed', 'scorecard.submitted', 'candidate.created'];
+export const WEBHOOK_EVENTS = ['interview.scheduled', 'interview.rescheduled', 'interview.cancelled', 'interview.completed', 'scorecard.submitted', 'candidate.created','report.ready'];
+
+export async function replayDelivery(db,ctx,id,input) {
+  admin(ctx);
+  const {replayCount}=parse(z.object({replayCount:z.number().int().nonnegative()}).strict(),input);
+  const d=await db.one(`SELECT d.id,d.event_type,d.status,d.target_version,d.replay_count,d.http_status,
+    w.is_active,w.subscribed_events,w.target_version AS current_version FROM ats_webhook_deliveries d
+    JOIN ats_webhooks w ON w.id=d.webhook_id AND w.tenant_id=d.tenant_id
+    WHERE d.tenant_id=$1 AND d.id=$2 AND NOT w.ai_post_call FOR UPDATE OF d FOR SHARE OF w`,
+    [ctx.tenantId,parse(z.string().uuid(),id)]);
+  if(!d) throw notFound('Webhook delivery');
+  if(d.status!=='dead_letter' || d.replay_count!==replayCount) throw conflict('Delivery changed. Refresh before retrying.');
+  const reason=blockedReason(d,true);
+  if(reason) throw conflict(reason);
+  const replay=replayCount+1;
+  await db.query(`UPDATE ats_webhook_deliveries SET status='pending',replay_count=$2,attempt_count=1,
+    next_retry_at=NULL,http_status=NULL,response_excerpt=NULL WHERE id=$1`,[id,replay]);
+  await enqueueJob(db,{tenantId:ctx.tenantId,jobType:'deliver_ats_webhook',
+    payload:{deliveryId:d.id,replay,attempt:1},idempotencyKey:`wh:${d.id}:${replay}:1`});
+  await audit(db,ctx,{entityType:'ats',entityId:d.id,action:'webhook_requeued',
+    summary:`Queued ${d.event_type} for redelivery (replay ${replay})`,
+    before:{status:d.status,httpStatus:d.http_status},after:{status:'pending',replay}});
+  return {id:d.id,status:'pending',replayCount:replay};
+}
 
 export async function createApiKey(db, ctx, input) {
   admin(ctx);

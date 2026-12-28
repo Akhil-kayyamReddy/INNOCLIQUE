@@ -6,6 +6,7 @@ import {
 } from '../core.js';
 import { candidatePrivacy, mountCandidatePrivacy, reviewPanel, mountReviews } from './privacy.js';
 import { amount, checkoutPanel, mountCheckout, payoutPanel, mountPayouts } from './billing.js';
+import { deliveryPanel, mountDeliveries } from './atsDeliveries.js';
 import { introduction, mountIntroduction } from './introduction.js';
 import { assistantRule, smsPanel, mountSms } from './sms.js';
 import { profileTab, trustFields } from './organization.js';
@@ -90,6 +91,7 @@ async function atsTab(head) {
       <div class="card">
         <div class="card-head"><div><h2>Standardized ATS / HRIS Integration Engine</h2><p>Standardized REST APIs & signed webhooks ready for external ATS/HRIS integration.</p></div>${a.keys.some((k) => !k.revoked) ? '<span class="badge b-green">Ready</span>' : '<span class="badge b-gray">Create an API key to start</span>'}</div>
         <div class="code-box">${a.endpoints.map(esc).join('\n')}</div>
+        <a class="btn btn-sm" download href="/ats-openapi.json">Download OpenAPI specification</a>
       </div>
       <div class="card">
         <div class="card-head"><div><h2>Signed Webhooks</h2><p>Events are delivered from a transactional outbox with <code>X-Innoclique-Signature: t=…,v1=HMAC-SHA256</code>, retried with backoff, then dead-lettered.</p></div><button type="button" class="btn btn-primary" id="newHook">+ Add Webhook</button></div>
@@ -113,14 +115,9 @@ async function atsTab(head) {
           </tr>`).join('') || '<tr><td colspan="6">No API keys yet.</td></tr>'}</tbody>
         </table></div>
       </div>
-      <div class="card">
-        <div class="card-head"><div><h2>Recent Deliveries</h2></div></div>
-        <div class="table-wrap"><table>
-          <thead><tr><th>Event</th><th>Status</th><th>HTTP</th><th>Attempts</th><th>Response</th><th>When</th></tr></thead>
-          <tbody>${a.deliveries.map((d) => `<tr><td><code>${esc(d.event)}</code></td><td>${statusBadge(d.status)}</td><td>${d.httpStatus ?? '—'}</td><td>${d.attempts}${d.nextRetryAt ? `<span class="sub">retry ${esc(fmtDateTime(d.nextRetryAt))}</span>` : ''}</td><td><span class="sub" style="word-break:break-all">${esc((d.response || '').slice(0, 120))}</span></td><td>${esc(fmtDateTime(d.at))}</td></tr>`).join('') || '<tr><td colspan="6">No deliveries yet.</td></tr>'}</tbody>
-        </table></div>
-      </div>`,
+      ${deliveryPanel(a)}`,
     mount(root) {
+      mountDeliveries(root,a);
       $('#newKey', root).addEventListener('click', () => {
         const scopes = ['candidates:write', 'interviews:write', 'interviews:read', 'reports:read'];
         const box = openModal('Create API Key', `
