@@ -287,7 +287,9 @@ Job types:
 
 ### Interview room realtime
 
-Room events (captions, presence, whiteboard strokes, notes, end of call) go
+The assigned human interviewer can [save private notes by question](docs/interview-integration.md#private-interviewer-notes) and select evidence for the final scorecard. Apply migration 031 before updating the server and worker.
+
+Shared room events (captions, presence, whiteboard strokes and text, end of call) go
 over **Server-Sent Events** from the web process. Video goes over VideoSDK when
 configured.
 

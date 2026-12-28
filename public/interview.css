@@ -50,3 +50,12 @@
 #roomChat input {flex:1;min-width:0}
 .meet-shell .meet-dock {flex-wrap:wrap;gap:8px}
 .meet-shell .dock-right,.meet-shell .dock-center {flex-wrap:wrap;min-width:0}
+.private-notes .btn-row {justify-content:space-between}
+.private-notes #noteStatus {margin:4px 0 12px;color:var(--brand-dark)}
+.private-notes #notePrompt {display:block;margin:10px 0 6px;overflow-wrap:anywhere}
+.private-notes textarea {resize:vertical}
+.note-review {margin-bottom:16px}
+.note-review h2 {font-size:1rem;margin:0 0 6px}
+.note-review .list-item {display:flex;flex-wrap:wrap;gap:10px;font-size:.86rem}
+.note-review .list-item div {flex:1 1 280px;min-width:0;overflow-wrap:anywhere}
+.note-review .list-item p {white-space:pre-wrap;margin-top:4px}

@@ -101,6 +101,8 @@ export async function getRoom(db, ctx, id) {
     FROM jobs j WHERE j.id=$1`, [iv.job_id, iv.candidate_id]) : undefined;
   return {
     details,
+    privateNotes: role === 'host' && joined && !isAi && iv.status === 'in_progress' && ctx.tenantId === iv.tenant_id
+      ? await readNotes(db, ctx, id) : undefined,
     voice: isAi ? await db.one(`SELECT v.name,v.locale FROM tenant_settings s JOIN ai_voice_profiles v
       ON v.id=s.default_voice_profile_id WHERE s.tenant_id=$1 AND v.is_active`,[iv.tenant_id]) : null,
     interview: interviewDto(iv),
@@ -314,6 +316,58 @@ async function requireLive(db, ctx, id) {
     return { iv, role, participant };
   }
   return { iv, role };
+}
+
+const NotesInput = z.object({
+  revision: z.number().int().nonnegative(),
+  strengths: z.string().max(5000),
+  gaps: z.string().max(5000),
+  evidence: z.array(z.object({ id: z.string().uuid(), text: z.string().max(2000) }).strict()).max(100)
+}).strict();
+
+async function readNotes(db, ctx, id) {
+  const row = await db.one('SELECT revision, content FROM interviewer_notes WHERE interview_id=$1 AND reviewer_id=$2', [id, ctx.userId]);
+  return row ? { revision: row.revision, ...row.content } : { revision: 0, strengths: '', gaps: '', evidence: [] };
+}
+
+function checkReviewer(ctx, iv, role) {
+  if (ctx.kind !== 'staff' || role !== 'host' || iv.interview_mode !== 'human_video' || iv.tenant_id !== ctx.tenantId) {
+    throw forbidden('Only the assigned human interviewer can access private notes.');
+  }
+}
+
+export async function getNotes(db, ctx, id) {
+  const { iv, role } = await access(db, ctx, id);
+  checkReviewer(ctx, iv, role);
+  if (iv.status !== 'completed') await requireLive(db, ctx, id);
+  return readNotes(db, ctx, id);
+}
+
+export async function saveNotes(db, ctx, id, input) {
+  const d = parse(NotesInput, input);
+  // Serialize edits with ending the call and reassignments. Recheck membership under the lock.
+  await db.query('SELECT id FROM interviews WHERE id=$1 FOR UPDATE', [id]);
+  const { iv, role } = await requireLive(db, ctx, id);
+  checkReviewer(ctx, iv, role);
+  const prior = await readNotes(db, ctx, id);
+  if (prior.revision !== d.revision) throw conflict('Notes changed in another tab. Copy your edits and reload.');
+  const questions = await db.many(`SELECT id, question_text FROM job_round_questions
+    WHERE job_id=$1 AND ${KIT_SCOPE}`, [iv.job_id, iv.round_id]);
+  // Preserve the original prompt if someone edits the kit during a call.
+  const prompts = new Map(questions.map(q => [q.id, q.question_text]));
+  for (const q of prior.evidence) prompts.set(q.id, q.prompt);
+  const evidence = d.evidence.filter(q => q.text.trim()).map(({ id, text }) => {
+    if (!prompts.has(id)) throw badRequest('Choose a question from this interview.');
+    const prompt = prompts.get(id);
+    prompts.delete(id);
+    return { id, prompt, text };
+  });
+  const content = { strengths: d.strengths, gaps: d.gaps, evidence };
+  const revision = await db.val(`INSERT INTO interviewer_notes (tenant_id, interview_id, reviewer_id, content)
+    VALUES ($1,$2,$3,$4) ON CONFLICT (interview_id, reviewer_id) DO UPDATE
+    SET revision=interviewer_notes.revision+1, content=EXCLUDED.content RETURNING revision`,
+    [iv.tenant_id, id, ctx.userId, JSON.stringify(content)]);
+  return { revision };
 }
 
 const elapsedMs = (iv) => Math.max(0, Date.now() - new Date(iv.actual_started_at || iv.scheduled_start_at).getTime());
