@@ -10,6 +10,18 @@ This is the Express/PostgreSQL implementation. The original Statement of Work ac
 4. The 3D interviewer runs locally with Three.js and WebGL. An SVG portrait takes over if WebGL is unavailable. Mouth animation follows audio playback or browser speech synthesis. Skip or replay the question as needed. Speech recognition depends on browser support. Read the prompt and submit a typed answer when speech is unavailable. Browser speech services can send audio off-device. The avatar does not join VideoSDK as a separate participant.
 5. After completion, an authorized recruiter or assigned interviewer can open Reports and download WebVTT captions. The API uses the requesting participant for speaker attribution. Captions use elapsed time from the interview start and approximate cue durations where speech boundaries are unavailable.
 
+## Optional in-call camera checks
+
+Apply migration 030 before updating the web app and worker. Existing consent records do not enable in-call monitoring. The optional checkbox starts unchecked. Select **Camera motion check** first to enable it. Leaving **In-call camera checks** unchecked does not block the interview.
+
+The lobby sends `camera_presence` alongside the existing choices. The server records a timestamped receipt after email verification. The participant must present that receipt at join. Only the currently admitted candidate session can use `POST /api/interviews/:id/room/camera-presence`. A new consent submission invalidates the old permission. The candidate can select **Stop camera checks** in the room to stop local processing immediately and record withdrawal. Stopping checks does not turn off the call camera or stop a separately authorized recording.
+
+The browser samples its own active webcam about once per second while the page is visible. It checks permission before analysis and about every ten seconds. A lost connection or failed permission check stops processing. Changes must persist for at least five seconds. The service records changes in face count (none, one or multiple), camera availability, stalled video and withdrawal. It caps ordinary events at 240 per interview and permits withdrawal after the cap. The detector sends no images, landmarks or face templates. Recording and transcription follow their separate controls.
+
+Review **Reports → In-call camera observations** or the text export. Times indicate when the server received the observation, relative to interview start. Gaps do not imply uninterrupted visibility. Camera position, lighting, browser behavior and intentional manipulation can affect results. These observations cannot establish identity or misconduct. They do not enter AI prompts, ATS reports, scores, rankings or hiring decisions.
+
+Run `node --test --test-concurrency=1 test/camera-presence.test.js test/room.test.js test/privacy.test.js test/tenancy.test.js` and then `node scripts/check-camera-presence.mjs` with Playwright and a disposable loopback `innoclique_test` database. The browser script uses Chromium's synthetic camera with the local model. Physical devices, provider integration and identity verification require separate validation.
+
 ## Candidate consent and room access
 
 Apply migrations through `019_room_session_verification.sql` before updating the web process. Refresh any existing lobby tabs. Older sessions need a new code. An invitation opened in a different browser session requires fresh verification. Only a hash of the signed session is stored on the OTP and participant records.

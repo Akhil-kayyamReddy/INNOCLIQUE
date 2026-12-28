@@ -115,14 +115,23 @@ test('transcript expiry hides evidence before the worker sweeps it',async()=>{
 
 test('completed interviews, evidence and consent disappear from app views but privacy audit remains',async()=>{
   const admin=await signIn('Isha Rao'), c=await signIn({candidate:'Anika Shah'});
+  await db().withSystem(async tx=>{
+    const receipt=await tx.val(`SELECT id FROM consent_records WHERE interview_id=$1 AND consent_type='recording_transcription'`,[seedId('int-4')]);
+    await tx.query(`INSERT INTO consent_records(tenant_id,subject_type,subject_id,interview_id,consent_type,policy_version,granted,recorded_at)
+      SELECT tenant_id,subject_type,subject_id,interview_id,'camera_presence',policy_version,true,recorded_at FROM consent_records WHERE id=$1`,[receipt]);
+    await tx.query(`INSERT INTO interview_camera_events(tenant_id,interview_id,receipt_id,state,offset_ms)
+      SELECT tenant_id,interview_id,id,'camera_off',7500 FROM consent_records WHERE id=$1`,[receipt]);
+  });
   const row=await request(c), path=queue+'/'+row.id;
   const plan=(await admin.get(path)).body;
   assert.ok(plan.interviews>0);
   assert.ok(plan.segments>0);
+  assert.equal(plan.cameraEvents,1);
   const [a,b]=await Promise.all([approve(admin,row,plan),approve(admin,row,plan)]);
   assert.deepEqual([a.status,b.status].sort(),[200,409],JSON.stringify([a.body,b.body]));
   await runWorker();
   assert.equal((await admin.get('/api/reports/'+seedId('int-4'))).status,404);
+  assert.equal(await db().withSystem(tx=>tx.val('SELECT count(*) FROM interview_camera_events WHERE interview_id=$1',[seedId('int-4')])),0);
   const tenantId=seedId('org-1');
   await db().withTx({tenantId},async tx=>{
     assert.equal(await tx.val('SELECT count(*)::int FROM consent_records WHERE subject_id=$1',[seedId('cand-3')]),0);

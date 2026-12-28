@@ -12,6 +12,7 @@ import { avatar, mountAvatar } from './avatar.js';
 import { bindCapture } from './capture.js';
 import { speaker, voiceAnswer } from './speech.js';
 import { checkMotion } from './motion.js';
+import { monitorPresence } from './presence.js';
 import { wireCaptions } from './provider-captions.js';
 import { noticeHtml } from './views/organization.js';
 
@@ -178,6 +179,7 @@ export async function room({ params }) {
 /** Router hook: tear down live connections; keep the camera only while staying in this room. */
 export function leaveRoom(nextHash = '') {
   if (S) {
+    S.stopPresence?.();
     S.releaseRecording?.();
     S.es?.close();
     S.rec?.stop();
@@ -222,7 +224,7 @@ function lobby(id, data) {
   const iv = data.interview;
   const cand = data.me.role === 'candidate';
   const L = data.lobby;
-  const consentTypes = cand ? ['recording_transcription', 'data_processing_dpdp', 'ai_face_anti_spoof'] : [];
+  const consentTypes = cand ? ['recording_transcription', 'data_processing_dpdp', 'ai_face_anti_spoof','camera_presence'] : [];
   const who = cand ? data.me.name : data.me.name;
   const joinLabel = cand ? 'Join Now' : data.me.role === 'host' ? 'Join as Interviewer' : 'Join as Observer';
   return {
@@ -303,6 +305,16 @@ function lobby(id, data) {
         });
         if (sent && btn.isConnected) { btn.textContent = 'Resend'; $('#otpInput', root).focus(); }
       });
+      if (cand) {
+        const motion=$('[data-consent="ai_face_anti_spoof"]',root);
+        const presence=$('[data-consent="camera_presence"]',root);
+        const sync=()=>{
+          presence.disabled=!motion.checked;
+          if(presence.disabled) presence.checked=false;
+        };
+        motion.addEventListener('change',sync);
+        sync();
+      }
       $('#joinBtn', root).addEventListener('click', (e) => busy(e.currentTarget, async () => {
         const btn = e.currentTarget;
         await mediaReady; // report the devices the candidate actually joins with
@@ -385,6 +397,8 @@ function stage(id, data) {
             <span class="meet-pill-dark" id="presencePill">1 in room</span>
             <span id="captureStatus" role="status" style="color:#fecaca;font-weight:bold" hidden>● Recording</span>
             <span class="meet-pill-dark" id="roomLatency" title="Round trip to the application server">Checking connection…</span>
+            ${data.presenceReceipt?`<span class="meet-shield muted" role="status" id="presenceStatus">Starting camera checks…</span>
+              <button type="button" class="btn btn-sm" id="stopPresence">Stop camera checks</button>`:''}
           </div>
           <div class="btn-row">${data.motion ? '<span class="meet-shield muted">Camera motion: ' + esc(data.motion) + '</span>' : spoofShield(data.antiSpoof)}</div>
         </div>
@@ -419,6 +433,14 @@ function stage(id, data) {
       startTimer(root);
       monitorLatency(st, root);
       openEvents(root);
+      if(role==='candidate' && data.presenceReceipt) {
+        const receipt=data.presenceReceipt;
+        st.stopPresence=monitorPresence({
+          receipt,active:()=>S===st,ready:()=>st.mediaReady,video:()=>local.camOn?$('video[data-local]',root):null,
+          note:$('#presenceStatus',root),button:$('#stopPresence',root),
+          send:state=>post(`/interviews/${id}/room/camera-presence`,{receipt,state})
+        });
+      }
       if (!data.media.enabled) await ensureLocalMedia(id);
       else {
         try { await joinVideoSdk(data.media, data.me.name); } catch (err) {
@@ -738,6 +760,7 @@ function openEvents(root) {
   on('wb_clear', () => { S.strokes = []; const c = $('#wbCanvas', root); c?.getContext('2d').clearRect(0, 0, c.width, c.height); });
   on('wb_text', ({ text }) => { const t = $('#wbText', root); S.data.whiteboard.text = text; if (t && document.activeElement !== t) t.value = text; });
   on('ended', (p) => {
+    S.stopPresence?.();
     if (S.role === 'candidate' && S.isAi && p.by === 'ai_agent') return; // handled by the AI flow
     toast('The interview has ended.');
     // Only move on if we're still on this live stage. Whoever clicked End has
