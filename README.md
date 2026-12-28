@@ -312,6 +312,9 @@ to the others with PostgreSQL `LISTEN/NOTIFY`, so no Redis is needed:
 
 ## ATS API and webhooks
 
+Download the [OpenAPI 3.1 contract](public/ats-openapi.json) from **Settings & Team → ATS API Engine**.
+See [report callbacks and delivery recovery](docs/ats-recovery.md) for retry timing, safe replay and migration 029.
+
 ```bash
 curl -X POST http://localhost:3000/api/v1/ats/candidates \
   -H "Authorization: Bearer ik_dev_northstar_0123456789abcdef" -H "Content-Type: application/json" \
@@ -342,6 +345,7 @@ also creates a work-queue task so a recruiter can resolve it.
 - `interview.rescheduled`
 - `interview.cancelled`
 - `interview.completed`
+- `report.ready` (opt in to receive the report links once the AI report is saved)
 - `scorecard.submitted`
 - `candidate.created`
 

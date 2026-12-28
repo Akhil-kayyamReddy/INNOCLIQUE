@@ -48,17 +48,31 @@ export async function assertSafeTarget(url) {
   return u;
 }
 
-/** Sends one delivery row. Updates its status; returns { ok, status, excerpt }. */
-export async function attemptDelivery(db, deliveryId) {
+/** Recheck destination and subscription at dispatch, including after a manual replay. */
+export function blockedReason(d,manual=false) {
+  if (!d.is_active) return 'Webhook disabled';
+  if (d.ai_post_call) return targets(d.tenant_id).includes(d.target_url) ? null : 'Webhook disabled';
+  if (d.event_type==='webhook.test') return manual ? 'Send a new test event instead.' : null;
+  if (d.target_version==null && (manual || d.current_version!==1)) return 'Original destination unavailable';
+  if (d.target_version!=null && d.target_version!==d.current_version) return 'Destination changed';
+  if (!d.subscribed_events.includes(d.event_type)) return 'Event no longer subscribed';
+  return null;
+}
+
+export async function attemptDelivery(db, deliveryId, expected={}) {
   const d = await db.one(
-    `SELECT d.*, w.target_url, w.signing_secret_enc, w.is_active, w.ai_post_call FROM ats_webhook_deliveries d
-     JOIN ats_webhooks w ON w.id=d.webhook_id AND w.tenant_id=d.tenant_id WHERE d.id=$1 FOR UPDATE OF d`,
+    `SELECT d.*, w.target_url, w.signing_secret_enc, w.is_active, w.ai_post_call,
+       w.target_version AS current_version,w.subscribed_events FROM ats_webhook_deliveries d
+     JOIN ats_webhooks w ON w.id=d.webhook_id AND w.tenant_id=d.tenant_id WHERE d.id=$1 FOR UPDATE OF d FOR SHARE OF w`,
     [deliveryId]
   );
   if (!d || d.status === 'delivered' || d.status === 'dead_letter') return { ok: d?.status === 'delivered', skipped: true };
-  if (!d.is_active || (d.ai_post_call && !targets(d.tenant_id).includes(d.target_url))) {
-    await db.query(`UPDATE ats_webhook_deliveries SET status = 'dead_letter', response_excerpt = 'Webhook disabled' WHERE id = $1`, [d.id]);
-    return { ok: false, status: null, excerpt: 'Webhook disabled' };
+  if ((expected.replay ?? 0)!==d.replay_count || (expected.attempt && expected.attempt!==d.attempt_count)) return {skipped:true};
+  const reason=blockedReason(d);
+  if (reason) {
+    await db.query(`UPDATE ats_webhook_deliveries SET status='dead_letter', response_excerpt=$2,
+      next_retry_at=NULL, http_status=NULL,attempt_count=GREATEST(0,attempt_count-1) WHERE id=$1`,[d.id,reason]);
+    return {ok:false,status:null,excerpt:reason,blocked:true};
   }
   const body = JSON.stringify({ id: d.id, type: d.event_type, created_at: d.created_at, data: d.payload_json });
   if (d.ai_post_call && d.target_url===SIMULATED_TARGET) {
@@ -92,7 +106,7 @@ export async function attemptDelivery(db, deliveryId) {
   const attempt = d.attempt_count;
   if (ok) {
     await db.query(`UPDATE ats_webhook_deliveries SET status = 'delivered', http_status = $2, response_excerpt = $3, next_retry_at = NULL WHERE id = $1`, [d.id, status, excerpt]);
-  } else if (attempt >= MAX_ATTEMPTS) {
+  } else if (attempt >= MAX_ATTEMPTS || d.event_type==='webhook.test') {
     await db.query(`UPDATE ats_webhook_deliveries SET status = 'dead_letter', http_status = $2, response_excerpt = $3, next_retry_at = NULL WHERE id = $1`, [d.id, status, excerpt]);
   } else {
     const next = new Date(Date.now() + BACKOFF_MIN[Math.min(attempt - 1, BACKOFF_MIN.length - 1)] * 60_000);
@@ -107,14 +121,14 @@ export async function attemptDelivery(db, deliveryId) {
 /** Fans an outbox event out to every active webhook subscribed to it. Returns delivery ids. */
 export async function fanOut(db, evt) {
   const hooks = await db.many(
-    `SELECT id FROM ats_webhooks WHERE tenant_id = $1 AND NOT ai_post_call AND is_active AND $2 = ANY(subscribed_events)`,
+    `SELECT id,target_version FROM ats_webhooks WHERE tenant_id = $1 AND NOT ai_post_call AND is_active AND $2 = ANY(subscribed_events)`,
     [evt.tenant_id, evt.event_name]
   );
   const ids = [];
   for (const h of hooks) {
     const r = await db.one(
-      `INSERT INTO ats_webhook_deliveries (tenant_id, webhook_id, event_type, payload_json, status) VALUES ($1,$2,$3,$4,'pending') RETURNING id`,
-      [evt.tenant_id, h.id, evt.event_name, JSON.stringify({ ...evt.payload_json, event_id: evt.id })]
+      `INSERT INTO ats_webhook_deliveries (tenant_id, webhook_id, event_type, payload_json, status,target_version) VALUES ($1,$2,$3,$4,'pending',$5) RETURNING id`,
+      [evt.tenant_id, h.id, evt.event_name, JSON.stringify({ ...evt.payload_json, event_id: evt.id }),h.target_version]
     );
     ids.push(r.id);
   }

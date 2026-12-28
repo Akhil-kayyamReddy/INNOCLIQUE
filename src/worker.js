@@ -15,7 +15,7 @@ import { dispatchQueuedDelivery, notifyEvent } from './services/notify.js';
 import { refreshJobScoreboard } from './services/scoreboard.js';
 import { KIT_SCOPE } from './services/interviews.js';
 import { generateInterviewReport } from './services/ai.js';
-import { audit, createAlert, enqueueJob } from './services/events.js';
+import { audit, createAlert, enqueueJob, emitEvent } from './services/events.js';
 import { attemptDelivery, fanOut } from './services/webhooks.js';
 import { createTask } from './services/queue.js';
 import { cleanupErasure } from './services/privacy.js';
@@ -52,7 +52,9 @@ const handlers = {
 
   async generate_ai_report(db, { interviewId }) {
     const iv = await db.one(
-      `SELECT i.*, c.full_name AS candidate_name, j.title AS job_title FROM interviews i JOIN candidates c ON c.id = i.candidate_id JOIN jobs j ON j.id = i.job_id WHERE i.id = $1`,
+      `SELECT i.*, c.full_name AS candidate_name, j.title AS job_title FROM interviews i
+       JOIN candidates c ON c.id = i.candidate_id JOIN jobs j ON j.id = i.job_id
+       WHERE i.id=$1 AND i.status='completed' AND c.erased_at IS NULL AND c.deleted_at IS NULL FOR SHARE OF c`,
       [interviewId]
     );
     if (!iv) return 'skipped (missing)';
@@ -74,6 +76,12 @@ const handlers = {
         JSON.stringify({ answers: transcript.filter((t) => t.speaker_role === 'candidate').length, questions: questions.length, engine: r.engine }),
         r.summary, JSON.stringify(r.strengths || []), JSON.stringify(r.weaknesses || []), JSON.stringify(r.actions || []), spoofSummary]
     );
+    await emitEvent(db,iv.tenant_id,{
+      aggregateType:'interview',aggregateId:interviewId,eventName:'report.ready',
+      payload:{interview_id:interviewId,candidate_id:iv.candidate_id,job_id:iv.job_id,
+        report_url:`${config.baseUrl}/#/reports/${interviewId}`,
+        report_api_url:`${config.baseUrl}/api/v1/ats/reports/${interviewId}`}
+    });
     await refreshJobScoreboard(db, iv.tenant_id, iv.job_id);
     if (iv.interview_mode !== 'human_video') {
       await db.query(`UPDATE applications SET stage = 'reviewed' WHERE id = $1 AND stage IN ('applied','shortlisted','screening','interview')`, [iv.application_id]);
@@ -93,15 +101,18 @@ const handlers = {
     await refreshJobScoreboard(db, job.tenant_id, jobId);
   },
 
-  async deliver_ats_webhook(db, { deliveryId }, job) {
-    const r = await attemptDelivery(db, deliveryId);
+  async deliver_ats_webhook(db, { deliveryId,replay=0,attempt }, job) {
+    const r = await attemptDelivery(db, deliveryId,{replay,attempt});
     if (r.skipped || r.ok) return r.ok ? 'delivered' : 'skipped';
     const d = await db.one('SELECT status, next_retry_at, attempt_count, event_type FROM ats_webhook_deliveries WHERE id = $1', [deliveryId]);
     if (d.status === 'retrying') {
-      await enqueueJob(db, { tenantId: job.tenant_id, jobType: 'deliver_ats_webhook', payload: { deliveryId }, runAfter: d.next_retry_at, priority: 5, idempotencyKey: `wh:${deliveryId}:${d.attempt_count}` });
+      await enqueueJob(db, { tenantId: job.tenant_id, jobType: 'deliver_ats_webhook', payload: { deliveryId,replay,attempt:d.attempt_count }, runAfter: d.next_retry_at, priority: 5, idempotencyKey: `wh:${deliveryId}:${replay}:${d.attempt_count}` });
       return `retry ${d.attempt_count} scheduled (HTTP ${r.status ?? 'error'})`;
     }
-    await createAlert(db, job.tenant_id, { severity: 'warning', title: d.event_type.startsWith('ai.call.') ? 'AI post-call webhook failed' : 'ATS webhook delivery failed', detail: `Gave up after ${d.attempt_count} attempts: ${r.excerpt || `HTTP ${r.status}`}`, entityType: 'ats', entityId: deliveryId });
+    await createAlert(db, job.tenant_id, { severity: 'warning',
+      title: d.event_type.startsWith('ai.call.') ? 'AI post-call webhook failed' : 'ATS webhook delivery failed',
+      detail:r.blocked?r.excerpt:`Stopped after ${d.attempt_count} attempts (${r.status?'HTTP '+r.status:'network error'}).`,
+      entityType:'ats',entityId:deliveryId });
     return 'dead_letter';
   },
 
@@ -219,7 +230,7 @@ async function publishOutbox() {
     const events = await db.many(`SELECT * FROM outbox_events WHERE published_at IS NULL ORDER BY created_at LIMIT 100 FOR UPDATE SKIP LOCKED`);
     for (const e of events) {
       const ids = await fanOut(db, e);
-      for (const id of ids) await enqueueJob(db, { tenantId: e.tenant_id, jobType: 'deliver_ats_webhook', payload: { deliveryId: id }, priority: 4, idempotencyKey: `wh:${id}:1` });
+      for (const id of ids) await enqueueJob(db, { tenantId: e.tenant_id, jobType: 'deliver_ats_webhook', payload: { deliveryId: id,attempt:1 }, priority: 4, idempotencyKey: `wh:${id}:1` });
       await db.query('UPDATE outbox_events SET published_at = NOW() WHERE id = $1', [e.id]);
     }
     return events.length;
