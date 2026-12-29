@@ -160,6 +160,26 @@ tr:last-child td{border-bottom:0}
 .tab.active{background:var(--brand-soft);color:var(--brand-dark);border-color:var(--line-2)}
 
 .search-bar{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px}
+.quick-panel{margin:16px 0}
+.quick-panel .card-head{gap:12px;flex-wrap:wrap}
+#quickSearch{max-width:290px}
+.quick-entry{display:grid;align-items:center;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr) minmax(255px,1fr);gap:12px;border-top:1px solid var(--line);padding:12px 0;font-size:.86rem;overflow-wrap:anywhere}
+.quick-entry:last-child{padding-bottom:0}
+.quick-entry .sub{margin-top:3px}
+.quick-actions .sub{margin-bottom:6px}
+.quick-actions .btn-row{gap:6px}
+.quick-actions button{white-space:normal}
+#jobApplicants .quick-actions{min-width:145px}
+#schedForm .field{min-width:0}
+#schedForm select{width:100%;min-width:0}
+@media(max-width:900px){
+  .quick-entry{grid-template-columns:1fr 1fr}
+  .quick-actions{grid-column:1/-1}
+}
+@media(max-width:570px){
+  .quick-entry{grid-template-columns:minmax(0,1fr);gap:7px}
+  #quickSearch{max-width:100%}
+}
 #candidateDirectory .search-bar{align-items:center;justify-content:space-between}
 #candSearch{max-width:420px;min-width:180px;flex:1}
 #candidateDirectory .search-bar label{display:flex;align-items:center;gap:8px;font-size:.82rem}

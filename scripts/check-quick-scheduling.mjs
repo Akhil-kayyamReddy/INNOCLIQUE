@@ -1,0 +1,105 @@
+// Uses only the disposable local database. The harness disables external senders.
+import { createRequire } from 'node:module';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { BASE, startTestServer, stopTestServer, seedId, userId, db } from '../test/helpers.js';
+const { chromium } = createRequire(import.meta.url)('playwright');
+for (const value of [process.env.DATABASE_URL, process.env.MIGRATION_DATABASE_URL]) {
+  const url = new URL(value);
+  assert.equal(url.hostname, '127.0.0.1');
+  assert.equal(url.pathname, '/innoclique_test');
+}
+await startTestServer();
+let browser;
+try {
+  browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH});
+  const p = await browser.newPage({viewport:{width:1440,height:1140}});
+  const errors = [], posts = [];
+  p.setDefaultTimeout(15000);
+  p.on('pageerror',e=>{ errors.push(e.message); console.error(e.message); });
+  p.on('response',r=>{if(r.status()>=400) errors.push([r.status(),r.url()]);});
+  p.on('request',r=>{if(r.method()==='POST' && r.url().includes('/api/interviews')) posts.push(r.url());});
+  await p.route('**/*',r=>r.request().url().startsWith(BASE+'/')?r.continue():r.abort());
+  const capture = async (selector,name) => {
+    const el = p.locator(selector);
+    assert.ok(await el.evaluate(e=>e.scrollWidth<=e.clientWidth+1),name+' overflow');
+    if (process.env.SCREEN_DIR) await el.screenshot({path:path.join(process.env.SCREEN_DIR,'Schedule-'+name+'.png')});
+  };
+  const login = await p.request.post(BASE+'/api/auth/dev-login',{data:{userId:await userId('Jordan Lee')}});
+  assert.equal(login.status(),200);
+  const priya = seedId('cand-5'), designer = seedId('job-2'), kabir = seedId('cand-6');
+  const close = () => p.click('#modalBox [data-close-modal]');
+  const plan = candidate => p.locator('[data-plan="'+seedId('app-'+candidate)+'"]');
+  await p.goto(BASE+'/#/overview');
+  await p.waitForSelector('#quickRows [data-book]');
+  await capture('.quick-panel','Home');
+  await p.click('#homeSchedule');
+  await p.selectOption('#scheduleCandidate',priya);
+  assert.equal(await p.inputValue('#scheduleJob'),designer);
+  assert.equal(await p.inputValue('#roundSel'),seedId('job-2-r1'));
+  await close();
+  await p.fill('#quickSearch','kabir');
+  await p.waitForFunction(()=>document.querySelectorAll('.quick-entry').length===1);
+  await plan('cand-6').locator('[data-customize]').click();
+  await p.waitForSelector('#modalBackdrop.open #scheduleCandidate');
+  assert.equal(await p.inputValue('#scheduleCandidate'),kabir);
+  assert.equal(await p.inputValue('#scheduleJob'),seedId('job-3'));
+  await close();
+  assert.equal(posts.length,0);
+  const book = async button => {
+    const count = posts.length;
+    const response = p.waitForResponse(r=>r.url().endsWith('/interviews/quick'));
+    await button.click();
+    const result = await response;
+    const data = await result.json();
+    assert.equal(result.status(),200,data.error);
+    await p.waitForSelector('#modalBackdrop.open #joinUrl');
+    assert.equal(posts.length,count+1);
+    assert.match(await p.textContent('#modalBox'), /Invitation queued via/);
+    await close();
+    return data.interview;
+  };
+  const ai = await book(plan('cand-6').locator('[data-book]'));
+  assert.equal(ai.candidateId,kabir);
+  assert.equal(ai.modeCode,'ai_voice');
+  await p.goto(BASE+'/#/jobs');
+  await p.fill('#jobSearch','product');
+  await p.click('[data-schedule-job="'+designer+'"]');
+  await p.waitForSelector('#modalBackdrop.open #scheduleCandidate');
+  assert.equal(await p.inputValue('#scheduleJob'),designer);
+  assert.equal(await p.locator('#scheduleCandidate option[value="'+kabir+'"]').count(),0);
+  await p.selectOption('#scheduleCandidate',priya);
+  assert.equal(await p.inputValue('#roundSel'),seedId('job-2-r1'));
+  await capture('#modalBox','JobForm');
+  await close();
+  await p.setViewportSize({width:390,height:1350});
+  await p.waitForSelector('.quick-entry');
+  await capture('.quick-panel','Mobile');
+  await p.setViewportSize({width:1440,height:1140});
+  const avatar = await book(plan('cand-5').locator('[data-book]'));
+  assert.equal(avatar.candidateId,priya);
+  assert.equal(avatar.modeCode,'ai_avatar');
+  await db().withSystem(async tx=>{
+    await tx.query("UPDATE interviews SET status='completed' WHERE id=$1",[avatar.id]);
+    await tx.query("UPDATE tenant_settings SET auto_slot_selection=false WHERE tenant_id=$1",[seedId('org-1')]);
+  });
+  await p.goto(BASE+'/#/jobs/'+designer);
+  await p.waitForSelector('#jobApplicants');
+  await plan('cand-5').locator('[data-customize]').click();
+  await p.waitForSelector('#modalBackdrop.open #scheduleCandidate');
+  assert.equal(await p.inputValue('#roundSel'),seedId('job-2-r2'));
+  assert.equal(await p.locator('#scheduleHost').evaluate(el=>el.required),true);
+  await close();
+  await db().withSystem(tx=>tx.query("UPDATE tenant_settings SET auto_slot_selection=true WHERE tenant_id=$1",[seedId('org-1')]));
+  await p.reload();
+  await plan('cand-5').locator('[data-book]').waitFor();
+  await capture('#jobApplicants','Job');
+  const human = await book(plan('cand-5').locator('[data-book]'));
+  assert.equal(human.interviewerUserId,seedId('u-avery'));
+  assert.equal(human.modeCode,'human_video');
+  assert.deepEqual(errors,[]);
+  console.log('PASS Home, Jobs, scoped candidate selection, prefill, search, AI voice, avatar, automatic human booking and mobile width');
+} finally {
+  await browser?.close();
+  await stopTestServer();
+}

@@ -2,11 +2,12 @@
 // reports, plus their modals. Markup and classes follow the prototype.
 import {
   api, post, patch, del, esc, $, $$, toast, fail, openModal, closeModal, bindForm, busy, confirmModal, go, refresh,
-  modeBadge, statusBadge, timelineCard, fmtDateTime, fmtMs, todayOffset, tzLabel, plural, session, isHiring, isCandidate,
+  modeBadge, statusBadge, timelineCard, fmtDateTime, fmtMs, plural, session, isHiring, isCandidate,
   INTERVIEWER_ROLES, uploadFile, fmtSize, DOC_ACCEPT, RESUME_ACCEPT, matchEngine, resumeNotice
 } from '../core.js';
 import { compareCandidates, bulkResumes } from './applicants.js';
 import { candidateDirectory } from './candidateDirectory.js';
+import { bindQuick, quickActions, quickPanel } from './quickScheduling.js';
 import { ratingReport } from '../skill-ratings.js';
 import { sourceField, sourceEditor } from './hiringAnalytics.js';
 import { openBankPicker } from './bank.js';
@@ -42,6 +43,7 @@ export async function overview() {
         <div><h1>Hiring Overview</h1><p>Live snapshot across jobs, candidates, VideoSDK interview rooms, and shared queue.</p></div>
         <div class="btn-row">
           <a class="btn" href="#/queue">Open Work Queue (${m.openTasks})</a>
+          ${isHiring() ? '<button type="button" class="btn btn-primary" id="homeSchedule">Schedule interview</button>' : ''}
           <button type="button" class="btn btn-primary" id="quickCreateJob">+ Create Job</button>
         </div>
       </div>
@@ -51,6 +53,7 @@ export async function overview() {
         <a class="metric" href="#/interviews"><span>Scheduled Interviews</span><strong>${m.scheduled}</strong><small>AI Voice, Avatar & Human</small></a>
         <a class="metric" href="#/queue"><span>Open Queue Tasks</span><strong>${m.openTasks}</strong><small>Shared team queue</small></a>
       </div>
+      ${isHiring() ? quickPanel : ''}
       <div class="grid-2">
         <div class="card">
           <div class="card-head">
@@ -81,7 +84,11 @@ export async function overview() {
           </div>
         </div>
       </div>`,
-    mount(root) { $('#quickCreateJob', root).addEventListener('click', openCreateJobModal); }
+    mount(root) {
+      $('#quickCreateJob', root).addEventListener('click', openCreateJobModal);
+      $('#homeSchedule',root)?.addEventListener('click', e => busy(e.currentTarget, () => openScheduleModal()));
+      if (isHiring()) bindQuick(root, openScheduleModal, showScheduled);
+    }
   };
 }
 
@@ -120,14 +127,18 @@ export async function jobs({ params, query }) {
     <td>${plural(j.questionCount, 'question')}</td>
     <td>${plural(j.candidateCount, 'candidate')}</td>
     <td>${statusBadge(j.status)}</td>
-    <td><a class="btn btn-sm" href="#/jobs/${esc(j.id)}">Open</a></td>
+    <td><div class="btn-row"><a class="btn btn-sm" href="#/jobs/${esc(j.id)}">Open</a>
+      ${j.status === 'Open' ? `<button type="button" class="btn btn-sm" data-schedule-job="${esc(j.id)}">Schedule</button>` : ''}</div></td>
   </tr>`).join('') || '<tr><td colspan="6">No jobs match your search.</td></tr>';
   return {
     crumb: 'Jobs',
     html: `
       <div class="page-head">
         <div><h1>Jobs & AI Question Setup</h1><p>Create roles manually or from a JD file, auto-generate questions and sample answers, and pick interview rounds.</p></div>
-        <button type="button" class="btn btn-primary" id="openCreateJob">+ Create Job</button>
+        <div class="btn-row">
+          <button type="button" class="btn" id="jobsSchedule">Schedule interview</button>
+          <button type="button" class="btn btn-primary" id="openCreateJob">+ Create Job</button>
+        </div>
       </div>
       <div class="search-bar">
         <input type="search" class="input" id="jobSearch" placeholder="Search jobs by title or department..." style="min-width:260px">
@@ -137,8 +148,15 @@ export async function jobs({ params, query }) {
       <div class="card"><div class="table-wrap"><table>
         <thead><tr><th>Role</th><th>Round Setup</th><th>Questions</th><th>Candidates</th><th>Status</th><th></th></tr></thead>
         <tbody id="jobRows">${rows(list.filter((j) => !label || j.labels.some((l) => l.id === label)))}</tbody>
-      </table></div></div>`,
+      </table></div></div>
+      ${quickPanel}`,
     mount(root) {
+      bindQuick(root, openScheduleModal, showScheduled);
+      $('#jobsSchedule',root).onclick = e => busy(e.currentTarget, () => openScheduleModal());
+      $('#jobRows',root).onclick = e => {
+        const button = e.target.closest('[data-schedule-job]');
+        if (button) busy(button, () => openScheduleModal({jobId:button.dataset.scheduleJob}));
+      };
       $('#openCreateJob', root).addEventListener('click', openCreateJobModal);
       $('#manageLabels', root).addEventListener('click', (e) => busy(e.currentTarget, openManageLabels));
       const apply = () => {
@@ -157,8 +175,10 @@ export async function jobs({ params, query }) {
 }
 
 async function jobDetail(id) {
-  const job = await api(`/jobs/${id}`);
+  const [job, plans] = await Promise.all([api(`/jobs/${id}`),api(`/interviews/schedule-options?view=job&jobId=${encodeURIComponent(id)}`)]);
+  const byApp = new Map(plans.map(plan => [plan.applicationId,plan]));
   const appRow = (a) => {
+    const plan = byApp.get(a.id);
     const iv = a.interview;
     const live = iv && ['Scheduled', 'In progress', 'Reschedule requested', 'Invited'].includes(iv.status);
     return `<tr>
@@ -169,7 +189,8 @@ async function jobDetail(id) {
       <td>${a.scoreboard?.total != null && a.scoreboard.rounds > 0 ? `<b>#${a.scoreboard.rank ?? '—'}</b> · ${Math.round(a.scoreboard.total)}<span class="sub">${esc(a.scoreboard.verdict || '')}</span>` : '<span class="sub">—</span>'}</td>
       <td>${live && !iv.date ? '<a class="btn btn-sm" href="#/interviews">Manage invitation</a>' : live
         ? `<div class="btn-row"><a class="btn btn-sm btn-primary" href="#/room/${esc(iv.id)}">Launch Room</a><button type="button" class="btn btn-sm" data-resched="${esc(iv.id)}">Reschedule</button></div>`
-        : `<button type="button" class="btn btn-sm btn-primary" data-sched-cand="${esc(a.candidate.id)}">Schedule Round</button>`}</td>
+        : plan ? `<b>${esc(plan.round)} · ${esc(plan.mode)}</b>${quickActions(plan)}`
+        : job.status === 'Open' ? `<button type="button" class="btn btn-sm" data-sched-cand="${esc(a.candidate.id)}">Schedule Round</button>` : '—'}</td>
     </tr>`;
   };
   return {
@@ -208,7 +229,7 @@ async function jobDetail(id) {
         <div class="card-head"><div><h2>Candidates & Interview Schedules (${job.applications.length})</h2><p>Track each candidate's pipeline stage, scheduled VideoSDK round and weighted scoreboard rank.</p></div><button class="btn btn-sm" id="compareApplicants" ${job.applications.length > 1 ? '' : 'disabled'}>Compare candidates</button></div>
         <div class="table-wrap"><table>
           <thead><tr><th>Candidate</th><th>AI Match</th><th>Stage</th><th>Interview Schedule</th><th>Scoreboard</th><th>Action</th></tr></thead>
-          <tbody>${job.applications.map(appRow).join('') || '<tr><td colspan="6">No candidates attached yet.</td></tr>'}</tbody>
+          <tbody id="jobApplicants">${job.applications.map(appRow).join('') || '<tr><td colspan="6">No candidates attached yet.</td></tr>'}</tbody>
         </table></div>
       </div>
       <div class="card">
@@ -256,6 +277,7 @@ async function jobDetail(id) {
       $$('[data-stage-app]', root).forEach((sel) => sel.addEventListener('change', async () => {
         try { await post(`/applications/${sel.dataset.stageApp}/stage`, { stage: sel.value }); toast('Stage updated'); } catch (err) { fail(err); refresh(); }
       }));
+      bindQuick(root, openScheduleModal, showScheduled, plans);
       $$('[data-sched-cand]', root).forEach((b) => b.addEventListener('click', () => openScheduleModal({ candidateId: b.dataset.schedCand, jobId: job.id })));
       $$('[data-resched]', root).forEach((b) => b.addEventListener('click', () => openRescheduleModal(b.dataset.resched)));
       $('#genQ', root).addEventListener('click', (e) => busy(e.currentTarget, async () => {
@@ -719,29 +741,43 @@ async function interviewerOptions(selectedId, { empty = 'Auto-assign', declinedI
 }
 
 export async function openScheduleModal({ candidateId = '', jobId = '' } = {}) {
-  let cands, jobsList, ivOpts, prefs;
+  let choices, jobsList, ivOpts, prefs;
   try {
-    cands = await api('/candidates');
-    jobsList = await api('/jobs');
-    prefs = await api('/interviews/scheduling');
+    const filters = new URLSearchParams({view:'form'});
+    if (jobId) filters.set('jobId',jobId);
+    [choices, jobsList, prefs] = await Promise.all([
+      api('/interviews/schedule-options?' + filters), api('/jobs'), api('/interviews/scheduling')
+    ]);
     ivOpts = await interviewerOptions(null, {empty:prefs.enabled ? 'Auto-assign available interviewer' : 'Select interviewer'});
   } catch (err) { return fail(err); }
-  if (!cands.length) return toast('Add a candidate first.', 'error');
+  const cands = [...new Map(choices.map(c => [c.candidateId,c])).values()]
+    .sort((a,b) => a.name.localeCompare(b.name) || a.email.localeCompare(b.email));
+  if (!cands.length || (candidateId && !cands.some(c => c.candidateId === candidateId))) {
+    const owner = candidateId ? await api(`/candidates/${candidateId}/interviews`) : null;
+    const box = openModal('Schedule interview', `<p>${owner ? esc(owner.name) + ' has no eligible application here.' : 'No available applicants for this selection.'}</p>
+      <p class="sub">Check for an existing interview or invitation, or add a candidate to an open job.</p>
+      <div class="btn-row"><a href="#/interviews" class="btn">View interviews</a>
+      ${!owner ? '<button class="btn btn-primary" id="scheduleAdd">Add candidate</button>' : ''}</div>`);
+    $('a',box).onclick = closeModal;
+    $('#scheduleAdd',box)?.addEventListener('click', () => openAddCandidateModal(jobId));
+    return;
+  }
   const box = openModal('Schedule Interview', `
     <form id="schedForm">
       <div class="field-row">
-        <div class="field"><label>Candidate</label><select name="candidateId" class="input">${cands.map((c) => `<option value="${esc(c.id)}" data-job="${esc(c.jobId || '')}" ${c.id === candidateId ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></div>
-        <div class="field"><label>Job</label><select name="jobId" class="input">${jobsList.map((j) => `<option value="${esc(j.id)}">${esc(j.title)}</option>`).join('')}</select></div>
+        <div class="field"><label for="scheduleCandidate">Candidate</label><select id="scheduleCandidate" name="candidateId" required class="input">
+          <option value="">Select a candidate</option>${cands.map(c => `<option value="${esc(c.candidateId)}" ${c.candidateId === candidateId ? 'selected' : ''}>${esc(c.name)} · ${esc(c.email)}</option>`).join('')}</select></div>
+        <div class="field"><label for="scheduleJob">Job</label><select id="scheduleJob" required name="jobId" class="input"></select></div>
       </div>
       <div class="field-row">
         <div class="field"><label for="roundSel">Round & Interview Format</label><select name="roundId" class="input" id="roundSel"></select></div>
         <div class="field" id="ivField"><label for="scheduleHost">Interviewer</label><select id="scheduleHost" name="interviewerUserId" class="input">${ivOpts}</select></div>
       </div>
       <div class="field-row">
-        <div class="field"><label id="dateLabel" for="scheduleDate">Date</label><input id="scheduleDate" name="date" type="date" class="input" value="${todayOffset(1)}" required></div>
+        <div class="field"><label id="dateLabel" for="scheduleDate">Date</label><input id="scheduleDate" name="date" type="date" class="input" value="${esc(choices[0].date)}" required></div>
         <div class="field" id="timeField"><label>Time (${esc(prefs.timezone)})</label><input name="time" type="time" class="input" value="11:30" required></div>
       </div>
-      <div class="field" id="deadlineBox"><label for="deadlineInput">Complete by (${esc(tzLabel())})</label><input type="datetime-local" name="deadline" id="deadlineInput" class="input"><small>Leave blank for 48 hours after the scheduled end.</small></div>
+      <div class="field" id="deadlineBox"><label for="deadlineInput">Complete by (${esc(prefs.timezone)})</label><input type="datetime-local" name="deadline" id="deadlineInput" class="input"><small>Leave blank for 48 hours after the scheduled end.</small></div>
       <div id="slotBox" style="margin-bottom:12px">
         <div class="field"><label for="scheduleChoice">Booking method</label>
           <select class="input" id="scheduleChoice" name="bookingMode"><option value="book">Book a time</option><option value="invite">Let candidate choose</option></select>
@@ -759,9 +795,16 @@ export async function openScheduleModal({ candidateId = '', jobId = '' } = {}) {
   const form = $('#schedForm', box);
   const candSel = form.candidateId;
   const jobSel = form.jobId;
+  const selection = () => choices.find(c => c.candidateId === candSel.value && c.jobId === jobSel.value);
   const fillRounds = () => {
     const j = jobsList.find((x) => x.id === jobSel.value);
     $('#roundSel', box).innerHTML = (j?.rounds || []).map((r) => `<option value="${esc(r.id)}" data-mode="${esc(r.mode)}" data-dur="${r.duration}">${esc(r.order)}. ${esc(r.title)} · ${esc(r.modeLabel)}</option>`).join('');
+    const plan = selection();
+    if (plan?.roundId) form.roundId.value = plan.roundId;
+    form.interviewerUserId.value = '';
+    form.bookingMode.value = 'book';
+    form.deadline.value = '';
+    form.allowSlotChange.checked = false;
     onRound();
   };
   const onRound = () => {
@@ -779,9 +822,9 @@ export async function openScheduleModal({ candidateId = '', jobId = '' } = {}) {
     $('#dateLabel', box).textContent = invite ? 'Week starting' : 'Date';
     $('#bookingTools', box).hidden = invite;
     const submit = $('[type=submit]', box);
-    submit.disabled = !opt;
+    submit.disabled = !opt || !selection();
     submit.textContent = invite ? 'Send scheduling link' : 'Schedule & Send Invite';
-    $('#roundHint', box).textContent = !opt ? 'This job has no rounds.' : invite
+    $('#roundHint', box).textContent = !candSel.value ? 'Select an applicant to see their job and next round.' : !opt ? 'This job has no rounds.' : invite
       ? `The candidate can pick a ${opt.dataset.dur}-minute opening within seven days of this date (${prefs.timezone}). Calendar invites follow confirmation.`
       : human ? `${opt.dataset.dur}-minute video call. Search checks seven days of weekly hours, existing bookings and connected calendars.`
       : `${opt.dataset.dur}-minute AI interview. The candidate can start any time from the scheduled slot until the completion deadline.`;
@@ -830,17 +873,20 @@ export async function openScheduleModal({ candidateId = '', jobId = '' } = {}) {
     info.textContent = skipped;
   });
   for (const button of $$('#slotSearch, #earliest', box)) button.onclick = () => find(button);
-  candSel.addEventListener('change', () => {
-    const j = candSel.selectedOptions[0]?.dataset.job;
-    if (j) { jobSel.value = j; fillRounds(); }
-  });
+  const fillJobs = () => {
+    const apps = choices.filter(c => c.candidateId === candSel.value);
+    const options = apps.map(c => new Option(c.jobTitle,c.jobId));
+    if (!apps.length) options.push(new Option(choices[0].jobId === jobId ? choices[0].jobTitle : 'Select candidate first',jobId));
+    jobSel.replaceChildren(...options);
+    fillRounds();
+  };
+  candSel.addEventListener('change', fillJobs);
   jobSel.addEventListener('change', fillRounds);
   $('#roundSel', box).addEventListener('change', onRound);
-  jobSel.value = jobId || candSel.selectedOptions[0]?.dataset.job || jobsList[0]?.id;
-  fillRounds();
+  fillJobs();
   bindForm(form, async (d) => {
     const human = $('#roundSel', box).selectedOptions[0]?.dataset.mode === 'human_video';
-    const body = { candidateId: d.candidateId, jobId: d.jobId, roundId: d.roundId, date: d.date, time: d.time };
+    const body = { applicationId: selection().applicationId, candidateId: d.candidateId, jobId: d.jobId, roundId: d.roundId, date: d.date, time: d.time };
     if (human && d.bookingMode === 'invite') body.candidateChooses = true;
     else if (human) {
       body.allowSlotChange = Boolean(d.allowSlotChange);
@@ -864,7 +910,8 @@ function showScheduled(r) {
     <button type="button" class="btn btn-primary" data-close>Done</button>` : `
     <p style="margin-bottom:10px"><b>${esc(iv.candidateName)}</b> · ${esc(iv.mode)} · ${esc(iv.date)} ${esc(iv.time)} ${esc(iv.tz)} · ${esc(iv.interviewer)}</p>
     ${(r.warnings || []).map((w) => `<p class="sub" style="color:var(--amber);background:var(--amber-soft);padding:6px 8px;border-radius:8px;margin-bottom:8px">⚠ ${esc(w)}</p>`).join('')}
-    <div class="field"><label>Candidate join link (also sent by email${session.features.sms ? ' and SMS' : ''})</label>
+    <div class="field"><label for="joinUrl">Candidate join link</label>
+      <span class="sub">${r.channels?.length ? 'Invitation queued via ' + esc(r.channels.join(', ')) + '.' : 'No delivery channel queued. Share this private link with the candidate.'}</span>
       <div class="btn-row"><input class="input" id="joinUrl" value="${esc(r.joinUrl || '')}" readonly style="flex:1"><button type="button" class="btn btn-sm" id="copyJoin">Copy</button></div></div>
     <p class="sub" style="margin-bottom:12px">The link signs the candidate in to this interview only. They verify a one-time code sent to their email before joining.</p>
     <div class="btn-row" style="justify-content:flex-end"><a class="btn" href="#/interviews" data-close>Done</a><a class="btn btn-primary" href="#/room/${esc(iv.id)}" data-close>Open Room</a></div>`);

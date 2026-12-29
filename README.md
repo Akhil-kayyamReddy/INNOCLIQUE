@@ -287,6 +287,8 @@ Job types:
 
 ### Interview room realtime
 
+Hiring users can [schedule from Home or Jobs](docs/quick-scheduling.md). Review the candidate's email, round and proposed timing before selecting **Schedule & invite** or **Book earliest & invite**. These actions immediately create a booking. **Customize** opens the prefilled form.
+
 Apply migration 032 before updating the app. The [Candidates page](docs/candidate-management.md) supports profile editing, server-side search, pagination and interview history. After an email correction, use **Interviews → Manage → Resend invite** to issue a fresh link for each upcoming interview.
 
 The assigned human interviewer can [save private notes by question](docs/interview-integration.md#private-interviewer-notes) and select evidence for the final scorecard. Apply migration 031 before updating the server and worker.

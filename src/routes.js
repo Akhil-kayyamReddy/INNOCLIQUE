@@ -16,6 +16,7 @@ import * as bgJobs from './services/backgroundJobs.js';
 import { audit } from './services/events.js';
 import { calendarEvent } from './services/calendar.js';
 import { preferences as schedulingPreferences } from './services/scheduling.js';
+import { scheduleOptions, quickSchedule } from './services/quickScheduling.js';
 import * as interviews from './services/interviews.js';
 import * as room from './services/room.js';
 import * as queue from './services/queue.js';
@@ -196,6 +197,11 @@ api.get('/interviews', allow([...ROLES.STAFF, 'candidate']), tx((db, ctx, req) =
 api.post('/interviews', HIRING, tx((db, ctx, req) => interviews.scheduleInterview(db, ctx, req.body)));
 api.get('/interviews/slots', HIRING, tx((db, ctx, req) => interviews.suggestSlots(db, ctx, req.query)));
 api.get('/interviews/scheduling', HIRING, tx(schedulingPreferences));
+api.get('/interviews/schedule-options', HIRING, tx((db, ctx, req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  return scheduleOptions(db, ctx, req.query);
+}));
+api.post('/interviews/quick', HIRING, tx((db, ctx, req) => quickSchedule(db, ctx, req.body)));
 api.get('/interviews/:id/calendar.ics', allow([...ROLES.STAFF, 'candidate']), tx(async (db, ctx, req, res) => {
   const iv = await interviews.loadInterview(db, req.params.id);
   if (!interviews.canAccessInterview(ctx, iv)) throw forbidden();

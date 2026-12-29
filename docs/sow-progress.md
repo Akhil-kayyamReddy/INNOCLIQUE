@@ -8,6 +8,8 @@ This review maps the Statement of Work to the Express and PostgreSQL project thr
 
 **Structured scorecards (pp. 4, 6–7)** — [Skill ratings](interview-integration.md#skill-ratings) let reviewers score individual job skills, record evidence and revise their own submissions. Recruiters can view or export the results. The existing leaderboard uses technical, behavioral and communication averages. Confirm category weights and scoring guidance with hiring teams during UAT.
 
+**Scheduling shortcuts (23 December meeting, section 3 and SOW pp. 3–6)** — [Quick scheduling](quick-scheduling.md) adds a candidate picker and one-click booking to Hiring Overview and Jobs. Job-specific scheduling uses applications for that position. Live calendar events and external delivery still need staging validation.
+
 ## Next implementation priorities
 
 | Priority | Scope in the Statement of Work | Current evidence | Remaining work |
