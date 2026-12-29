@@ -383,7 +383,7 @@ async function finishBooking(db,ctx,created,{cand,app,round,mode,start,end,tz,in
   );
 
   const iv = await loadInterview(db, created.id);
-  await sendInvite(db, ctx, iv, joinUrl);
+  const deliveries = await sendInvite(db, ctx, iv, joinUrl);
   if (interviewer) await calendarMail(db, iv, interviewer.email);
   await scheduleReminder(db, iv);
   if (interviewer && interviewer.id !== ctx.userId) await alertAssigned(db, ctx.tenantId, interviewer.id, iv);
@@ -396,7 +396,7 @@ async function finishBooking(db,ctx,created,{cand,app,round,mode,start,end,tz,in
     summary: `Scheduled ${MODE_LABEL[mode]} for ${cand.full_name} (${iv.job_title}) on ${fmtStart(start, tz)}${interviewer ? ` with ${interviewer.full_name}` : ''}`,
     refs: { candidate_id: cand.id, job_id: app.job_id, interview_id: iv.id }
   });
-  return { interview: interviewDto(iv, ctx), joinUrl, warnings };
+  return { interview: interviewDto(iv, ctx), joinUrl, warnings, channels: deliveries.map(d => d.channel) };
 }
 
 async function candidateMatches(db, ctx, id) {
