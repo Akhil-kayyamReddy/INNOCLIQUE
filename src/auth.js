@@ -63,9 +63,10 @@ async function loadStaff(userId, tenantId, platform) {
   });
 }
 
-async function loadCandidate(candidateId, tenantId) {
+async function loadCandidate(candidateId, tenantId, revision = 0) {
   return withTx({ tenantId }, async (db) => {
-    const c = await db.one(`SELECT id, full_name, email FROM candidates WHERE id = $1 AND deleted_at IS NULL AND erased_at IS NULL`, [candidateId]);
+    const c = await db.one(`SELECT id, full_name, email FROM candidates WHERE id = $1 AND deleted_at IS NULL AND erased_at IS NULL
+      AND access_revision = $2`, [candidateId, revision]);
     const o = await db.one('SELECT name FROM organizations WHERE id = $1', [tenantId]);
     if (!c) return null;
     return { kind: 'candidate', candidateId: c.id, name: c.full_name, email: c.email, role: 'candidate', tenantId, tenantName: o?.name, isSuperadmin: false };
@@ -79,7 +80,7 @@ export async function sessionMiddleware(req, _res, next) {
   if (!token) return next();
   try {
     const p = jwt.verify(token, config.jwtSecret);
-    const ctx = p.k === 'applicant' ? await loadApplicant(p.sub) : p.k === 'candidate' ? await loadCandidate(p.cid, p.tid) : await loadStaff(p.sub, p.tid, p.pa);
+    const ctx = p.k === 'applicant' ? await loadApplicant(p.sub) : p.k === 'candidate' ? await loadCandidate(p.cid, p.tid, p.rev) : await loadStaff(p.sub, p.tid, p.pa);
     if (ctx) {
       if (ctx.kind === 'candidate') ctx.roomSessionHash = sha256(token);
       ctx.roleLabel = ROLE_LABEL[ctx.role];
@@ -298,13 +299,14 @@ authRouter.post('/logout', (_req, res) => {
 /** Candidate invite links: exchange the emailed token for a candidate session. */
 export async function exchangeInviteToken(res, token) {
   const hit = await withSystem((db) => db.one(
-    `SELECT p.tenant_id, p.candidate_id, p.interview_id, i.booking_from FROM interview_participants p
+    `SELECT p.tenant_id, p.candidate_id, p.interview_id, i.booking_from, c.access_revision FROM interview_participants p
+     JOIN candidates c ON c.id=p.candidate_id AND c.deleted_at IS NULL AND c.erased_at IS NULL
      JOIN interviews i ON i.id = p.interview_id
      WHERE p.invite_token_hash = $1 AND p.participant_type = 'candidate' AND i.status NOT IN ('cancelled')`,
     [sha256(token)]
   ));
   if (!hit) throw notFound('Invitation');
-  issue(res, { k: 'candidate', cid: hit.candidate_id, tid: hit.tenant_id, iid: hit.interview_id });
+  issue(res, { k: 'candidate', cid: hit.candidate_id, tid: hit.tenant_id, iid: hit.interview_id, rev: hit.access_revision });
   return hit;
 }
 
@@ -319,9 +321,9 @@ authRouter.post('/dev-login', async (req, res) => {
   const body = parse(z.object({ userId: z.string().uuid().optional(), candidateId: z.string().uuid().optional(), tenantId: z.string().uuid().optional() }), req.body);
   await withSystem(async (db) => {
     if (body.candidateId) {
-      const c = await db.one('SELECT id, tenant_id FROM candidates WHERE id = $1', [body.candidateId]);
+      const c = await db.one('SELECT id, tenant_id, access_revision FROM candidates WHERE id = $1', [body.candidateId]);
       if (!c) throw notFound('Candidate');
-      return issue(res, { k: 'candidate', cid: c.id, tid: c.tenant_id });
+      return issue(res, { k: 'candidate', cid: c.id, tid: c.tenant_id, rev: c.access_revision });
     }
     const u = await db.one('SELECT id, is_platform_admin FROM users WHERE id = $1', [body.userId]);
     if (!u) throw notFound('User');

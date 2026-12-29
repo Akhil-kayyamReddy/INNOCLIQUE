@@ -18,6 +18,18 @@ The server accepts edits only from the assigned host during the call. Each save 
 
 Use a disposable local database for the automated walkthrough. With Playwright installed, run `node scripts/check-interviewer-notes.mjs` using the same test database settings as the room tests. Set `CHROMIUM_PATH` for a custom executable and `SCREEN_DIR` for screenshots. This script resets and seeds the test database and uses synthetic media.
 
+## Skill ratings
+
+After a human interview, open **Interviews → Give Feedback**. In **Skill ratings**, select a skill from the job or add a custom skill. Choose the category, enter a score from 0 to 100 and optionally add evidence. Only rate skills you assessed. A zero counts as a score. Remove a row to leave the skill unrated. The form accepts up to 30 distinct skills, with up to two decimal places per score. AI drafting leaves these ratings untouched.
+
+Submit the scorecard to share the ratings and evidence with authorized report viewers. **Edit Feedback** restores your own score, recommendation, comments and ratings. If another tab saved changes, copy any new text before reloading the latest version. **Do Later** leaves unsubmitted form edits behind. Private in-call notes have their own save rules.
+
+In **Reports**, open the interview and check the reviewer's skill ratings and the text export. The existing leaderboard averages each of the technical, behavioral and communication categories across submitted reviews. When a category has no ratings it falls back to the human round average. Problem solving and role fit appear in the report without separate weights. The interviewer sets the overall score independently.
+
+The staff endpoint `GET /api/interviews/:id/scorecard` returns the job's suggested skills and the current reviewer's submission in `mine`. The browser posts `version` from that submission or `null` for a new review. A stale version returns HTTP 409. Older callers can omit the version check. On POST, omitting `criteria` keeps existing ratings and sending an empty array clears them. The existing PostgreSQL scorecard tables support this feature without another migration.
+
+Run `node --test test/skill-ratings.test.js` against the disposable test database. The browser walkthrough in `scripts/check-interviewer-notes.mjs` also checks mobile width, editing submitted ratings and viewing evidence as a recruiter.
+
 ## Optional in-call camera checks
 
 Apply migration 030 before updating the web app and worker. Existing consent records do not enable in-call monitoring. The optional checkbox starts unchecked. Select **Camera motion check** first to enable it. Leaving **In-call camera checks** unchecked does not block the interview.

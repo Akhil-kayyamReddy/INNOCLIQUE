@@ -1,8 +1,12 @@
 # Senoryx interview platform delivery review
 
-This review maps the Statement of Work to the Express and PostgreSQL project through migration 031. The seven preview profiles cover six core roles and a separate AI Operator view.
+This review maps the Statement of Work to the Express and PostgreSQL project through migration 032. The seven preview profiles cover six core roles and a separate AI Operator view.
+
+**Candidate management (23 December meeting, sections 2 and 4)** — The [candidate management specification](candidate-management.md) covers profile edits from the list, search, pagination, contact corrections and interview history. Other lists and scheduling shortcuts remain separate work.
 
 **Human interview workspace (pp. 4 and 6)** — [Private structured notes](interview-integration.md#private-interviewer-notes) now connect the live question kit with post-call feedback. The assigned interviewer can save evidence by question, identify strengths and follow-ups, and choose what goes into the scorecard. Local browser checks cover reloads, drawer changes, recovery after a failed save and selective transfer. Confirm the workflow with internal and external interviewers during UAT.
+
+**Structured scorecards (pp. 4, 6–7)** — [Skill ratings](interview-integration.md#skill-ratings) let reviewers score individual job skills, record evidence and revise their own submissions. Recruiters can view or export the results. The existing leaderboard uses technical, behavioral and communication averages. Confirm category weights and scoring guidance with hiring teams during UAT.
 
 ## Next implementation priorities
 

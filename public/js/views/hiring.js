@@ -6,6 +6,8 @@ import {
   INTERVIEWER_ROLES, uploadFile, fmtSize, DOC_ACCEPT, RESUME_ACCEPT, matchEngine, resumeNotice
 } from '../core.js';
 import { compareCandidates, bulkResumes } from './applicants.js';
+import { candidateDirectory } from './candidateDirectory.js';
+import { ratingReport } from '../skill-ratings.js';
 import { sourceField, sourceEditor } from './hiringAnalytics.js';
 import { openBankPicker } from './bank.js';
 import { kitPanel, mountKitPanel } from './kitReview.js';
@@ -365,44 +367,7 @@ export function openCreateJobModal() {
 export async function candidates({ params }) {
   if (params[0] === 'duplicates') return duplicatesPage();
   if (params[0]) return candidateDetail(params[0]);
-  const [list, recent, dups] = await Promise.all([api('/candidates'), api('/candidates/timeline'), api('/candidates/duplicates')]);
-  const dupIds = new Set(dups.flatMap((p) => p.candidates.map((c) => c.id)));
-  const rows = (items) => items.map((c) => `<tr>
-    <td><a href="#/candidates/${esc(c.id)}"><b>${esc(c.name)}</b></a>${dupIds.has(c.id) ? ' <span class="badge b-amber">Possible duplicate</span>' : ''}<span class="sub">${esc(c.email)}${c.resume ? ` · ${esc(c.resume)}` : ''}</span></td>
-    <td>${esc(c.jobTitle || 'Unassigned')}${c.applicationCount > 1 ? `<span class="sub">+${c.applicationCount - 1} more</span>` : ''}</td>
-    <td><span class="badge b-blue">${c.match ?? '—'}%</span><span class="sub">${esc(matchEngine(c.engine))}</span></td>
-    <td><span class="badge b-gray">${esc(c.stage || '—')}</span></td>
-    <td><div class="btn-row"><a class="btn btn-sm" href="#/candidates/${esc(c.id)}">Open</a><button type="button" class="btn btn-sm btn-primary" data-sched-cand="${esc(c.id)}" data-job="${esc(c.jobId || '')}">Schedule</button></div></td>
-  </tr>`).join('') || '<tr><td colspan="5">No matching candidates.</td></tr>';
-  const bind = (root) => $$('[data-sched-cand]', root).forEach((b) => b.addEventListener('click', () => openScheduleModal({ candidateId: b.dataset.schedCand, jobId: b.dataset.job || undefined })));
-  return {
-    crumb: 'Candidates',
-    html: `
-      <div class="page-head">
-        <div><h1>Candidates</h1><p>Add candidates, review AI match scores, and schedule AI or human interviews.</p></div>
-        <div class="btn-row">
-          <button type="button" class="btn" id="openImport">Import CSV</button>
-          <button type="button" class="btn btn-primary" id="openAddCand">+ Add Candidate</button>
-        </div>
-      </div>
-      ${dups.length ? `<div class="card notice dup-banner"><span>${plural(dups.length, 'possible duplicate profile')} found — merge them so interviews and history stay in one place.</span><a class="btn btn-sm btn-primary" href="#/candidates/duplicates">Review Duplicates</a></div>` : ''}
-      <div class="search-bar"><input type="search" class="input" id="candSearch" placeholder="Search by name, email or role..." style="min-width:260px"></div>
-      <div class="card"><div class="table-wrap"><table>
-        <thead><tr><th>Candidate</th><th>Role</th><th>AI Match</th><th>Stage</th><th>Action</th></tr></thead>
-        <tbody id="candRows">${rows(list)}</tbody>
-      </table></div></div>
-      ${timelineCard('Recent Candidate Pipeline Timeline', 'Latest candidate actions, invitations, and interview events across all roles.', recent)}`,
-    mount(root) {
-      bind(root);
-      $('#openAddCand', root).addEventListener('click', () => openAddCandidateModal());
-      $('#openImport', root).addEventListener('click', () => openImportModal());
-      $('#candSearch', root).addEventListener('input', (e) => {
-        const q = e.target.value.toLowerCase();
-        $('#candRows', root).innerHTML = rows(list.filter((c) => `${c.name} ${c.email} ${c.jobTitle}`.toLowerCase().includes(q)));
-        bind(root);
-      });
-    }
-  };
+  return candidateDirectory({ openScheduleModal, openAddCandidateModal, openImportModal });
 }
 
 async function candidateDetail(id) {
@@ -425,7 +390,7 @@ async function candidateDetail(id) {
       ${profileDuplicates(c)}
       <div class="grid-2">
         <div class="card">
-          <div class="card-head"><div><h2>Profile & Resume Summary</h2><p>${esc(c.location || '')}${c.experienceYears ? ` · ${c.experienceYears} yrs` : ''} · Original entry via ${esc((c.source || 'manual').replace('_', ' '))}</p></div><div class="btn-row">${c.stage ? `<span class="badge b-blue">${esc(c.stage)}</span>` : ''}${c.otpVerified ? '<span class="badge b-green">OTP Verified</span>' : ''}</div></div>
+          <div class="card-head"><div><h2>Profile & Resume Summary</h2><p>${esc(c.location || '')}${c.experienceYears != null ? ` · ${c.experienceYears} yrs` : ''} · Original entry via ${esc((c.source || 'manual').replace('_', ' '))}</p></div><div class="btn-row">${c.stage ? `<span class="badge b-blue">${esc(c.stage)}</span>` : ''}${c.otpVerified ? '<span class="badge b-green">OTP Verified</span>' : ''}</div></div>
           <p style="font-size:.88rem;color:var(--copy);white-space:pre-wrap">${esc(c.resume || 'No resume summary yet.')}</p>
         </div>
         <div class="card">
@@ -642,7 +607,7 @@ export async function interviews({ query, aiOnly = false }) {
     if (cand && ['scheduled', 'invited'].includes(i.statusCode)) out.push(`<button type="button" class="btn btn-sm" data-req-resched="${esc(i.id)}">Request New Time</button>`);
     if (cand && i.statusCode === 'completed') out.push(`<a class="btn btn-sm" href="#/room/${esc(i.id)}">Rate Experience</a>`);
     // Feedback once the call has happened (a scorecard on a scheduled interview would close it).
-    if (!cand && (i.statusCode === 'completed' || (i.statusCode === 'in_progress' && i.modeCode === 'human_video'))) out.push(`<a class="btn btn-sm" href="#/room/${esc(i.id)}/feedback">${i.hasScorecard ? 'Edit Feedback' : 'Give Feedback'}</a>`);
+    if (!cand && (i.statusCode === 'completed' || (i.statusCode === 'in_progress' && i.modeCode === 'human_video'))) out.push(`<a class="btn btn-sm" href="#/room/${esc(i.id)}/feedback">${i.hasMyScorecard ? 'Edit Feedback' : 'Give Feedback'}</a>`);
     if (!cand && i.statusCode === 'completed') out.push(`<a class="btn btn-sm" href="#/reports/${esc(i.id)}">View Evidence</a>`);
     if (!ended) out.push(`<a href="/api/interviews/${esc(i.id)}/calendar.ics" download class="btn btn-sm">Calendar</a>`);
     if (hiring && !ended) out.push(`<button type="button" class="btn btn-sm" data-manage="${esc(i.id)}">Manage ▾</button>`);
@@ -1125,7 +1090,7 @@ async function reportDetail(id) {
             <div class="card-head"><div><h2>Scorecard · ${esc(s.reviewer)}</h2><p>${esc((s.reviewerRole || '').replace(/_/g, ' '))} · ${esc(fmtDateTime(s.submittedAt))}${s.copilotAssisted ? ' · Copilot-assisted' : ''}</p></div><span class="badge b-blue">${s.score}/100 · ${esc(s.verdict)}</span></div>
             <p style="margin-bottom:8px;white-space:pre-wrap"><b>Strengths:</b> ${esc(s.strengths)}</p>
             ${s.gaps ? `<p style="white-space:pre-wrap"><b>Areas to develop:</b> ${esc(s.gaps)}</p>` : ''}
-            ${s.criteria?.length ? s.criteria.map((c) => `<div class="bar-row"><span>${esc(c.name)}</span><div class="bar-track"><div class="bar-fill" style="width:${c.score}%"></div></div><b>${c.score}</b></div>`).join('') : ''}
+            ${ratingReport(s.criteria)}
           </div>`).join('') || '<div class="card"><div class="card-head"><h2>Structured Feedback</h2></div><p class="sub">No human scorecard yet.</p></div>'}
           ${ai ? `<div class="card">
             <div class="card-head"><div><h2>AI Interview Report</h2><p>${esc(ai.model)} · ${esc(fmtDateTime(ai.generatedAt))} · advisory only</p></div><span class="badge b-amber">${ai.score}/100</span></div>

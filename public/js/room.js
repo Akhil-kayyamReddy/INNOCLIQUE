@@ -14,6 +14,7 @@ import { speaker, voiceAnswer } from './speech.js';
 import { checkMotion } from './motion.js';
 import { monitorPresence } from './presence.js';
 import { noteEditor, reviewNotes, bindReview } from './interviewer-notes.js';
+import { ratingEditor, bindRatings } from './skill-ratings.js';
 import { wireCaptions } from './provider-captions.js';
 import { noticeHtml } from './views/organization.js';
 
@@ -1104,17 +1105,25 @@ function staffEnded(id, data) {
 }
 
 async function staffFeedback(id) {
-  const iv = await api(`/interviews/${id}`);
-  const notes = iv.modeCode === 'human_video' && iv.interviewerUserId === session.me.user.id && iv.statusCode === 'completed'
-    ? await api(`/interviews/${id}/room/notes`) : null;
-  const F = { verdict: 'Advance', score: 80, assisted: false, prompt: '' };
+  const [iv, { skills, mine }] = await Promise.all([
+    api(`/interviews/${id}`), api(`/interviews/${id}/scorecard`)
+  ]);
+  let notes;
+  if (iv.modeCode === 'human_video' && iv.interviewerUserId === session.me.user.id) {
+    if (iv.statusCode === 'completed') notes = await api(`/interviews/${id}/room/notes`);
+    if (iv.statusCode === 'in_progress') notes = (await api(`/interviews/${id}/room`)).privateNotes;
+  }
+  const F = { verdict: mine?.verdict ?? 'Advance', score: mine?.score ?? 80,
+    assisted: mine?.copilotAssisted ?? false, prompt: mine?.copilotPrompt ?? '' };
   return {
     crumb: 'Interview Room',
     html: `
       <div class="fb-shell">
         <div class="page-head">
           <div><h1>Post-Interview Feedback</h1><p>${esc(iv.candidateName)} · ${esc(iv.jobTitle)} · ${esc(iv.roundTitle || iv.mode)} · ${esc(iv.status)}</p></div>
-          ${iv.hasScorecard ? '<span class="badge b-blue">A scorecard exists — submitting updates yours</span>' : `<span class="badge ${iv.antiSpoof?.flagged ? 'b-amber' : 'b-green'}">✓ Call Completed${iv.antiSpoof ? ` · Anti-Spoof ${iv.antiSpoof.flagged ? 'flagged' : `${iv.antiSpoof.score}%`}` : ''}</span>`}
+          ${mine ? '<span class="badge b-blue">Editing your scorecard</span>' : iv.hasScorecard
+            ? '<span class="badge b-blue">New review · other scorecards stay separate</span>'
+            : iv.statusCode === 'completed' ? `<span class="badge ${iv.antiSpoof?.flagged ? 'b-amber' : 'b-green'}">✓ Call Completed${iv.antiSpoof ? ` · Anti-Spoof ${iv.antiSpoof.flagged ? 'flagged' : `${iv.antiSpoof.score}%`}` : ''}</span>` : ''}
         </div>
         ${reviewNotes(notes)}
         <div class="fb-ai-banner">
@@ -1140,17 +1149,25 @@ async function staffFeedback(id) {
               <div class="score-row"><input type="range" id="fbScore" min="0" max="100" value="80"><span class="score-num" id="fbScoreVal">80 / 100</span></div></div>
             <div class="field"><label for="fbStrengths">3. Key Strengths & Evidence</label><textarea id="fbStrengths" name="strengths" class="input" rows="4" required minlength="3" placeholder="Auto-draft above, or add 1–2 bullets with evidence…"></textarea></div>
             <div class="field"><label for="fbGaps">4. Areas to Watch (optional)</label><textarea id="fbGaps" name="gaps" class="input" rows="2" placeholder="Follow-ups for the next round…"></textarea></div>
+            ${ratingEditor(skills)}
             <div class="btn-row" style="justify-content:space-between;margin-top:14px">
               <a class="btn" href="#/interviews">Do Later</a>
-              <button type="submit" class="btn btn-primary" style="padding:10px 22px">Submit Feedback</button>
+              <button type="submit" class="btn btn-primary" style="padding:10px 22px">${mine ? 'Update Feedback' : 'Submit Feedback'}</button>
             </div>
           </form>
         </div>
       </div>`,
     mount(root) {
       bindReview(root);
+      const getRatings = bindRatings(root, mine?.criteria || []);
       const setVerdict = (v) => { F.verdict = v; $$('[data-verdict]', root).forEach((b) => b.classList.toggle('active', b.dataset.verdict === v)); };
       const setScore = (n) => { F.score = n; $('#fbScore', root).value = n; $('#fbScoreVal', root).textContent = `${n} / 100`; };
+      if (mine) {
+        setScore(mine.score);
+        setVerdict(mine.verdict);
+        $('#fbStrengths', root).value = mine.strengths;
+        $('#fbGaps', root).value = mine.gaps;
+      }
       $$('[data-verdict]', root).forEach((b) => b.addEventListener('click', () => setVerdict(b.dataset.verdict)));
       $('#fbScore', root).addEventListener('input', (e) => setScore(Number(e.target.value)));
       const draft = async (btn) => busy(btn, async () => {
@@ -1180,7 +1197,11 @@ async function staffFeedback(id) {
         r.start();
       });
       bindForm($('#fbForm', root), async (d) => {
-        await post(`/interviews/${id}/scorecard`, { notesRevision: notes?.revision, score: F.score, verdict: F.verdict, strengths: d.strengths, gaps: d.gaps || '', copilotAssisted: F.assisted, copilotPrompt: F.prompt || undefined });
+        await post(`/interviews/${id}/scorecard`, {
+          version: mine?.version ?? null, criteria: getRatings(), notesRevision: notes?.revision,
+          score: F.score, verdict: F.verdict, strengths: d.strengths, gaps: d.gaps || '',
+          copilotAssisted: F.assisted, copilotPrompt: F.prompt || undefined
+        });
         toast('Feedback submitted');
         go(isHiring() ? `#/reports/${id}` : '#/interviews');
       });

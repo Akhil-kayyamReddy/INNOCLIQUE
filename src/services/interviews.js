@@ -24,6 +24,7 @@ export const IV_SELECT = `
   SELECT i.*, c.full_name AS candidate_name, c.email AS candidate_email, c.phone_e164 AS candidate_phone,
     j.title AS job_title, r.title AS round_title, u.full_name AS interviewer_name, u.email AS interviewer_email,
     EXISTS (SELECT 1 FROM scorecards s WHERE s.interview_id = i.id) AS has_scorecard,
+    EXISTS (SELECT 1 FROM scorecards s WHERE s.interview_id = i.id AND s.reviewer_user_id=app_current_user_id()) AS has_my_scorecard,
     asg.status AS assignment_status, asg.decline_reason AS assignment_decline_reason,
     asg.responded_at AS assignment_responded_at, asg.user_name AS assignment_user_name, asg.interviewer_user_id AS assignment_user_id
   FROM interviews i
@@ -58,6 +59,7 @@ export function interviewDto(i, ctx = null) {
     status: statusLabel(i.status), statusCode: i.status,
     provider: String(i.provider_room_id || '').startsWith('local-') ? 'Local dev room' : i.media_provider === 'videosdk' ? 'VideoSDK' : cap(i.media_provider),
     hasScorecard: Boolean(i.has_scorecard), startedAt: i.actual_started_at, endedAt: i.actual_ended_at, durationSeconds: i.duration_seconds,
+    ...(ctx?.kind === 'staff' ? { hasMyScorecard: Boolean(i.has_my_scorecard) } : {}),
     ...(ctx?.kind === 'staff' && human ? {
       needsInterviewer: !i.booking_from && !i.interviewer_user_id && AWAITING_CALL.includes(i.status),
       assignment: i.assignment_status ? {
@@ -687,15 +689,41 @@ export async function completeInterview(db, ctx, id, endedByRole = 'host') {
   return true;
 }
 
+// Fetch the reviewer's own submission and its ratings in a single snapshot.
+// Keep PostgreSQL's microsecond precision for optimistic concurrency checks.
+export async function scorecardForm(db, ctx, interviewId) {
+  const iv = await loadInterview(db, interviewId);
+  if (ctx.kind !== 'staff' || !canAccessInterview(ctx, iv)) throw forbidden();
+  const skills = await db.val('SELECT must_have_skills FROM jobs WHERE id=$1', [iv.job_id]);
+  const mine = await db.one(
+    `SELECT overall_score AS score, initcap(recommendation) AS verdict, strengths,
+       coalesce(areas_to_develop,'') AS gaps, copilot_assisted AS "copilotAssisted",
+       coalesce(copilot_prompt_text,'') AS "copilotPrompt", extract(epoch FROM submitted_at)::text AS version,
+       coalesce((SELECT json_agg(json_build_object('name',c.criterion_name,'category',c.category,
+         'score',c.rating_score,'evidence',coalesce(c.evidence_note,'')) ORDER BY c.criterion_name)
+         FROM scorecard_criteria_ratings c WHERE c.scorecard_id=s.id),'[]') AS criteria
+     FROM scorecards s WHERE interview_id=$1 AND reviewer_user_id=$2`, [interviewId, ctx.userId]);
+  return { skills: skills || [], mine: mine || null };
+}
+
+const Rating = z.object({
+  name: z.string().trim().min(1).max(120),
+  category: z.enum(['technical', 'communication', 'problem_solving', 'behavioral', 'role_fit']),
+  score: z.union([z.number(), z.string().trim().regex(/^\d+(\.\d{1,2})?$/).transform(Number)])
+    .pipe(z.number().min(0).max(100).multipleOf(0.01)),
+  evidence: z.string().trim().max(2000).optional()
+});
+
 const ScorecardInput = z.object({
+  version: z.string().max(40).nullable().optional(),
   notesRevision: z.number().int().nonnegative().optional().default(0),
   score: z.coerce.number().int().min(0).max(100),
   verdict: z.enum(['Advance', 'Hold', 'Decline']),
   strengths: z.string().trim().min(3, 'Add at least one strength or piece of evidence').max(5000),
   gaps: z.string().trim().max(5000).optional().default(''),
-  criteria: z.array(z.object({
-    name: z.string().min(1), category: z.enum(['technical', 'communication', 'problem_solving', 'behavioral', 'role_fit']), score: z.coerce.number().min(0).max(100), evidence: z.string().optional()
-  })).optional(),
+  criteria: z.array(Rating).max(30).refine(rows =>
+    new Set(rows.map(c => c.name.toLowerCase().replace(/\s+/g, ' '))).size === rows.length,
+    'Rate each skill only once.').optional(),
   copilotAssisted: z.boolean().optional().default(false),
   copilotPrompt: z.string().max(2000).optional()
 });
@@ -703,8 +731,14 @@ const ScorecardInput = z.object({
 export async function submitScorecard(db, ctx, interviewId, input) {
   if (ctx.kind !== 'staff') throw forbidden('Only interviewers and the hiring team can submit scorecards.');
   const d = parse(ScorecardInput, input);
+  await lockInterview(db, interviewId);
   const iv = await loadInterview(db, interviewId);
   if (!canAccessInterview(ctx, iv)) throw forbidden('Only the assigned interviewer or the hiring team can score this interview.');
+  if (d.version !== undefined) {
+    const current = await db.val(`SELECT extract(epoch FROM submitted_at)::text FROM scorecards
+      WHERE interview_id=$1 AND reviewer_user_id=$2`, [interviewId, ctx.userId]);
+    if ((current ?? null) !== d.version) throw conflict('Your scorecard changed in another tab. Copy your edits and reload to review the latest version.');
+  }
   if (iv.status === 'cancelled') throw conflict('This interview was cancelled.');
   if (iv.status !== 'completed') await completeInterview(db, ctx, interviewId, 'host');
   const notesRevision = await db.val('SELECT revision FROM interviewer_notes WHERE interview_id=$1 AND reviewer_id=$2 FOR UPDATE', [interviewId, ctx.userId]);
@@ -717,12 +751,13 @@ export async function submitScorecard(db, ctx, interviewId, input) {
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$6,NOW())
      ON CONFLICT (interview_id, reviewer_user_id) DO UPDATE SET overall_score = EXCLUDED.overall_score, recommendation = EXCLUDED.recommendation,
        strengths = EXCLUDED.strengths, areas_to_develop = EXCLUDED.areas_to_develop, copilot_assisted = EXCLUDED.copilot_assisted,
-       copilot_prompt_text = EXCLUDED.copilot_prompt_text, submitted_at = NOW()
+       copilot_prompt_text = EXCLUDED.copilot_prompt_text, submitted_at = clock_timestamp()
      RETURNING id, (xmax = 0) AS inserted`,
     [ctx.tenantId, interviewId, iv.application_id, iv.job_id, iv.candidate_id, ctx.userId, d.score, VERDICT[d.verdict],
       d.strengths, d.gaps || null, d.copilotAssisted, d.copilotPrompt || null]
   );
-  if (d.criteria?.length) {
+  // Older API callers can omit criteria to keep them. An empty list clears them.
+  if (d.criteria !== undefined) {
     await db.query('DELETE FROM scorecard_criteria_ratings WHERE scorecard_id = $1', [sc.id]);
     for (const c of d.criteria) {
       await db.query(
