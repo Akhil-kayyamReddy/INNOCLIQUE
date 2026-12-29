@@ -59,3 +59,23 @@
 .note-review .list-item {display:flex;flex-wrap:wrap;gap:10px;font-size:.86rem}
 .note-review .list-item div {flex:1 1 280px;min-width:0;overflow-wrap:anywhere}
 .note-review .list-item p {white-space:pre-wrap;margin-top:4px}
+.rating-editor,.rating-report {margin-top:16px;padding-top:14px;border-top:1px solid var(--line)}
+.rating-editor h2,.rating-report h3 {font-size:.9rem;margin:0 0 6px}
+.rating-editor h2 .sub {display:inline;font-weight:400}
+.rating-actions {margin:12px 0;flex-wrap:wrap}
+.rating-actions button {white-space:normal;overflow-wrap:anywhere}
+.rating-row {min-width:0;margin:12px 0 0;padding:12px;border:1px solid var(--line);border-radius:12px;display:grid;gap:10px;grid-template-columns:minmax(0,1fr) minmax(0,1fr) 108px}
+.rating-row legend {padding:0 6px;font-size:.78rem;color:var(--brand-dark)}
+.rating-row label {min-width:0;display:grid;gap:5px;font-size:.78rem;font-weight:600;color:var(--copy)}
+.rating-row .input {min-width:0;width:100%;font-weight:400}
+.rating-detail {grid-column:span 2}
+.rating-row button {align-self:end}
+.rated-skill {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;margin-top:14px;font-size:.86rem;overflow-wrap:anywhere}
+.rated-skill strong {color:var(--brand-dark)}
+.rated-skill .bar-track,.rated-skill p {grid-column:1/-1}
+.rated-skill p {white-space:pre-wrap;color:var(--copy)}
+@media(max-width:650px){
+  .rating-row {grid-template-columns:minmax(0,1fr) 94px}
+  .rating-row label:first-of-type {grid-column:1/-1}
+  .rating-row button {justify-self:start}
+}

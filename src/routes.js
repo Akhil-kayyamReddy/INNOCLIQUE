@@ -140,7 +140,10 @@ api.post('/question-bank', BANK, tx((db, ctx, req) => bank.createBankQuestion(db
 api.patch('/question-bank/:id', BANK, tx((db, ctx, req) => bank.updateBankQuestion(db, ctx, req.params.id, req.body)));
 
 /* ------------------------------------------------------------------ candidates */
-api.get('/candidates', HIRING, tx((db, ctx, req) => candidates.listCandidates(db, ctx, { search: req.query.q || '' })));
+api.get('/candidates', HIRING, tx((db, ctx, req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  return candidates.listCandidates(db, ctx, req.query);
+}));
 api.post('/candidates', HIRING, tx((db, ctx, req) => candidates.addCandidate(db, ctx, req.body).then((r) => ({
   id: r.candidate.id, name: r.candidate.full_name, applicationId: r.applicationId, match: r.match, reused: r.reused, jobTitle: r.jobTitle
 }))));
@@ -149,6 +152,11 @@ api.get('/candidates/timeline', HIRING, tx((db, ctx) => candidates.recentTimelin
 api.get('/candidates/duplicates', HIRING, tx((db, ctx) => merge.findDuplicates(db, ctx)));
 api.post('/candidates/duplicates/dismiss', HIRING, tx((db, ctx, req) => merge.dismissDuplicate(db, ctx, req.body)));
 api.post('/candidates/:id/merge', HIRING, tx((db, ctx, req) => merge.mergeCandidates(db, ctx, req.params.id, req.body)));
+api.patch('/candidates/:id', HIRING, tx((db, ctx, req) => candidates.editCandidate(db, ctx, req.params.id, req.body)));
+api.get('/candidates/:id/interviews', HIRING, tx((db, ctx, req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  return candidates.interviewHistory(db, ctx, req.params.id);
+}));
 api.get('/candidates/:id', HIRING, tx((db, ctx, req) => candidates.getCandidate(db, ctx, req.params.id)));
 api.post('/candidates/:id/documents', HIRING, upload, tx((db, ctx, req) => docs.uploadCandidateDocument(db, ctx, req.params.id, fileOf(req), { docType: req.query.type || 'resume' })));
 api.get('/candidates/:id/documents/:docId', HIRING, tx(async (db, ctx, req, res) => sendFile(res, await docs.downloadCandidateDocument(db, ctx, req.params.id, req.params.docId))));
@@ -211,6 +219,10 @@ api.post('/interviews/:id/available-times', allow('candidate'), tx((db,ctx,req) 
 api.post('/interviews/:id/request-reschedule', allow([...ROLES.STAFF, 'candidate']), tx((db, ctx, req) => interviews.requestReschedule(db, ctx, req.params.id, req.body)));
 api.post('/interviews/:id/cancel', HIRING, tx((db, ctx, req) => interviews.cancelInterview(db, ctx, req.params.id, req.body)));
 api.post('/interviews/:id/resend-invite', HIRING, tx((db, ctx, req) => interviews.resendInvite(db, ctx, req.params.id, req.body)));
+api.get('/interviews/:id/scorecard', STAFF, tx((db, ctx, req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  return interviews.scorecardForm(db, ctx, req.params.id);
+}));
 api.post('/interviews/:id/scorecard', STAFF, tx((db, ctx, req) => interviews.submitScorecard(db, ctx, req.params.id, req.body)));
 api.post('/interviews/:id/draft-feedback', STAFF, tx((db, ctx, req) => interviews.draftFeedback(db, ctx, req.params.id, req.body)));
 

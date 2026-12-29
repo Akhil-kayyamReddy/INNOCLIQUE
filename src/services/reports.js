@@ -84,7 +84,7 @@ export async function getReport(db, ctx, interviewId) {
     [interviewId]
   );
   const criteria = scorecards.length
-    ? await db.many('SELECT scorecard_id, criterion_name, category, rating_score, evidence_note FROM scorecard_criteria_ratings WHERE scorecard_id = ANY($1)', [scorecards.map((s) => s.id)])
+    ? await db.many('SELECT scorecard_id, criterion_name, category, rating_score, evidence_note FROM scorecard_criteria_ratings WHERE scorecard_id = ANY($1) ORDER BY criterion_name', [scorecards.map((s) => s.id)])
     : [];
   const ai = await db.one('SELECT * FROM ai_interview_reports WHERE interview_id = $1', [interviewId]);
   const spoof = await db.one(`SELECT *, (raw_signal_json->>'simulated')::boolean AS simulated FROM anti_spoof_events WHERE interview_id = $1 ORDER BY captured_at DESC LIMIT 1`, [interviewId]);
